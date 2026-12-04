@@ -1,0 +1,46 @@
+[
+  {
+    "stepTitle": "修改配置",
+    "items": [
+      {
+        "type": "tips",
+        "helpText": "留空的字段会保留原值，只有填写的才会覆盖。保存后服务会自动重启。"
+      },
+      {
+        "type": "text",
+        "field": "TC_SDKAPPID",
+        "label": "SDKAppID"
+      },
+      {
+        "type": "password",
+        "field": "TC_SECRETKEY",
+        "label": "SecretKey"
+      },
+      {
+        "type": "text",
+        "field": "TC_API_SECRETID",
+        "label": "账号 SecretId（仅声纹需要）"
+      },
+      {
+        "type": "password",
+        "field": "TC_API_SECRETKEY",
+        "label": "账号 SecretKey（仅声纹需要）"
+      },
+      {
+        "type": "password",
+        "field": "LLM_API_KEY",
+        "label": "API Key"
+      },
+      {
+        "type": "text",
+        "field": "LLM_BASE_URL",
+        "label": "接口地址"
+      },
+      {
+        "type": "text",
+        "field": "LLM_MODEL",
+        "label": "模型名"
+      }
+    ]
+  }
+]

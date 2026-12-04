@@ -1,0 +1,37 @@
+#!/bin/bash
+# 安装完成：准备数据目录、写入配置、授权给应用用户
+set -u
+
+DATA_DIR="${TRIM_PKGVAR}/data"
+mkdir -p "${DATA_DIR}/logs" "${DATA_DIR}/uploads" "${TRIM_PKGETC}"
+
+chmod +x "${TRIM_APPDEST}/bin/server.py" 2>/dev/null || true
+[ -f "${TRIM_APPDEST}/bin/ffmpeg" ] && chmod +x "${TRIM_APPDEST}/bin/ffmpeg" 2>/dev/null || true
+
+# 向导字段（空字符串表示用户未填，保留已有配置）
+CONFIG_FILE="${TRIM_PKGETC}/config.json"
+python3 - "$CONFIG_FILE" <<'PY' 2>/dev/null || true
+import json, os, sys
+path = sys.argv[1]
+cfg = {}
+if os.path.exists(path):
+    try:
+        cfg = json.load(open(path, encoding="utf-8"))
+    except Exception:
+        cfg = {}
+for key in ("TC_SDKAPPID", "TC_SECRETKEY", "LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL", "TC_ENGINE"):
+    val = os.environ.get(key, "")
+    if val:
+        cfg[key] = val
+json.dump(cfg, open(path, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+os.chmod(path, 0o600)
+PY
+
+if [ -n "${TRIM_USERNAME}" ]; then
+    chown -R "${TRIM_USERNAME}:${TRIM_GROUPNAME}" "${TRIM_PKGVAR}" 2>/dev/null \
+        || chown -R "${TRIM_USERNAME}" "${TRIM_PKGVAR}" 2>/dev/null || true
+    chown -R "${TRIM_USERNAME}:${TRIM_GROUPNAME}" "${TRIM_PKGETC}" 2>/dev/null \
+        || chown -R "${TRIM_USERNAME}" "${TRIM_PKGETC}" 2>/dev/null || true
+fi
+
+exit 0

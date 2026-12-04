@@ -1,0 +1,1039 @@
+/* AI 会议助手 前端逻辑
+ * 录音按 15 秒切段，边录边上传识别（准实时）；结束后合并分片做整段识别 + 纪要。 */
+
+const $ = (id) => document.getElementById(id);
+const SEG_MS = 15000;
+const RT_FRAME = 3200;   // 200ms @ 16kHz 16bit 单声道 = 6400 字节 / 3200 采样点
+const RT_RATE = 16000;
+
+// 统一网关下页面可能挂在 /app/fn-meeting 或 /app/fn-meeting/，
+// 统一补成以 / 结尾，保证相对接口与媒体地址解析正确。
+const PREFIX = '/app/fn-meeting/';
+const BASE = location.pathname.indexOf('/app/fn-meeting') === 0
+  ? PREFIX
+  : (location.pathname.replace(/[^/]*$/, '') || '/');
+
+const st = {
+  recording: false,
+  sessionId: null,
+  seq: 0,
+  queue: [],
+  uploading: false,
+  seconds: 0,
+  stream: null,
+  mr: null,
+  segTimer: null,
+  tick: null,
+  poll: null,
+  currentId: null,
+  current: null,
+  mime: 'audio/mp4',
+  ext: 'm4a',
+  liveText: '',
+  caps: { realtime: false, voiceprint: false },
+};
+
+/* 实时转写（腾讯云 WebSocket 直连，后端只发签名 URL） */
+const rt = {
+  on: false,
+  ws: null,
+  ctx: null,
+  src: null,
+  proc: null,
+  mute: null,
+  pending: [],
+  pendingLen: 0,
+  segs: new Map(),
+  partial: '',
+  lastSend: 0,
+  dropped: 0,
+};
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/* ---------- 基础 ---------- */
+
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => (
+    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
+  ));
+}
+
+function mmss(sec) {
+  if (sec == null) return '';
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec % 60);
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+async function api(path, opts) {
+  const r = await fetch(BASE + path, opts);
+  let data = null;
+  try { data = await r.json(); } catch (e) { data = null; }
+  if (!r.ok) throw new Error((data && data.detail) || `请求失败 ${r.status}`);
+  return data;
+}
+
+/* ---------- 录音 ---------- */
+
+if (!window.isSecureContext) {
+  $('httpsWarn').classList.remove('hidden');
+  $('recBtn').disabled = true;
+}
+
+$('recBtn').addEventListener('click', async () => {
+  if (!st.recording) {
+    try {
+      // 必须在点击同步栈里调 getUserMedia
+      st.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      await startRecording();
+    } catch (err) {
+      $('status').textContent = '麦克风不可用：' + friendlyError(err);
+    }
+  } else {
+    await stopRecording();
+  }
+});
+
+function pickMime() {
+  const list = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm'];
+  for (const c of list) {
+    if (window.MediaRecorder && MediaRecorder.isTypeSupported(c)) return c;
+  }
+  return '';
+}
+
+async function startRecording() {
+  st.liveText = '';
+  st.queue = [];
+  st.seq = 0;
+  st.seconds = 0;
+  st.mime = pickMime() || 'audio/mp4';
+  st.ext = st.mime.indexOf('mp4') >= 0 ? 'm4a' : 'webm';
+
+  const payload = {
+    title: $('title').value.trim() || '未命名会议',
+    project: $('project').value.trim(),
+    level: $('level').value,
+  };
+  const created = await api('api/meetings/init', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  st.sessionId = created.id;
+
+  st.recording = true;
+  $('recBtn').textContent = '结束录音并生成纪要';
+  $('recBtn').classList.add('recording');
+  $('liveBox').classList.remove('hidden');
+  $('liveBox').innerHTML = '<span class="live-dot"></span><span class="ph">正在连接实时转写…</span>';
+
+  beginSegment();
+
+  // 实时转写是增强项：连不上就退回「每 15 秒一段」的准实时
+  rtReset();
+  rtStart().then((ok) => {
+    if (!st.recording) return;
+    if (ok) {
+      renderRt();
+    } else {
+      $('liveBox').innerHTML =
+        '<span class="live-dot"></span><span class="ph">实时转写未启用，改为每 15 秒出一段文字</span>';
+    }
+  });
+
+  st.tick = setInterval(() => {
+    st.seconds++;
+    $('status').innerHTML = `<span class="timer">${mmss(st.seconds)}</span> · 正在录音，再点一次结束`;
+  }, 1000);
+}
+
+/* ---------- 实时转写（腾讯云 WebSocket，浏览器直连） ---------- */
+
+function rtReset() {
+  rt.on = false;
+  rt.pending = [];
+  rt.pendingLen = 0;
+  rt.segs = new Map();
+  rt.partial = '';
+  rt.lastSend = 0;
+  rt.dropped = 0;
+}
+
+function downsamplePcm(input, inRate, outRate) {
+  if (inRate <= outRate) return input;
+  const ratio = inRate / outRate;
+  const outLen = Math.floor(input.length / ratio);
+  const out = new Float32Array(outLen);
+  for (let i = 0; i < outLen; i++) {
+    const start = Math.floor(i * ratio);
+    const end = Math.min(input.length, Math.floor((i + 1) * ratio));
+    let sum = 0;
+    let n = 0;
+    for (let j = start; j < end; j++) { sum += input[j]; n++; }
+    out[i] = n ? sum / n : 0;
+  }
+  return out;
+}
+
+function floatToPcm16(f32) {
+  const out = new Int16Array(f32.length);
+  for (let i = 0; i < f32.length; i++) {
+    let s = f32[i];
+    s = s < -1 ? -1 : (s > 1 ? 1 : s);
+    out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+  }
+  return out;
+}
+
+function flushRt(ws) {
+  while (rt.pendingLen >= RT_FRAME) {
+    const now = performance.now();
+    // 腾讯云限制 1 秒内最多送 3 秒音频，发太快会被断开；不够 150ms 就等下一轮
+    if (rt.lastSend && now - rt.lastSend < 150) return;
+    const frame = new Int16Array(RT_FRAME);
+    let off = 0;
+    while (off < RT_FRAME) {
+      const c = rt.pending[0];
+      if (off + c.length <= RT_FRAME) {
+        frame.set(c, off);
+        off += c.length;
+        rt.pending.shift();
+      } else {
+        frame.set(c.subarray(0, RT_FRAME - off), off);
+        rt.pending[0] = c.subarray(RT_FRAME - off);
+        off = RT_FRAME;
+      }
+    }
+    rt.pendingLen -= RT_FRAME;
+    if (ws.readyState !== 1) return;
+    try { ws.send(frame.buffer); } catch (e) { return; }
+    rt.lastSend = now;
+  }
+}
+
+function startCapture(ws) {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  const ctx = new AC();
+  if (ctx.state === 'suspended') { try { ctx.resume(); } catch (e) { /* ignore */ } }
+  const src = ctx.createMediaStreamSource(st.stream);
+  const proc = ctx.createScriptProcessor(4096, 1, 1);
+  const mute = ctx.createGain();
+  mute.gain.value = 0;   // 不把麦克风回放出来
+  const inRate = ctx.sampleRate || 48000;
+
+  proc.onaudioprocess = (ev) => {
+    if (!rt.on) return;
+    const input = ev.inputBuffer.getChannelData(0);
+    const pcm = floatToPcm16(downsamplePcm(input, inRate, RT_RATE));
+    if (!pcm.length) return;
+    rt.pending.push(pcm);
+    rt.pendingLen += pcm.length;
+    flushRt(ws);
+  };
+
+  src.connect(proc);
+  proc.connect(mute);
+  mute.connect(ctx.destination);
+
+  rt.ctx = ctx;
+  rt.src = src;
+  rt.proc = proc;
+  rt.mute = mute;
+}
+
+function rtStopCapture() {
+  if (rt.proc) { rt.proc.onaudioprocess = null; try { rt.proc.disconnect(); } catch (e) { /* ignore */ } }
+  if (rt.src) { try { rt.src.disconnect(); } catch (e) { /* ignore */ } }
+  if (rt.mute) { try { rt.mute.disconnect(); } catch (e) { /* ignore */ } }
+  if (rt.ctx) { try { rt.ctx.close(); } catch (e) { /* ignore */ } }
+  rt.proc = null; rt.src = null; rt.mute = null; rt.ctx = null;
+}
+
+async function rtStart() {
+  if (!st.caps || st.caps.realtime !== true) {
+    try { st.caps = await api('api/caps'); } catch (e) { /* ignore */ }
+  }
+  if (!st.caps || !st.caps.realtime) return false;
+
+  let ticket;
+  try { ticket = await api('api/asr/ticket'); } catch (e) { return false; }
+  if (!ticket || !ticket.url) return false;
+
+  let ws;
+  try { ws = new WebSocket(ticket.url); } catch (e) { return false; }
+  ws.binaryType = 'arraybuffer';
+  rt.ws = ws;
+
+  const opened = await new Promise((resolve) => {
+    let settled = false;
+    const done = (v) => { if (!settled) { settled = true; resolve(v); } };
+    ws.onopen = () => {
+      // v3 协议：鉴权信息在首帧文本里，3 秒内不发首帧会被判 4008
+      try { ws.send(JSON.stringify(ticket.start)); } catch (e) { /* 下面统一处理 */ }
+      done(true);
+    };
+    ws.onerror = () => done(false);
+    ws.onclose = () => done(false);
+    setTimeout(() => done(false), 5000);
+  });
+  if (!opened) { try { ws.close(); } catch (e) { /* ignore */ } rt.ws = null; return false; }
+
+  ws.onmessage = (ev) => onRtMessage(ws, ev);
+  ws.onerror = () => rtFail('实时转写连接异常');
+  ws.onclose = () => { if (st.recording) rtFail('实时转写连接已断开'); };
+
+  try {
+    startCapture(ws);
+  } catch (e) {
+    try { ws.close(); } catch (err) { /* ignore */ }
+    rt.ws = null;
+    return false;
+  }
+  rt.on = true;
+  rt.used = true;
+  return true;
+}
+
+function onRtMessage(ws, ev) {
+  let d;
+  try { d = JSON.parse(ev.data); } catch (e) { return; }
+  if (d.code && d.code !== 0) { rtFail(d.message || ('实时识别错误 ' + d.code)); return; }
+  const r = d.result;
+  if (r) {
+    const idx = Number(r.index || 0);
+    const text = String(r.voice_text_str || '');
+    if (r.slice_type === 2) {
+      rt.segs.set(idx, text);
+      rt.partial = '';
+    } else if (r.slice_type === 1) {
+      rt.partial = text;
+    }
+    renderRt();
+  }
+  if (d.final === 1) rt.on = false;
+}
+
+function renderRt() {
+  const box = $('liveBox');
+  if (!box) return;
+  const lines = [...rt.segs.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map((x) => x[1])
+    .filter(Boolean);
+  let html = '<span class="live-dot"></span><span class="rt-tag">实时</span>';
+  if (!lines.length && !rt.partial) {
+    box.innerHTML = html + '<span class="ph">正在听…</span>';
+    return;
+  }
+  html += lines.map(esc).join('<br>');
+  if (rt.partial) {
+    html += (lines.length ? '<br>' : '') + `<span class="rt-partial">${esc(rt.partial)}</span>`;
+  }
+  box.innerHTML = html;
+  box.scrollTop = box.scrollHeight;
+}
+
+function rtFail(msg) {
+  if (!rt.on) return;
+  rt.on = false;
+  rtStopCapture();
+  if (st.recording) {
+    $('liveBox').insertAdjacentHTML('afterbegin', `<div class="rt-note">${esc(msg)}，后续改回分段识别</div>`);
+  }
+}
+
+async function rtStop() {
+  rt.on = false;
+  rtStopCapture();
+  const ws = rt.ws;
+  rt.ws = null;
+  if (ws && ws.readyState === 1) {
+    try { ws.send(JSON.stringify({ type: 'end' })); } catch (e) { /* ignore */ }
+    await sleep(900);       // 等最后一段稳态结果
+    try { ws.close(); } catch (e) { /* ignore */ }
+  }
+}
+
+function beginSegment() {
+  const mr = new MediaRecorder(st.stream, st.mime ? { mimeType: st.mime } : undefined);
+  st.mr = mr;
+  const chunks = [];
+  mr.ondataavailable = (e) => { if (e.data && e.data.size > 0) chunks.push(e.data); };
+  mr.onstop = () => {
+    const blob = new Blob(chunks, { type: st.mime });
+    if (blob.size > 400) {
+      st.queue.push(blob);
+      pump();
+    }
+  };
+  mr.start();
+  clearTimeout(st.segTimer);
+  st.segTimer = setTimeout(() => {
+    if (st.recording && mr.state === 'recording') {
+      try { mr.stop(); } catch (e) { /* ignore */ }
+      beginSegment();
+    }
+  }, SEG_MS);
+}
+
+async function pump() {
+  if (st.uploading) return;
+  st.uploading = true;
+  try {
+    while (st.queue.length) {
+      const blob = st.queue.shift();
+      const fd = new FormData();
+      fd.append('file', blob, `part.${st.ext}`);
+      fd.append('seq', String(st.seq++));
+      fd.append('dur', String(SEG_MS / 1000));
+      // 实时转写已经在跑时，这段只留音频，不再重复调一次识别接口
+      fd.append('noasr', rt.on ? '1' : '0');
+      try {
+        const d = await api(`api/meetings/${st.sessionId}/chunk`, { method: 'POST', body: fd });
+        if (d && typeof d.live_text === 'string') renderLive(d.live_text);
+      } catch (e) {
+        $('status').innerHTML = `<span class="timer">${mmss(st.seconds)}</span> · 录音中（有一段识别失败，不影响整体）`;
+      }
+    }
+  } finally {
+    st.uploading = false;
+  }
+}
+
+function renderLive(text) {
+  st.liveText = text || '';
+  const box = $('liveBox');
+  if (!st.liveText) {
+    box.innerHTML = '<span class="live-dot"></span><span class="ph">正在听…</span>';
+    return;
+  }
+  box.innerHTML = `<span class="live-dot"></span>` +
+    st.liveText.split('\n').filter(Boolean).map(esc).join('<br>');
+  box.scrollTop = box.scrollHeight;
+}
+
+async function stopRecording() {
+  st.recording = false;
+  clearTimeout(st.segTimer);
+  clearInterval(st.tick);
+  if (st.mr && st.mr.state !== 'inactive') {
+    try { st.mr.stop(); } catch (e) { /* ignore */ }
+  }
+  await rtStop();
+  if (st.stream) st.stream.getTracks().forEach((t) => t.stop());
+  $('recBtn').disabled = true;
+  $('status').textContent = '录音结束，正在合并音频…';
+
+  // 等待剩余分片上传完
+  for (let i = 0; i < 240 && (st.uploading || st.queue.length); i++) await sleep(250);
+
+  const fd = new FormData();
+  fd.append('duration', String(st.seconds));
+  try {
+    await api(`api/meetings/${st.sessionId}/finish`, { method: 'POST', body: fd });
+    $('status').textContent = '已提交，正在整段识别并生成纪要（可关闭页面）';
+    $('title').value = '';
+    addProjectOption($('project').value.trim());
+    await loadList();
+    openDetail(st.sessionId);
+  } catch (e) {
+    $('status').textContent = '提交失败：' + e.message;
+  } finally {
+    $('recBtn').disabled = false;
+    $('recBtn').textContent = '开始录音';
+    $('recBtn').classList.remove('recording');
+    $('liveBox').classList.add('hidden');
+  }
+}
+
+function friendlyError(err) {
+  if (err.name === 'NotAllowedError') return '请在浏览器/系统设置里允许麦克风权限';
+  if (err.name === 'NotFoundError') return '未找到麦克风设备';
+  if (err.name === 'NotReadableError') return '麦克风被其他应用占用';
+  return err.message || '未知错误';
+}
+
+/* ---------- 列表 ---------- */
+
+async function loadList() {
+  const qs = new URLSearchParams();
+  const p = $('filterProject').value.trim();
+  const l = $('filterLevel').value;
+  if (p) qs.set('project', p);
+  if (l) qs.set('level', l);
+
+  let items = [];
+  try { items = await api('api/meetings?' + qs.toString()); } catch (e) { items = []; }
+
+  const box = $('list');
+  if (!items.length) {
+    box.innerHTML = '<div style="color:var(--muted);font-size:13px">暂无记录</div>';
+    return;
+  }
+
+  const map = { done: '已完成', failed: '失败', pending: '排队', transcribing: '转写中', summarizing: '生成中', recording: '未完成' };
+  box.innerHTML = items.map((m) => {
+    const d = new Date(m.created_at * 1000);
+    const time = `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    const cls = m.status === 'done' ? 'done' : (m.status === 'failed' ? 'failed' : (m.status === 'recording' ? 'recording' : ''));
+    const tags = [m.project, m.level].filter(Boolean).map((t) => `<span class="badge">${esc(t)}</span>`).join(' ');
+    const dur = m.duration ? ` · ${Math.floor(m.duration / 60)}分${m.duration % 60}秒` : '';
+    const owner = m.owner_name && m.owner_name !== '未识别用户' ? ` · ${esc(m.owner_name)}` : '';
+    return `<div class="list-item" data-id="${m.id}">
+      <div class="top"><span class="t">${esc(m.title)}</span><span class="badge ${cls}">${map[m.status] || m.status}</span></div>
+      <div class="meta">${time}${dur} · ${tags || '未分类'}${owner}</div>
+    </div>`;
+  }).join('');
+}
+
+$('list').addEventListener('click', (e) => {
+  const el = e.target.closest('.list-item');
+  if (el) openDetail(el.dataset.id);
+});
+
+/* ---------- 详情 ---------- */
+
+async function openDetail(id) {
+  clearInterval(st.poll);
+  st.currentId = id;
+  st.current = null;
+  $('detailCard').classList.remove('hidden');
+  $('detailBody').innerHTML = '<div style="color:var(--muted);font-size:13px">加载中…</div>';
+  await refreshDetail();
+  $('detailCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  st.poll = setInterval(pollDetail, 4000);
+}
+
+async function refreshDetail() {
+  if (!st.currentId) return;
+  let m;
+  try { m = await api(`api/meetings/${st.currentId}`); } catch (e) { return; }
+  const changed = !st.current || st.current.status !== m.status ||
+    st.current.report !== m.report || st.current.title !== m.title ||
+    st.current.project !== m.project || st.current.level !== m.level ||
+    JSON.stringify(st.current.speaker_map) !== JSON.stringify(m.speaker_map) ||
+    st.current.spk_auto !== m.spk_auto ||
+    st.current.transcript !== m.transcript;
+  st.current = m;
+  if (changed) renderDetail(m);
+}
+
+async function pollDetail() {
+  if (!st.current) return;
+  if (['done', 'failed'].indexOf(st.current.status) >= 0) { clearInterval(st.poll); return; }
+  await refreshDetail();
+  if (st.current && ['done', 'failed'].indexOf(st.current.status) >= 0) {
+    clearInterval(st.poll);
+    loadList();
+  }
+}
+
+function speakerName(map, spk) {
+  return (map && map[String(spk)]) || `说话人${Number(spk) + 1}`;
+}
+
+function groupSegments(segs) {
+  const out = [];
+  for (const s of segs || []) {
+    if (s.spk == null) { out.push({ kind: 'note', text: s.text }); continue; }
+    const last = out[out.length - 1];
+    if (last && last.kind === 'say' && last.spk === s.spk) {
+      last.text += s.text;
+      last.end = s.end;
+    } else {
+      out.push({ kind: 'say', spk: s.spk, start: s.start, end: s.end, text: s.text });
+    }
+  }
+  return out;
+}
+
+function renderDetail(m) {
+  $('detailHeading').textContent = m.title;
+  let sm = {};
+  try { sm = JSON.parse(m.speaker_map || '{}') || {}; } catch (e) { sm = {}; }
+  const segs = groupSegments(m.segments || []);
+  const spks = [...new Set((m.segments || []).filter((s) => s.spk != null).map((s) => s.spk))].sort((a, b) => a - b);
+
+  const statusText = {
+    recording: '这段录音还没结束（可能中途关掉了页面）。可以点下方「结束并生成纪要」继续处理。',
+    pending: '已提交，排队中…',
+    transcribing: '正在转写（云端识别中）…',
+    summarizing: '正在生成结构化纪要…',
+  }[m.status] || '';
+
+  let html = '';
+
+  /* 基本信息（可编辑） */
+  html += `
+    <div class="filters">
+      <div><label>会议标题</label><input id="editTitle" value="${esc(m.title)}"></div>
+    </div>
+    <div class="filters" style="margin-top:2px">
+      <div><label>项目分类</label><input id="editProject" value="${esc(m.project || '')}" list="projectList"></div>
+      <div><label>级别分类</label>
+        <select id="editLevel">
+          ${['', '重要', '一般', '参考'].map((v) => `<option value="${v}"${(m.level || '') === v ? ' selected' : ''}>${v || '未分类'}</option>`).join('')}
+        </select>
+      </div>
+    </div>
+    <div class="row" style="margin-top:12px">
+      <button class="btn-sm primary" data-act="save-meta">保存修改</button>
+      <span id="metaHint" style="font-size:12px;color:var(--ok)"></span>
+    </div>`;
+
+  /* 状态提示 */
+  if (statusText) {
+    const isFailed = m.status === 'failed';
+    html += `<div class="divider"></div>
+      <div style="font-size:13px;color:${isFailed ? 'var(--danger)' : 'var(--muted)'}">
+        ${isFailed ? '处理失败：' + esc(m.error || '') : esc(statusText)}
+      </div>`;
+    if (m.status === 'recording' || isFailed) {
+      html += `<div class="row" style="margin-top:10px">
+        <button class="btn-sm" data-act="finish">结束并生成纪要</button>
+      </div>`;
+    }
+  }
+
+  /* 录音回放与下载 */
+  if (m.audio_file) {
+    const src = `${BASE}media/${encodeURIComponent(m.audio_file)}`;
+    html += `<div class="divider"></div>
+      <label>录音回放</label>
+      <audio controls preload="metadata" src="${src}"></audio>
+      <div class="row wrap" style="margin-top:6px">
+        <a class="btn-sm" href="${src}?download=1" download>下载录音</a>
+        ${m.report ? '<button class="btn-sm" data-act="dl-report">下载会议纪要</button>' : ''}
+        ${m.transcript ? '<button class="btn-sm" data-act="dl-transcript">下载逐字稿</button>' : ''}
+      </div>`;
+  }
+
+  /* 纪要 */
+  if (m.report) {
+    html += `<div class="divider"></div>
+      <h2 style="font-size:15px;margin:0 0 10px">会议纪要</h2>
+      <div class="report">${esc(m.report)}</div>`;
+  }
+
+  /* 说话人 */
+  if (spks.length) {
+    let auto = {};
+    try { auto = JSON.parse(m.spk_auto || '{}') || {}; } catch (e) { auto = {}; }
+    let vpDebug = {};
+    try { vpDebug = JSON.parse(m.vp_debug || '{}') || {}; } catch (e) { vpDebug = {}; }
+    const vpOn = st.caps && st.caps.voiceprint;
+    const vpProbeErr = (st.caps && st.caps.voiceprint_error) || '';
+    const vpProbeBlocked = !!(st.caps && st.caps.voiceprint_ready === false);
+    const vpErr = vpDebug.error || vpProbeErr;
+    const vpBlocked = vpOn && (vpProbeBlocked || !!vpDebug.error);
+    const vpQuota = /HasNoFreeAmount|no free amount/i.test(vpErr);
+    const vpClosed = !vpQuota && /UserNotRegistered|unopened/i.test(vpErr);
+    html += `<div class="divider"></div>
+      <h2 style="font-size:15px;margin:0 0 10px">说话人</h2>
+      <div style="font-size:12px;color:var(--muted);margin-bottom:10px">
+        ${vpOn
+          ? (vpBlocked
+            ? '云端按声音区分说话人；声纹比对暂时不可用，无法跨会议自动认人（原因见下）。'
+            : '云端按声音区分说话人；命名一次就会记住这个人的声音，之后的会议会自动标上名字。')
+          : '云端按声音区分说话人。未配置腾讯云 API 密钥，声音记忆不可用，名字只按项目记住供下次选。'}
+      </div>`;
+    if (vpBlocked && vpQuota) {
+      html += `<div class="spk-hint warn" style="margin-bottom:10px">
+        <b>自动认人未生效：声纹比对没有可用额度。</b><br>
+        报错 <code>${esc(vpErr)}</code>。注册接口不受限，声纹已经存进云端，
+        但每次比对要扣额度，额度用尽后接口直接拒绝，所以只能手动填名字。<br>
+        开通办法：腾讯云控制台 → 语音识别 → 声纹识别 → 购买资源包或开通后付费。
+        办好后回到这里点「重新识别声纹」，历史会议会自动补上名字，无需重新注册。
+      </div>`;
+    } else if (vpBlocked && vpClosed) {
+      html += `<div class="spk-hint warn" style="margin-bottom:10px">
+        <b>自动认人未生效：腾讯云声纹比对服务未开通。</b><br>
+        报错 <code>${esc(vpErr)}</code>。声音能存进去（注册接口可用），但比对接口返回「服务未开通」。<br>
+        开通办法：腾讯云 → 语音识别 → 声纹识别（说话人识别）→ 提交开通/工单申请，
+        通过后回到这里点「重新识别声纹」，历史会议会自动补上名字，无需重新注册。
+      </div>`;
+    } else if (vpBlocked) {
+      html += `<div class="spk-hint warn" style="margin-bottom:10px">
+        声纹比对调用失败：${esc(vpErr || '未知错误')}
+      </div>`;
+    }
+    html += spks.map((k) => {
+      const a = auto[String(k)];
+      const near = (vpDebug.scores || {})[String(k)];
+      let hint = '';
+      if (a) {
+        hint = `<div class="spk-hint">声纹自动匹配：${esc(a.name)} · 相似度 ${a.score}</div>`;
+      } else if (near && near.name) {
+        hint = `<div class="spk-hint warn">最接近「${esc(near.name)}」· ${near.score} 分，低于阈值未自动命名</div>`;
+      } else if (vpOn && !vpBlocked) {
+        hint = '<div class="spk-hint warn">新面孔，命名后会记住这个声音</div>';
+      }
+      return `<div class="spk-row">
+        <input type="checkbox" data-pick="${k}" title="勾选多个可合并为同一人">
+        <span class="n">说话人${k + 1}</span>
+        <input data-spk="${k}" list="speakerList" value="${esc(sm[String(k)] || '')}" placeholder="填名字，如：李主任">
+      </div>${hint}`;
+    }).join('');
+    const needRenumber = spks.some((k, i) => k !== i);
+    html += `<datalist id="speakerList"></datalist>
+      <div class="row wrap" style="margin-top:10px">
+        <button class="btn-sm primary" data-act="save-spk">保存说话人</button>
+        ${spks.length > 1 ? '<button class="btn-sm" data-act="merge-spk">合并选中</button>' : ''}
+        ${needRenumber ? '<button class="btn-sm" data-act="renumber">整理编号</button>' : ''}
+        ${vpOn && m.audio_file ? '<button class="btn-sm" data-act="vp-retry">重新识别声纹</button>' : ''}
+        ${m.report ? '<button class="btn-sm" data-act="resummarize">按说话人重新生成纪要</button>' : ''}
+      </div>
+      ${spks.length > 1 ? '<div class="spk-hint" style="margin-top:6px">同一个人被拆成两个时，勾选这两行再点「合并选中」，编号会自动重排并从「说话人1」开始。</div>' : ''}`;
+  }
+
+  /* 逐字稿 */
+  if (segs.length) {
+    html += `<div class="divider"></div>
+      <details ${m.report ? '' : 'open'}>
+        <summary>查看逐字稿（${segs.length} 段）</summary>
+        <div style="margin-top:10px">
+          ${segs.map((s) => {
+            if (s.kind === 'note') return `<div class="seg"><div class="who"></div><div class="txt" style="color:var(--muted)">${esc(s.text)}</div></div>`;
+            return `<div class="seg">
+              <div class="who">${esc(speakerName(sm, s.spk))}<div class="tm">${mmss(s.start)}</div></div>
+              <div class="txt">${esc(s.text)}</div>
+            </div>`;
+          }).join('')}
+        </div>
+      </details>`;
+  }
+
+  /* 删除 */
+  html += `<div class="divider"></div>
+    <button class="btn-sm danger" data-act="delete">删除这条记录</button>`;
+
+  $('detailBody').innerHTML = html;
+
+  // 勾选两个以上说话人才能合并，按钮上直接显示选中数量
+  const picks = [...document.querySelectorAll('#detailBody input[data-pick]')];
+  const mergeBtn = document.querySelector('#detailBody [data-act="merge-spk"]');
+  if (mergeBtn && picks.length) {
+    const syncPick = () => {
+      const n = picks.filter((el) => el.checked).length;
+      mergeBtn.disabled = n < 2;
+      mergeBtn.textContent = n >= 2 ? `合并选中（${n}）` : '合并选中';
+    };
+    picks.forEach((el) => el.addEventListener('change', syncPick));
+    syncPick();
+  }
+
+  // 载入本人声纹库里的人名，供输入框联想（1.5.0 起按登录账号存，不分项目）
+  loadSpeakerOptions();
+}
+
+async function loadSpeakerOptions() {
+  try {
+    const names = await api('api/speakers');
+    const dl = $('speakerList');
+    if (dl) dl.innerHTML = (names || []).map((n) => `<option value="${esc(n)}"></option>`).join('');
+  } catch (e) { /* ignore */ }
+}
+
+/* 详情区事件委托 */
+$('detailBody').addEventListener('click', async (e) => {
+  const btn = e.target.closest('[data-act]');
+  if (!btn) return;
+  const act = btn.dataset.act;
+  const id = st.currentId;
+
+  if (act === 'save-meta') {
+    btn.disabled = true;
+    try {
+      const m = await api(`api/meetings/${id}/update`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: $('editTitle').value.trim(),
+          project: $('editProject').value.trim(),
+          level: $('editLevel').value,
+        }),
+      });
+      st.current = m;
+      renderDetail(m);
+      $('metaHint').textContent = '已保存';
+      addProjectOption(m.project);
+      await loadList();
+      setTimeout(() => { const h = $('metaHint'); if (h) h.textContent = ''; }, 2000);
+    } catch (err) {
+      alert('保存失败：' + err.message);
+    } finally {
+      btn.disabled = false;
+    }
+    return;
+  }
+
+  if (act === 'vp-retry') {
+    btn.disabled = true;
+    const old = btn.textContent;
+    btn.textContent = '识别中…';
+    try {
+      const m = await api(`api/meetings/${id}/vp-retry`, { method: 'POST' });
+      st.current = m;
+      renderDetail(m);
+      const dbg = (() => { try { return JSON.parse(m.vp_debug || '{}') || {}; } catch (e) { return {}; } })();
+      let hit = {};
+      try { hit = JSON.parse(m.spk_auto || '{}') || {}; } catch (e) { hit = {}; }
+      let msg;
+      if (Object.keys(hit).length) {
+        msg = '声纹匹配成功：' + Object.values(hit).map((v) => `${v.name}（${v.score} 分）`).join('、');
+      } else if (dbg.error) {
+        msg = '声纹识别失败：' + dbg.error;
+      } else {
+        msg = '没有匹配到已登记的声音（相似度未达阈值，已显示最接近的候选）';
+      }
+      const tip = document.createElement('div');
+      tip.className = 'rt-note';
+      tip.textContent = msg;
+      const body = $('detailBody');
+      if (body) {
+        body.prepend(tip);
+        setTimeout(() => tip.remove(), 9000);
+      }
+      if (m.rewriting) {
+        const t2 = document.createElement('div');
+        t2.className = 'rt-note';
+        t2.textContent = '正在按识别出的名字重写纪要，稍等几秒…';
+        if (body) body.prepend(t2);
+        clearInterval(st.poll);
+        st.poll = setInterval(pollDetail, 4000);
+      }
+    } catch (err) {
+      alert('识别失败：' + err.message);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = old;
+    }
+    return;
+  }
+
+  if (act === 'merge-spk' || act === 'renumber') {
+    const isMerge = act === 'merge-spk';
+    let picked = [];
+    if (isMerge) {
+      picked = [...document.querySelectorAll('#detailBody input[data-pick]')]
+        .filter((el) => el.checked).map((el) => el.dataset.pick);
+      if (picked.length < 2) {
+        alert('请先勾选要合并的说话人（同一个人被拆成了两行）');
+        return;
+      }
+      const names = picked.map((k) => `说话人${Number(k) + 1}`).join('、');
+      if (!confirm(`把 ${names} 合并成「说话人${Number(picked[0]) + 1}」？\n\n`
+        + '合并后会重排编号，并自动重新生成纪要。')) return;
+    } else if (!confirm('把说话人编号整理成「说话人1、2、3…」？\n\n会自动重新生成纪要。')) {
+      return;
+    }
+    btn.disabled = true;
+    try {
+      const m = await api(`api/meetings/${id}/merge-speakers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(isMerge ? { sources: picked, target: picked[0] } : { sources: [] }),
+      });
+      st.current = m;
+      renderDetail(m);
+      await loadList();
+      const tip = document.createElement('div');
+      tip.className = 'rt-note';
+      tip.textContent = isMerge
+        ? '已合并，正在重排编号并重写纪要，稍等几秒…'
+        : '编号已整理，正在重写纪要，稍等几秒…';
+      const body = $('detailBody');
+      if (body) body.prepend(tip);
+      clearInterval(st.poll);
+      st.poll = setInterval(pollDetail, 4000);
+    } catch (err) {
+      alert('操作失败：' + err.message);
+    } finally {
+      btn.disabled = false;
+    }
+    return;
+  }
+
+  if (act === 'save-spk') {
+    const map = {};
+    document.querySelectorAll('#detailBody input[data-spk]').forEach((inp) => {
+      const v = inp.value.trim();
+      if (v) map[inp.dataset.spk] = v;
+    });
+    btn.disabled = true;
+    try {
+      const m = await api(`api/meetings/${id}/update`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ speaker_map: map }),
+      });
+      st.current = m;
+      renderDetail(m);
+      await loadList();
+      if (m.rewriting) {
+        const tip = document.createElement('div');
+        tip.className = 'rt-note';
+        tip.textContent = '说话人已保存，正在按新名字重写纪要，稍等几秒…';
+        const body = $('detailBody');
+        if (body) body.prepend(tip);
+        clearInterval(st.poll);
+        st.poll = setInterval(pollDetail, 4000);
+      } else if (st.caps && st.caps.voiceprint) {
+        const tip = document.createElement('div');
+        tip.className = 'rt-note';
+        let dbg = {};
+        try { dbg = JSON.parse(m.vp_debug || '{}') || {}; } catch (e) { dbg = {}; }
+        const notOpened = /UserNotRegistered|unopened|HasNoFreeAmount|no free amount/i.test(dbg.error || '')
+          || (st.caps && st.caps.voiceprint_ready === false);
+        tip.textContent = notOpened
+          ? '已保存，声音也注册到云端了。但声纹比对当前不可用（原因见上方提示），恢复后点「重新识别声纹」即可。'
+          : '已保存。这个声音已注册到声纹库（腾讯云侧生成 VoicePrintId），之后的会议会自动认人。';
+        const body = $('detailBody');
+        if (body) {
+          body.prepend(tip);
+          setTimeout(() => tip.remove(), 8000);
+        }
+      }
+    } catch (err) {
+      alert('保存失败：' + err.message);
+    } finally { btn.disabled = false; }
+    return;
+  }
+
+  if (act === 'resummarize') {
+    btn.disabled = true;
+    btn.textContent = '已提交，生成中…';
+    try {
+      await api(`api/meetings/${id}/resummarize`, { method: 'POST' });
+      st.current.status = 'summarizing';
+      renderDetail(st.current);
+      clearInterval(st.poll);
+      st.poll = setInterval(pollDetail, 4000);
+    } catch (err) {
+      alert('提交失败：' + err.message);
+      btn.disabled = false;
+      btn.textContent = '按说话人重新生成纪要';
+    }
+    return;
+  }
+
+  if (act === 'finish') {
+    btn.disabled = true;
+    btn.textContent = '正在提交…';
+    try {
+      const fd = new FormData();
+      fd.append('duration', String(st.current.duration || 0));
+      await api(`api/meetings/${id}/finish`, { method: 'POST', body: fd });
+      clearInterval(st.poll);
+      st.poll = setInterval(pollDetail, 4000);
+      await refreshDetail();
+    } catch (err) {
+      alert('提交失败：' + err.message);
+      btn.disabled = false;
+      btn.textContent = '结束并生成纪要';
+    }
+    return;
+  }
+
+  if (act === 'dl-report') {
+    downloadText(`${st.current.title}-会议纪要.md`, st.current.report || '');
+    return;
+  }
+
+  if (act === 'dl-transcript') {
+    const text = (st.current.transcript || '')
+      .replace(/\[([0-9]+):([0-9.]+),([0-9]+):([0-9.]+),\s*spk:(\d+)\]/g,
+        (all, m1, s1, m2, s2, spk) => `[${mmmss(m1, s1)}] ${speakerName(parseMap(st.current), spk)}：`)
+      .replace(/\n{2,}/g, '\n');
+    downloadText(`${st.current.title}-逐字稿.txt`, text);
+    return;
+  }
+
+  if (act === 'delete') {
+    if (!confirm('确定删除这条会议记录？录音也会一起删除。')) return;
+    try {
+      await fetch(`${BASE}api/meetings/${id}`, { method: 'DELETE' });
+      closeDetail();
+      await loadList();
+    } catch (err) {
+      alert('删除失败：' + err.message);
+    }
+  }
+});
+
+function parseMap(m) {
+  try { return JSON.parse(m.speaker_map || '{}') || {}; } catch (e) { return {}; }
+}
+
+function mmmss(m, s) {
+  return `${String(m).padStart(2, '0')}:${String(Math.floor(Number(s))).padStart(2, '0')}`;
+}
+
+function downloadText(filename, text) {
+  const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 3000);
+}
+
+function closeDetail() {
+  clearInterval(st.poll);
+  st.currentId = null;
+  st.current = null;
+  $('detailCard').classList.add('hidden');
+}
+
+function addProjectOption(p) {
+  if (!p) return;
+  const dl = $('projectList');
+  if (![...dl.options].some((o) => o.value === p)) {
+    const opt = document.createElement('option');
+    opt.value = p;
+    dl.appendChild(opt);
+  }
+}
+
+/* ---------- 管理员入口 ---------- */
+
+function showAdminLink() {
+  const el = $('adminLink');
+  if (!el) return;
+  el.href = BASE + 'admin';
+  el.classList.remove('hidden');
+}
+
+/* ---------- 初始化 ---------- */
+
+$('filterProject').addEventListener('change', loadList);
+$('filterLevel').addEventListener('change', loadList);
+$('closeDetail').addEventListener('click', closeDetail);
+
+(async () => {
+  let me = null;
+  try {
+    me = await api('api/me');
+    const el = $('whoami');
+    if (el && me && me.name) el.textContent = (me.admin ? '管理员 · ' : '') + me.name;
+  } catch (e) { /* 忽略 */ }
+  if (me && me.admin) showAdminLink();
+  try {
+    const c = await api('api/caps');
+    if (c) st.caps = c;
+  } catch (e) { /* 忽略 */ }
+})();
+
+(async () => {
+  try {
+    const items = await api('api/meetings');
+    [...new Set(items.map((m) => m.project).filter(Boolean))].forEach(addProjectOption);
+  } catch (e) { /* 忽略 */ }
+})();
+
+loadList();

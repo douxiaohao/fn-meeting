@@ -1,0 +1,11 @@
+#!/bin/bash
+# 升级前：备份数据库与配置，失败不阻断（原数据仍保留）
+TS=$(date +%Y%m%d%H%M%S)
+mkdir -p "${TRIM_PKGVAR}/backup" 2>/dev/null || true
+if [ -f "${TRIM_PKGVAR}/data/meetings.db" ]; then
+    cp -f "${TRIM_PKGVAR}/data/meetings.db" "${TRIM_PKGVAR}/backup/meetings-${TS}.db" 2>/dev/null || true
+fi
+if [ -f "${TRIM_PKGETC}/config.json" ]; then
+    cp -f "${TRIM_PKGETC}/config.json" "${TRIM_PKGETC}/config-${TS}.json.bak" 2>/dev/null || true
+fi
+exit 0

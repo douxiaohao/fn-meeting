@@ -1,0 +1,4 @@
+#!/bin/bash
+# 卸载前停止服务，保留用户数据（会议记录与配置）
+"${TRIM_APPDEST}/cmd/main" stop >/dev/null 2>&1 || true
+exit 0

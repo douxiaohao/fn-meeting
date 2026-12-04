@@ -1,0 +1,7 @@
+#!/bin/bash
+# 安装前检查
+if ! command -v python3 >/dev/null 2>&1; then
+    echo "系统缺少 python3，无法安装本应用" > "${TRIM_TEMP_LOGFILE}" 2>/dev/null
+    exit 1
+fi
+exit 0

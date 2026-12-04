@@ -1,0 +1,14 @@
+{
+  ".url": {
+    "fn-meeting.main": {
+      "title": "AI 会议助手",
+      "icon": "images/icon_{0}.png",
+      "type": "iframe",
+      "protocol": "",
+      "gatewayPrefix": "/app/fn-meeting",
+      "gatewaySocket": "app.sock",
+      "url": "/app/fn-meeting",
+      "allUsers": true
+    }
+  }
+}

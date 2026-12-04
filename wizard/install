@@ -1,0 +1,97 @@
+[
+  {
+    "stepTitle": "腾讯云语音识别",
+    "items": [
+      {
+        "type": "tips",
+        "helpText": "在腾讯云 TRTC 控制台（console.cloud.tencent.com/trtc/app）创建应用后，可拿到 SDKAppID 与 SecretKey。录音转写按用量计费，每月有免费额度。"
+      },
+      {
+        "type": "text",
+        "field": "TC_SDKAPPID",
+        "label": "SDKAppID",
+        "helpText": "纯数字，例如 1600176832",
+        "rules": [
+          { "required": true, "message": "请填写 SDKAppID" },
+          { "pattern": "^[0-9]+$", "message": "SDKAppID 必须是数字" }
+        ]
+      },
+      {
+        "type": "password",
+        "field": "TC_SECRETKEY",
+        "label": "SecretKey",
+        "helpText": "64 位新密钥；32 位旧密钥已失效。",
+        "rules": [
+          { "required": true, "message": "请填写 SecretKey" }
+        ]
+      }
+    ]
+  },
+  {
+    "stepTitle": "实时转写与声纹认人（可选）",
+    "items": [
+      {
+        "type": "tips",
+        "helpText": "填了这两个才能用「边录边上屏」的实时转写，以及跨会议自动认人（声纹）。到 腾讯云控制台 → 访问管理 → API 密钥管理 新建一对密钥即可，建议新建后只授予「语音识别」权限。不填也能用，转写会退回每 15 秒一段的准实时模式，说话人仍需手动命名。"
+      },
+      {
+        "type": "text",
+        "field": "TC_API_SECRETID",
+        "label": "SecretId",
+        "helpText": "以 AKID 开头。仅存本机，不会出现在前端页面里。"
+      },
+      {
+        "type": "password",
+        "field": "TC_API_SECRETKEY",
+        "label": "SecretKey",
+        "helpText": "与 SecretId 成对，只显示一次，请妥善保存。"
+      }
+    ]
+  },
+  {
+    "stepTitle": "AI 纪要",
+    "items": [
+      {
+        "type": "tips",
+        "helpText": "转写完成后会调用 OpenAI 兼容接口生成会议纪要。默认使用 DeepSeek，也可换成其他兼容服务。"
+      },
+      {
+        "type": "password",
+        "field": "LLM_API_KEY",
+        "label": "API Key",
+        "rules": [
+          { "required": true, "message": "请填写 API Key" }
+        ]
+      },
+      {
+        "type": "text",
+        "field": "LLM_BASE_URL",
+        "label": "接口地址",
+        "initValue": "https://api.deepseek.com/v1",
+        "helpText": "OpenAI 兼容端点，以 /v1 结尾，末尾不要带斜杠。"
+      },
+      {
+        "type": "text",
+        "field": "LLM_MODEL",
+        "label": "模型名",
+        "initValue": "deepseek-chat"
+      }
+    ]
+  },
+  {
+    "stepTitle": "服务设置",
+    "items": [
+      {
+        "type": "text",
+        "field": "APP_PORT",
+        "label": "本机服务端口",
+        "initValue": "12770",
+        "helpText": "仅本机回环使用，外部访问统一走飞牛网关，无需在路由器开放。",
+        "rules": [
+          { "required": true, "message": "请输入端口号" },
+          { "pattern": "^[0-9]+$", "message": "端口号必须为数字" }
+        ]
+      }
+    ]
+  }
+]

@@ -1,0 +1,22 @@
+# 打包产物（由 pack.sh 生成，不入库）
+*.fpk
+
+# Python 缓存
+__pycache__/
+*.py[cod]
+
+# 本地运行/测试数据
+data/
+*.db
+*.db-journal
+*.log
+logs/
+
+# 真实密钥（只存在于 NAS 上，切勿入库）
+config.override.json
+
+# 系统与编辑器
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

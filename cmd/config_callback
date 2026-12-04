@@ -1,0 +1,25 @@
+#!/bin/bash
+set -u
+CONFIG_FILE="${TRIM_PKGETC}/config.json"
+python3 - "$CONFIG_FILE" <<'PY' 2>/dev/null || true
+import json, os, sys
+path = sys.argv[1]
+cfg = {}
+if os.path.exists(path):
+    try:
+        cfg = json.load(open(path, encoding="utf-8"))
+    except Exception:
+        cfg = {}
+for key in ("TC_SDKAPPID", "TC_SECRETKEY", "LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL", "TC_ENGINE"):
+    val = os.environ.get(key, "")
+    if val:
+        cfg[key] = val
+json.dump(cfg, open(path, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+os.chmod(path, 0o600)
+PY
+if [ -n "${TRIM_USERNAME}" ]; then
+    chown "${TRIM_USERNAME}:${TRIM_GROUPNAME}" "${CONFIG_FILE}" 2>/dev/null \
+        || chown "${TRIM_USERNAME}" "${CONFIG_FILE}" 2>/dev/null || true
+fi
+"${TRIM_APPDEST}/cmd/main" restart >/dev/null 2>&1 || true
+exit 0

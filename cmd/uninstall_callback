@@ -1,0 +1,3 @@
+#!/bin/bash
+# 不删除 ${TRIM_PKGVAR} 下的会议数据，避免用户记录丢失
+exit 0

@@ -1,0 +1,498 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>管理后台 · AI 会议助手</title>
+  <style>
+    :root {
+      --bg: #f5f6f8; --card: #fff; --text: #1f2329; --muted: #8a9099;
+      --primary: #1a73e8; --danger: #e34d59; --border: #e6e8eb; --ok: #2ba471;
+      --soft: #f0f4fa; --warn: #d97316;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+      font-size: 14px; }
+    header { background: var(--primary); color: #fff; padding: 16px 24px;
+      display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+    header h1 { margin: 0; font-size: 18px; font-weight: 600; }
+    header .sub { font-size: 12px; opacity: .85; }
+    header .spacer { flex: 1; }
+    header a { color: #fff; text-decoration: none; font-size: 13px;
+      border: 1px solid rgba(255,255,255,.5); padding: 6px 12px; border-radius: 8px; }
+    main { max-width: 1240px; margin: 0 auto; padding: 20px 20px 60px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px;
+      padding: 18px; margin-bottom: 16px; }
+    .card h2 { margin: 0 0 14px; font-size: 15px; font-weight: 600; }
+    .card h3 { margin: 18px 0 10px; font-size: 13px; font-weight: 600; color: var(--muted); }
+    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+      gap: 12px; }
+    .stat { background: var(--soft); border-radius: 10px; padding: 14px 16px; }
+    .stat .k { font-size: 12px; color: var(--muted); }
+    .stat .v { font-size: 24px; font-weight: 600; margin-top: 6px;
+      font-variant-numeric: tabular-nums; }
+    .stat .s { font-size: 11px; color: var(--muted); margin-top: 4px; }
+    .split { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    @media (max-width: 760px) { .split { grid-template-columns: 1fr; } }
+    .mini { font-size: 12px; color: var(--muted); line-height: 1.9; }
+    .mini .r { display: flex; justify-content: space-between; gap: 10px; }
+    .mini .r b { font-weight: 600; color: var(--text); }
+    .tabs { display: flex; gap: 6px; margin-bottom: 14px; flex-wrap: wrap; }
+    .tab { padding: 9px 16px; border-radius: 9px; border: 1px solid var(--border);
+      background: #fff; font-size: 13px; cursor: pointer; font-family: inherit; color: var(--text); }
+    .tab.on { background: var(--primary); border-color: var(--primary); color: #fff; }
+    .hidden { display: none !important; }
+    .filters { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+    input, select { padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px;
+      font-size: 13px; background: #fff; color: var(--text); font-family: inherit; }
+    input:focus, select:focus { outline: none; border-color: var(--primary); }
+    input[type=date] { padding: 7px 8px; }
+    .grow { flex: 1; min-width: 180px; }
+    button { cursor: pointer; font-family: inherit; }
+    .btn { padding: 8px 14px; border-radius: 8px; border: 1px solid var(--border);
+      background: #fff; font-size: 13px; color: var(--text); }
+    .btn.primary { background: var(--primary); border-color: var(--primary); color: #fff; }
+    .btn.danger { color: var(--danger); border-color: #f3c3c8; }
+    .btn:disabled { opacity: .55; cursor: default; }
+    .btn-xs { padding: 4px 9px; font-size: 12px; border-radius: 6px;
+      border: 1px solid var(--border); background: #fff; color: var(--text); }
+    a.btn-xs { display: inline-block; text-decoration: none; line-height: 1.5; }
+    .btn-xs + .btn-xs, a.btn-xs + .btn-xs, .btn-xs + a.btn-xs { margin-left: 4px; }
+    .btn-xs.danger { color: var(--danger); border-color: #f3c3c8; }
+    .tablewrap { overflow-x: auto; }
+    table.grid { width: 100%; border-collapse: collapse; font-size: 13px; }
+    table.grid th, table.grid td { padding: 9px 10px; text-align: left; white-space: nowrap;
+      border-bottom: 1px solid #f0f1f3; }
+    table.grid th { font-size: 12px; color: var(--muted); font-weight: 500; background: #fafbfc; }
+    table.grid tbody tr:hover { background: #fbfcfe; }
+    table.grid td.title { max-width: 280px; overflow: hidden; text-overflow: ellipsis; }
+    .badge { font-size: 11px; padding: 2px 8px; border-radius: 9px; background: #eef2f8;
+      color: var(--primary); }
+    .badge.done { background: #e6f6ef; color: var(--ok); }
+    .badge.failed { background: #fdecee; color: var(--danger); }
+    .badge.pending, .badge.transcribing, .badge.summarizing, .badge.recording {
+      background: #fff1e6; color: var(--warn); }
+    .pager { display: flex; align-items: center; gap: 10px; margin-top: 14px; flex-wrap: wrap;
+      font-size: 12px; color: var(--muted); }
+    .pager .spacer { flex: 1; }
+    .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 18px; }
+    @media (max-width: 760px) { .form-grid { grid-template-columns: 1fr; } }
+    .field label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+    .field input, .field select { width: 100%; }
+    .field .hint { font-size: 11px; color: var(--muted); margin-top: 5px; line-height: 1.5; }
+    .field .hint.ok { color: var(--ok); }
+    .field .hint.warn { color: var(--warn); }
+    .note { font-size: 12px; color: var(--muted); line-height: 1.7; margin: 4px 0 16px; }
+    .bar-row { display: flex; align-items: center; gap: 8px; font-size: 12px;
+      margin-bottom: 6px; color: var(--muted); }
+    .bar-row .lab { width: 78px; flex: 0 0 78px; overflow: hidden; text-overflow: ellipsis; }
+    .bar-row .track { flex: 1; height: 8px; background: #eef1f5; border-radius: 4px; overflow: hidden; }
+    .bar-row .fill { display: block; height: 100%; background: var(--primary); border-radius: 4px;
+      min-width: 3px; }
+    .bar-row .num { width: 34px; text-align: right; font-variant-numeric: tabular-nums; }
+    .trend { display: flex; align-items: flex-end; justify-content: space-between; gap: 3px;
+      height: 90px; padding-top: 8px; }
+    .trend .col { flex: 1; max-width: 24px; background: #d9e5f7; border-radius: 3px 3px 0 0;
+      min-height: 2px; position: relative; }
+    .trend .col:hover { background: var(--primary); }
+    /* AI 页天数少（1/7/14 天）时，柱子按最大宽度撑开，不然会散成几个小点 */
+    #aiTrend .col { max-width: 72px; }
+    .trend .col span { position: absolute; bottom: -18px; left: 50%; transform: translateX(-50%);
+      font-size: 9px; color: var(--muted); white-space: nowrap; }
+    .modal { position: fixed; inset: 0; background: rgba(20,24,30,.45); z-index: 50;
+      display: flex; align-items: center; justify-content: center; padding: 20px; }
+    .modal-box { background: #fff; border-radius: 14px; width: min(860px, 100%);
+      max-height: 88vh; display: flex; flex-direction: column; overflow: hidden; }
+    .modal-head { display: flex; align-items: center; gap: 12px; padding: 16px 20px;
+      border-bottom: 1px solid var(--border); }
+    .modal-head h3 { margin: 0; font-size: 15px; flex: 1; overflow: hidden;
+      text-overflow: ellipsis; white-space: nowrap; }
+    .modal-body { padding: 18px 20px; overflow-y: auto; }
+    .kv { display: flex; flex-wrap: wrap; gap: 8px 18px; font-size: 12px; color: var(--muted);
+      margin-bottom: 14px; }
+    .report { white-space: pre-wrap; line-height: 1.8; font-size: 13px; }
+    .seg { display: flex; gap: 10px; padding: 6px 0; border-bottom: 1px dashed #f0f1f3; font-size: 13px; }
+    .seg .who { flex: 0 0 96px; color: var(--primary); font-size: 12px; font-weight: 600; }
+    .seg .tm { color: var(--muted); font-size: 11px; }
+    audio { width: 100%; margin: 6px 0 12px; }
+    .toast { position: fixed; left: 50%; bottom: 32px; transform: translateX(-50%);
+      background: #1f2329; color: #fff; font-size: 13px; padding: 10px 18px; border-radius: 9px;
+      opacity: 0; pointer-events: none; transition: opacity .2s; z-index: 80; }
+    .toast.show { opacity: .94; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>会议助手 · 管理后台</h1>
+    <span class="sub" id="hdVersion"></span>
+    <span class="spacer"></span>
+    <span class="sub" id="hdUser"></span>
+    <a href="./">返回应用</a>
+  </header>
+
+  <main>
+    <!-- 概览 -->
+    <div class="card" id="overviewCard">
+      <h2>概览</h2>
+      <div class="stats">
+        <div class="stat"><div class="k">会议总数</div><div class="v" id="stTotal">–</div>
+          <div class="s" id="stTotalSub"></div></div>
+        <div class="stat"><div class="k">录音总时长</div><div class="v" id="stDur">–</div>
+          <div class="s" id="stDurSub"></div></div>
+        <div class="stat"><div class="k">存储占用</div><div class="v" id="stStore">–</div>
+          <div class="s" id="stStoreSub"></div></div>
+        <div class="stat"><div class="k">已注册声纹</div><div class="v" id="stVp">–</div>
+          <div class="s" id="stVpSub"></div></div>
+      </div>
+
+      <div class="split" style="margin-top:18px">
+        <div>
+          <h3>状态分布</h3>
+          <div id="statusBars" class="mini"></div>
+        </div>
+        <div>
+          <h3>用户分布</h3>
+          <div id="ownerBars" class="mini"></div>
+        </div>
+      </div>
+
+      <h3>近 30 天新增会议</h3>
+      <div class="trend" id="trend"></div>
+      <div style="height:16px"></div>
+    </div>
+
+    <!-- Tab -->
+    <div class="tabs">
+      <button class="tab on" data-tab="history">历史记录</button>
+      <button class="tab" data-tab="ai">AI 调用</button>
+      <button class="tab" data-tab="config">参数配置</button>
+      <button class="tab" data-tab="speakers">声纹库</button>
+    </div>
+
+    <!-- 历史记录 -->
+    <section id="tab-history">
+      <div class="card">
+        <div class="filters">
+          <input id="fq" class="grow" placeholder="搜索标题 / 项目 / 用户 / 逐字稿">
+          <select id="fOwner"><option value="">全部用户</option></select>
+          <input id="fProject" placeholder="项目分类" list="projList" style="width:130px">
+          <datalist id="projList"></datalist>
+          <select id="fLevel">
+            <option value="">全部级别</option>
+            <option value="重要">重要</option>
+            <option value="一般">一般</option>
+            <option value="参考">参考</option>
+          </select>
+          <select id="fStatus">
+            <option value="">全部状态</option>
+            <option value="done">已完成</option>
+            <option value="pending">排队中</option>
+            <option value="transcribing">识别中</option>
+            <option value="summarizing">生成纪要</option>
+            <option value="failed">失败</option>
+          </select>
+          <input type="date" id="fFrom"><span style="align-self:center;color:#8a9099">~</span>
+          <input type="date" id="fTo">
+          <button class="btn primary" id="fSearch">查询</button>
+          <button class="btn" id="fReset">重置</button>
+        </div>
+
+        <div class="tablewrap">
+          <table class="grid">
+            <thead>
+              <tr>
+                <th>时间</th><th>标题</th><th>项目</th><th>级别</th><th>状态</th>
+                <th>时长</th><th>用户</th><th>大小</th><th>操作</th>
+              </tr>
+            </thead>
+            <tbody id="rows"><tr><td colspan="9" style="color:#8a9099">加载中…</td></tr></tbody>
+          </table>
+        </div>
+
+        <div class="pager">
+          <span id="pagerInfo">–</span>
+          <span class="spacer"></span>
+          <select id="pageSize">
+            <option value="20">20 条/页</option>
+            <option value="50">50 条/页</option>
+            <option value="100">100 条/页</option>
+          </select>
+          <button class="btn" id="prevPage">上一页</button>
+          <button class="btn" id="nextPage">下一页</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- AI 调用 -->
+    <section id="tab-ai" class="hidden">
+      <div class="card">
+        <h2>AI 调用统计</h2>
+        <p class="note">
+          统计范围：录音识别（腾讯云）、声纹比对（腾讯云）、纪要生成（大模型）。
+          每次真实调用都会留一条流水，含耗时、用量和费用估算。
+          <b>费用是按「参数配置」里的单价折算出来的参考值</b>，实际以云厂商账单为准。
+        </p>
+        <div class="filters">
+          <select id="aiDays">
+            <option value="1">今天</option>
+            <option value="7">近 7 天</option>
+            <option value="14" selected>近 14 天</option>
+            <option value="30">近 30 天</option>
+            <option value="90">近 90 天</option>
+          </select>
+          <button class="btn primary" id="aiReload">刷新</button>
+          <span class="mini" id="aiAll" style="align-self:center"></span>
+        </div>
+
+        <div class="stats">
+          <div class="stat"><div class="k">调用次数</div><div class="v" id="aiCalls">–</div>
+            <div class="s" id="aiCallsSub"></div></div>
+          <div class="stat"><div class="k">估算费用</div><div class="v" id="aiCost">–</div>
+            <div class="s" id="aiCostSub"></div></div>
+          <div class="stat"><div class="k">识别时长</div><div class="v" id="aiSec">–</div>
+            <div class="s" id="aiSecSub"></div></div>
+          <div class="stat"><div class="k">失败次数</div><div class="v" id="aiFail">–</div>
+            <div class="s" id="aiFailSub"></div></div>
+        </div>
+
+        <div class="split" style="margin-top:18px">
+          <div>
+            <h3>按能力分布</h3>
+            <div id="aiKindBars" class="mini"></div>
+          </div>
+          <div>
+            <h3>按动作分布</h3>
+            <div id="aiActBars" class="mini"></div>
+          </div>
+        </div>
+
+        <h3>每日调用趋势</h3>
+        <div class="trend" id="aiTrend"></div>
+
+        <h3>费用最高的会议</h3>
+        <div id="aiTop" class="mini"></div>
+
+        <h3>最近的失败</h3>
+        <div id="aiErr" class="mini"></div>
+
+        <div class="note" id="aiPricing" style="margin-top:16px"></div>
+      </div>
+
+      <div class="card">
+        <h2>调用明细</h2>
+        <div class="filters">
+          <select id="aiFKind">
+            <option value="">全部能力</option>
+            <option value="asr">语音识别</option>
+            <option value="llm">纪要生成</option>
+            <option value="vp">声纹识别</option>
+          </select>
+          <select id="aiFOk">
+            <option value="">全部状态</option>
+            <option value="1">成功</option>
+            <option value="0">失败</option>
+          </select>
+          <input id="aiFq" class="grow" placeholder="搜索会议标题 / 动作 / 模型 / 错误">
+          <button class="btn primary" id="aiSearch">查询</button>
+        </div>
+        <div class="tablewrap">
+          <table class="grid">
+            <thead>
+              <tr>
+                <th>时间</th><th>能力</th><th>动作</th><th>模型</th><th>会议</th>
+                <th>耗时</th><th>用量</th><th>费用</th><th>状态</th>
+              </tr>
+            </thead>
+            <tbody id="aiRows"><tr><td colspan="9" style="color:#8a9099">加载中…</td></tr></tbody>
+          </table>
+        </div>
+        <div class="pager">
+          <span id="aiPagerInfo">–</span>
+          <span class="spacer"></span>
+          <select id="aiPageSize">
+            <option value="20">20 条/页</option>
+            <option value="50">50 条/页</option>
+            <option value="100">100 条/页</option>
+          </select>
+          <button class="btn" id="aiPrev">上一页</button>
+          <button class="btn" id="aiNext">下一页</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 参数配置 -->
+    <section id="tab-config" class="hidden">
+      <div class="card">
+        <h2>参数配置</h2>
+        <p class="note">
+          改动即时生效，不用重启或重装。密钥输入框留空表示不修改，页面上永远不会回显明文。
+          配置会写入 <code id="ovPath" style="font-size:11px">…</code>（权限 0600）。
+        </p>
+
+        <h3>录音文件识别（腾讯云 TRTC 应用）</h3>
+        <div class="form-grid">
+          <div class="field">
+            <label>SDKAppID</label>
+            <input id="cSdkappid" placeholder="如 1600176832" inputmode="numeric">
+            <div class="hint" id="hSdk"></div>
+          </div>
+          <div class="field">
+            <label>SecretKey</label>
+            <input id="cSdkKey" type="password" placeholder="留空不修改" autocomplete="new-password">
+            <div class="hint" id="hSdkKey"></div>
+          </div>
+        </div>
+
+        <h3>识别引擎</h3>
+        <div class="form-grid">
+          <div class="field">
+            <label>整段识别引擎</label>
+            <select id="cEngine">
+              <option value="bigmodel">bigmodel（识别 2.0，推荐）</option>
+              <option value="16k_zh">16k_zh（旧版）</option>
+            </select>
+            <div class="hint">录音结束后整段识别用，决定最终逐字稿与说话人分离</div>
+          </div>
+          <div class="field">
+            <label>实时识别引擎</label>
+            <select id="cRtEngine">
+              <option value="bigmodel">bigmodel（推荐）</option>
+              <option value="16k_zh">16k_zh（旧版）</option>
+            </select>
+            <div class="hint">录音过程中边录边出字用</div>
+          </div>
+          <div class="field">
+            <label>识别语言</label>
+            <input id="cLanguage" placeholder="zh">
+            <div class="hint">中文 zh，英文 en，中英混合 zh_en</div>
+          </div>
+        </div>
+
+        <h3>声纹认人（腾讯云账号级 API 密钥）</h3>
+        <div class="form-grid">
+          <div class="field">
+            <label>SecretId</label>
+            <input id="cSid" placeholder="AKID..." autocomplete="off">
+            <div class="hint" id="hSid"></div>
+          </div>
+          <div class="field">
+            <label>SecretKey</label>
+            <input id="cSkey" type="password" placeholder="留空不修改" autocomplete="new-password">
+            <div class="hint" id="hSkey"></div>
+          </div>
+          <div class="field">
+            <label>声纹判定阈值 <span id="thrVal" style="color:var(--primary);font-weight:600">75</span></label>
+            <input id="cThr" type="range" min="50" max="99" step="1" value="75" style="width:100%">
+            <div class="hint">越高越保守：不容易认错，但可能认不出。默认 75</div>
+          </div>
+        </div>
+
+        <h3>AI 纪要（OpenAI 兼容接口）</h3>
+        <div class="form-grid">
+          <div class="field">
+            <label>接口地址</label>
+            <input id="cLlmUrl" placeholder="https://api.deepseek.com/v1">
+          </div>
+          <div class="field">
+            <label>模型名</label>
+            <input id="cLlmModel" placeholder="deepseek-chat">
+          </div>
+          <div class="field">
+            <label>API Key</label>
+            <input id="cLlmKey" type="password" placeholder="留空不修改" autocomplete="new-password">
+            <div class="hint" id="hLlmKey"></div>
+          </div>
+        </div>
+
+        <h3>费用估算单价（只影响「AI 调用」页的折算，不是账单口径）</h3>
+        <div class="form-grid">
+          <div class="field">
+            <label>录音识别（元/小时）</label>
+            <input id="cPriceAsr" inputmode="decimal" placeholder="1.5">
+          </div>
+          <div class="field">
+            <label>声纹比对（元/千次）</label>
+            <input id="cPriceVp" inputmode="decimal" placeholder="4.2">
+            <div class="hint">腾讯云后付费 0~299 千次/日 档约 4.2 元/千次</div>
+          </div>
+          <div class="field">
+            <label>纪要输入（元/百万 token）</label>
+            <input id="cPriceIn" inputmode="decimal" placeholder="2">
+          </div>
+          <div class="field">
+            <label>纪要输出（元/百万 token）</label>
+            <input id="cPriceOut" inputmode="decimal" placeholder="8">
+            <div class="hint">改单价只影响之后的调用，已记录的流水不会重算</div>
+          </div>
+        </div>
+
+        <div style="display:flex;align-items:center;gap:12px;margin-top:20px">
+          <button class="btn primary" id="saveCfg">保存配置</button>
+          <button class="btn" id="reloadCfg">重新读取</button>
+          <span id="cfgMsg" style="font-size:12px;color:var(--muted)"></span>
+        </div>
+      </div>
+    </section>
+
+    <!-- 声纹库 -->
+    <section id="tab-speakers" class="hidden">
+      <div class="card">
+        <h2>声纹库</h2>
+        <p class="note">
+          1.5.0 起声纹跟着<strong>登录账号</strong>走：同一个人换项目、换会议都只注册一份，
+          不会再出现两个同名的记录。识别时只用会议归属人自己的声纹库比对，调用次数也从
+          「最多 5 组」降到 1 组。删除只清除本地登记，云端声纹仍保留在腾讯云侧
+          （要彻底清除请到控制台操作）。「注册」和「比对」是两个能力，比对未开通时
+          点「检测声纹服务」可以看到具体报错。
+        </p>
+        <div class="filters">
+          <input id="spkOwner" class="grow" placeholder="按用户筛选（姓名或 uid）" list="ownerList">
+          <datalist id="ownerList"></datalist>
+          <button class="btn primary" id="spkSearch">查询</button>
+          <button class="btn" id="spkProbe">检测声纹服务</button>
+          <button class="btn" id="spkMigrate" title="把 1.4.x 之前按项目注册的声纹重新注册到各自账号名下">重建声纹库</button>
+        </div>
+        <div id="spkProbeOut" class="note" style="display:none"></div>
+        <div class="tablewrap">
+          <table class="grid">
+            <thead>
+              <tr><th>用户</th><th>姓名</th><th>声纹状态</th><th>引用次数</th>
+                <th>最后项目</th><th>更新时间</th><th>操作</th></tr>
+            </thead>
+            <tbody id="spkRows"><tr><td colspan="7" style="color:#8a9099">加载中…</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- 详情弹窗 -->
+  <div class="modal hidden" id="modal">
+    <div class="modal-box">
+      <div class="modal-head">
+        <h3 id="mTitle">会议详情</h3>
+        <button class="btn" id="mClose">关闭</button>
+      </div>
+      <div class="modal-body" id="mBody"></div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    (function () {
+      var p = location.pathname;
+      var i = p.indexOf('/app/fn-meeting');
+      var base = i === 0 ? '/app/fn-meeting/' : (p.replace(/[^/]*$/, '') || '/');
+      var s = document.createElement('script');
+      s.src = base + 'admin.js';
+      s.onerror = function () {
+        document.body.insertAdjacentHTML('afterbegin',
+          '<div style="padding:16px;color:#e34d59">admin.js 加载失败，请刷新重试</div>');
+      };
+      document.head.appendChild(s);
+    })();
+  </script>
+</body>
+</html>

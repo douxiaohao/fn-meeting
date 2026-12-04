@@ -1,0 +1,12 @@
+{
+  "name": "AI 会议助手",
+  "short_name": "会议助手",
+  "description": "录音、转写、结构化会议纪要",
+  "start_url": "/app/fn-meeting/",
+  "display": "standalone",
+  "background_color": "#f5f6f8",
+  "theme_color": "#1a73e8",
+  "icons": [
+    { "src": "/app/fn-meeting/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}
