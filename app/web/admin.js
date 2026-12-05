@@ -181,18 +181,25 @@ function levelBadge(level) {
 
 const SRC = { record: '本系统', tmeet: '腾讯会议', audio: '语音导入', text: '文本导入' };
 
-const TM_ICON = '<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" style="vertical-align:-1px;margin-right:4px">'
-  + '<rect width="16" height="16" rx="4.2" fill="#2E7CF6"/>'
-  + '<rect x="3.8" y="5.6" width="5.6" height="4.8" rx="1.1" fill="#fff"/>'
-  + '<path d="M10.3 7.6l1.7-1.1c.2-.13.4 0 .4.2v2.6c0 .2-.2.33-.4.2l-1.7-1.1V7.6Z" fill="#fff"/>'
-  + '</svg>';
+const TM_LOGO = 'data:image/png;base64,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';
+const SVG_ATTR = 'viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" '
+  + 'stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" '
+  + 'style="vertical-align:-2px;margin-right:4px"';
+
+const SRC_ICON = {
+  tmeet: `<img src="${TM_LOGO}" width="12" height="12" alt="" style="vertical-align:-2px;margin-right:4px">`,
+  record: `<svg ${SVG_ATTR}><rect x="6.2" y="2.6" width="3.6" height="5.8" rx="1.8"/>`
+    + '<path d="M4.4 7.6a3.6 3.6 0 0 0 7.2 0M8 11.2v2"/></svg>',
+  audio: `<svg ${SVG_ATTR}><path d="M3.4 8h.02M5.4 5.4v5.2M8 3.2v9.6M10.6 5.4v5.2M12.6 8h.02"/></svg>`,
+  text: `<svg ${SVG_ATTR}><rect x="3.2" y="2.4" width="9.6" height="11.2" rx="1.4"/>`
+    + '<path d="M5.6 5.8h4.8M5.6 8h4.8M5.6 10.2h2.8"/></svg>',
+};
 
 function srcBadge(m) {
   const s = (m && (m.source || 'record')) || 'record';
   const label = (m && m.source_label) || SRC[s] || s;
   const tip = m && m.source_ref ? ` title="来源：${esc(m.source_ref)}"` : '';
-  const ico = s === 'tmeet' ? TM_ICON : '';
-  return `<span class="badge src" style="background:#eef2f8;color:#41546e"${tip}>${ico}${esc(label)}</span>`;
+  return `<span class="badge src" style="background:#eef2f8;color:#41546e"${tip}>${SRC_ICON[s] || ''}${esc(label)}</span>`;
 }
 
 function currentQuery() {
