@@ -40,7 +40,7 @@ from urllib.error import HTTPError, URLError
 
 # ---------------- 路径与配置 ----------------
 
-VERSION = "1.7.0"
+VERSION = "1.7.1"
 
 APP_PORT = int(os.environ.get("APP_PORT", "12770"))
 WEBROOT = Path(os.environ.get("WEBROOT", "./web")).resolve()
@@ -453,6 +453,67 @@ def _tmeet_report(overview: str, points: str, todos: list) -> str:
     return "\n\n".join(parts).strip()
 
 
+def tmeet_owner(uid: str = "", name: str = "") -> tuple[str, str]:
+    """腾讯会议导入的记录一律归给「这个腾讯会议账号绑定的飞牛用户」。
+
+    取值顺序：
+      1) 已登记的绑定（点授权登录 / 首次手动同步时写入 kv）
+      2) 库里已有的 tmeet 记录带归属的，认作绑定（老版本只有手动同步带身份）
+      3) 当前操作人（首次同步的人即绑定的用户）
+    自动同步没有请求身份，靠 1、2 兜底，保证手动/自动口径一致。
+    """
+    b_uid = kv_get("tmeet_owner_uid", "")
+    b_name = kv_get("tmeet_owner_name", "")
+
+    if not b_uid:
+        try:
+            with db_connect() as conn:
+                row = conn.execute(
+                    "SELECT owner_uid, owner_name FROM meetings"
+                    " WHERE source='tmeet' AND owner_uid<>''"
+                    " ORDER BY created_at ASC LIMIT 1").fetchone()
+        except Exception:  # noqa: BLE001
+            row = None
+        if row:
+            b_uid = str(row["owner_uid"] or "")
+            b_name = b_name or str(row["owner_name"] or "")
+
+    if not b_uid and uid:
+        b_uid = uid
+        b_name = b_name or name
+
+    if b_uid and not b_name:
+        b_name = name or kv_get("tmeet_user", "") or ("用户" + b_uid)
+
+    if b_uid and (kv_get("tmeet_owner_uid", "") != b_uid
+                  or (b_name and kv_get("tmeet_owner_name", "") != b_name)):
+        kv_set("tmeet_owner_uid", b_uid)
+        if b_name:
+            kv_set("tmeet_owner_name", b_name)
+    return b_uid, b_name
+
+
+def tmeet_backfill_owner() -> int:
+    """把历史上归属人为空的腾讯会议记录补成绑定用户，幂等。"""
+    uid, name = tmeet_owner()
+    if not uid and not name:
+        return 0
+    try:
+        with db_connect() as conn:
+            cur = conn.execute(
+                "UPDATE meetings SET owner_uid=?, owner_name=?"
+                " WHERE source='tmeet' AND (owner_uid='' OR owner_name='')",
+                (uid, name))
+            conn.commit()
+            fixed = cur.rowcount or 0
+    except Exception as e:  # noqa: BLE001
+        print(f"[tmeet] 归属人回填失败: {e}", flush=True)
+        return 0
+    if fixed:
+        print(f"[tmeet] 归属人回填 {fixed} 条 → {name or uid}", flush=True)
+    return fixed
+
+
 def tmeet_sync(days: int = 7, trigger: str = "manual", uid: str = "", name: str = "") -> dict:
     """拉取最近 N 天的腾讯会议元宝纪要，按「会议号 + 纪要 ID」去重入库。"""
     if not _TMEET_SYNC_LOCK.acquire(timeout=90):
@@ -485,8 +546,8 @@ def _tmeet_sync_impl(days: int, trigger: str, uid: str, name: str) -> dict:
         raise RuntimeError("会议列表返回的不是合法 JSON：" + out[:200])
 
     meetings = ((payload.get("data") or {}).get("meeting_info_list") or [])
-    owner_uid = uid or kv_get("tmeet_owner_uid", "")
-    owner_name = name or kv_get("tmeet_owner_name", "") or kv_get("tmeet_user", "")
+    # 手动/自动统一口径：都用腾讯会议账号绑定的那个飞牛用户
+    owner_uid, owner_name = tmeet_owner(uid, name)
 
     result = {"scanned": len(meetings), "created": 0, "updated": 0,
               "skipped": 0, "no_minute": 0, "failed": 0, "errors": [],
@@ -562,10 +623,12 @@ def _tmeet_sync_impl(days: int, trigger: str, uid: str, name: str) -> dict:
             if row:
                 conn.execute(
                     "UPDATE meetings SET title=?, report=?, todos=?, parties=?,"
-                    " duration=?, status='done', error='', source='tmeet', source_ref=?"
+                    " duration=?, status='done', error='', source='tmeet', source_ref=?,"
+                    " owner_uid=CASE WHEN owner_uid='' THEN ? ELSE owner_uid END,"
+                    " owner_name=CASE WHEN owner_name='' THEN ? ELSE owner_name END"
                     " WHERE id=?",
                     (subject, report, json.dumps(todos, ensure_ascii=False),
-                     parties, duration, code, mid))
+                     parties, duration, code, owner_uid, owner_name, mid))
                 result["updated"] += 1
             else:
                 conn.execute(
@@ -3624,6 +3687,11 @@ def main():
 
     # 1.6.0：腾讯会议元宝纪要每天自动同步一次（未登录或已关闭就什么都不做）
     if tmeet_ready():
+        # 1.7.1：老版本自动同步进来的记录没归属人，启动时补一次（幂等）
+        try:
+            tmeet_backfill_owner()
+        except Exception as e:  # noqa: BLE001
+            print(f"[tmeet] 归属人回填跳过: {e}", flush=True)
         threading.Thread(target=tmeet_scheduler, daemon=True).start()
     else:
         print("[tmeet] 未找到 app/bin/tmeet，跳过腾讯会议同步", flush=True)
