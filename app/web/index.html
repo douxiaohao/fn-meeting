@@ -55,6 +55,15 @@
     .badge.done { background: #e6f6ef; color: var(--ok); }
     .badge.failed { background: #fdecee; color: var(--danger); }
     .badge.recording { background: #fff1e6; color: #d97316; }
+    .badge.src { background: #e8f0fe; color: #1a73e8; }
+    .badge.src.record { background: #eef1f5; color: #5b6472; }
+    .badge.src.tmeet { background: #e8f0fe; color: #1a73e8; }
+    .badge.src.audio { background: #fff1e6; color: #d97316; }
+    .badge.src.text { background: #e6f6ef; color: #1a7f5a; }
+    .import-row { display: flex; gap: 10px; margin-top: 12px; }
+    .import-row > button { flex: 1; padding: 11px 0; text-align: center; }
+    .hint { font-size: 12px; color: var(--muted); line-height: 1.6; margin: 8px 0 0; }
+    textarea { resize: vertical; line-height: 1.6; }
     .report { white-space: pre-wrap; font-size: 14px; line-height: 1.75; word-break: break-word; }
     .hidden { display: none !important; }
     .btn-sm { padding: 8px 14px; font-size: 13px; border: 1px solid var(--border);
@@ -102,7 +111,7 @@
       <h1>AI 会议助手</h1>
       <a class="hd-link hidden" id="adminLink" href="admin">管理后台</a>
     </div>
-    <p>录音 · 边录边转写 · 结构化纪要</p>
+    <p>录音与导入 · 边录边转写 · 结构化纪要</p>
     <p id="whoami" style="opacity:.8"></p>
   </header>
 
@@ -137,6 +146,52 @@
       <button class="rec-btn" id="recBtn">开始录音</button>
       <div class="status" id="status">点击开始，再点一次结束并生成纪要</div>
       <div class="live-box hidden" id="liveBox"></div>
+
+      <div class="import-row">
+        <button class="btn-sm" id="importAudioBtn">导入语音文件</button>
+        <button class="btn-sm" id="importTextBtn">粘贴文本纪要</button>
+      </div>
+      <p class="hint">别的来源的录音、会议速记或聊天记录也能导进来统一管理。</p>
+      <input type="file" id="audioInput" class="hidden"
+             accept="audio/*,.m4a,.mp3,.wav,.aac,.ogg,.flac,.mp4">
+    </div>
+
+    <!-- 文本导入 -->
+    <div class="card hidden" id="textCard">
+      <div class="row" style="justify-content:space-between">
+        <h2 style="margin:0">文本导入</h2>
+        <button class="btn-sm" id="closeText">收起</button>
+      </div>
+      <p class="hint" style="margin-top:10px">把别的来源的会议原文贴进来，AI 会整理成结构化纪要（主题 / 要点 / 结论 / 待办 / 未决问题）。</p>
+
+      <label for="txTitle">会议标题</label>
+      <input id="txTitle" placeholder="如：12月运营分析会" autocomplete="off">
+
+      <div class="filters">
+        <div>
+          <label for="txProject">项目分类</label>
+          <input id="txProject" placeholder="如：医院运营" list="projectList" autocomplete="off">
+        </div>
+        <div>
+          <label for="txLevel">级别分类</label>
+          <select id="txLevel">
+            <option value="">未分类</option>
+            <option value="重要">重要</option>
+            <option value="一般">一般</option>
+            <option value="参考">参考</option>
+          </select>
+        </div>
+      </div>
+
+      <label for="txOrigin">来源标注（可选）</label>
+      <input id="txOrigin" placeholder="如：飞书妙记 / 微信语音转文字 / 手写速记" maxlength="40"
+             autocomplete="off">
+
+      <label for="txBody">会议原文</label>
+      <textarea id="txBody" rows="12" placeholder="粘贴逐字稿、聊天记录或速记原文，含「张三：」这类说话人前缀也能识别…"></textarea>
+
+      <button class="rec-btn" id="txSubmit">提交并生成纪要</button>
+      <div class="status" id="txStatus"></div>
     </div>
 
     <!-- 详情卡片 -->
@@ -153,7 +208,7 @@
     <!-- 历史列表 -->
     <div class="card">
       <h2>历史会议</h2>
-      <div class="filters" style="margin-bottom:12px">
+      <div class="filters" style="margin-bottom:10px">
         <input id="filterProject" placeholder="按项目筛选" list="projectList">
         <select id="filterLevel">
           <option value="">全部级别</option>
@@ -162,6 +217,13 @@
           <option value="参考">参考</option>
         </select>
       </div>
+      <select id="filterSource" style="margin-bottom:12px">
+        <option value="">全部来源</option>
+        <option value="record">本系统</option>
+        <option value="tmeet">腾讯会议</option>
+        <option value="audio">语音导入</option>
+        <option value="text">文本导入</option>
+      </select>
       <div id="list"></div>
     </div>
   </div>

@@ -132,6 +132,10 @@ async function loadOverview() {
     label: o.owner_name || o.owner_uid || '未知用户', n: o.c,
   }));
   bars($('ownerBars'), ownerItems, 'label', 'n', d.total);
+  const srcItems = Object.keys(d.by_source || {})
+    .sort((a, b) => (d.by_source[b] || 0) - (d.by_source[a] || 0))
+    .map((k) => ({ label: SRC[k] || k, n: d.by_source[k] }));
+  bars($('sourceBars'), srcItems, 'label', 'n', d.total);
 
   // 用户筛选下拉
   const sel = $('fOwner');
@@ -175,6 +179,15 @@ function levelBadge(level) {
   return `<span class="badge" style="color:${color};background:#f5f7fa">${esc(level)}</span>`;
 }
 
+const SRC = { record: '本系统', tmeet: '腾讯会议', audio: '语音导入', text: '文本导入' };
+
+function srcBadge(m) {
+  const s = (m && (m.source || 'record')) || 'record';
+  const label = (m && m.source_label) || SRC[s] || s;
+  const tip = m && m.source_ref ? ` title="来源：${esc(m.source_ref)}"` : '';
+  return `<span class="badge src" style="background:#eef2f8;color:#41546e"${tip}>${esc(label)}</span>`;
+}
+
 function currentQuery() {
   const q = new URLSearchParams();
   const pairs = [
@@ -183,6 +196,7 @@ function currentQuery() {
     ['project', $('fProject').value.trim()],
     ['level', $('fLevel').value],
     ['status', $('fStatus').value],
+    ['source', $('fSource').value],
     ['from', $('fFrom').value],
     ['to', $('fTo').value],
   ];
@@ -194,19 +208,19 @@ function currentQuery() {
 
 async function loadList() {
   const tbody = $('rows');
-  tbody.innerHTML = '<tr><td colspan="9" style="color:#8a9099">加载中…</td></tr>';
+  tbody.innerHTML = '<tr><td colspan="10" style="color:#8a9099">加载中…</td></tr>';
   let d;
   try {
     d = await api('api/admin/meetings?' + currentQuery().toString());
   } catch (e) {
-    tbody.innerHTML = `<tr><td colspan="9" style="color:#e34d59">加载失败：${esc(e.message)}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="10" style="color:#e34d59">加载失败：${esc(e.message)}</td></tr>`;
     return;
   }
   st.total = d.total;
   st.pages = d.pages;
 
   if (!d.items.length) {
-    tbody.innerHTML = '<tr><td colspan="9" style="color:#8a9099">没有匹配的会议</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="10" style="color:#8a9099">没有匹配的会议</td></tr>';
   } else {
     tbody.innerHTML = d.items.map((m) => `
       <tr>
@@ -214,6 +228,7 @@ async function loadList() {
         <td class="title" title="${esc(m.title)}">${esc(m.title)}</td>
         <td>${esc(m.project || '—')}</td>
         <td>${levelBadge(m.level)}</td>
+        <td>${srcBadge(m)}</td>
         <td><span class="badge ${esc(m.status)}">${esc(STATUS[m.status] || m.status)}</span></td>
         <td>${m.duration ? fmtDur(m.duration) : '—'}</td>
         <td>${esc(m.owner_name || m.owner_uid || '—')}</td>
@@ -310,6 +325,8 @@ async function openDetail(id) {
       <span>用户：${esc(m.owner_name || m.owner_uid || '—')}</span>
       <span>项目：${esc(m.project || '—')}</span>
       <span>级别：${esc(m.level || '未分类')}</span>
+      <span>来源：${esc(SRC[m.source || 'record'] || m.source || '本系统')}${
+        m.source_ref ? '（' + esc(m.source_ref) + '）' : ''}</span>
       <span>状态：${esc(STATUS[m.status] || m.status)}</span>
       <span>时长：${m.duration ? fmtDur(m.duration) : '—'}</span>
     </div>
@@ -318,18 +335,19 @@ async function openDetail(id) {
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px">
       ${audioUrl ? `<a class="btn-xs" href="${audioUrl}?download=1">下载录音</a>` : ''}
       ${m.report ? '<button class="btn-xs" id="dlReport">下载纪要</button>' : ''}
-      ${m.transcript ? '<button class="btn-xs" id="dlTranscript">下载逐字稿</button>' : ''}
+      ${m.transcript ? `<button class="btn-xs" id="dlTranscript">下载${m.source === 'text' ? '原文' : '逐字稿'}</button>` : ''}
       ${m.transcript ? '<button class="btn-xs" id="regen">重新生成纪要</button>' : ''}
     </div>
     <h3 style="font-size:13px;color:#8a9099;margin:0 0 8px">会议纪要</h3>
     <div class="report" style="margin-bottom:18px">${esc(m.report || '（尚未生成）')}</div>
-    <h3 style="font-size:13px;color:#8a9099;margin:0 0 8px">逐字稿</h3>
+    <h3 style="font-size:13px;color:#8a9099;margin:0 0 8px">${m.source === 'text' ? '导入原文' : '逐字稿'}</h3>
     ${fmtSegments(m)}`;
 
   const dlReport = $('dlReport');
   if (dlReport) dlReport.onclick = () => downloadText(`${baseName}-纪要.md`, m.report || '');
   const dlT = $('dlTranscript');
-  if (dlT) dlT.onclick = () => downloadText(`${baseName}-逐字稿.txt`, m.transcript || '');
+  if (dlT) dlT.onclick = () => downloadText(
+    `${baseName}-${m.source === 'text' ? '原文' : '逐字稿'}.txt`, m.transcript || '');
   const regen = $('regen');
   if (regen) regen.onclick = async () => {
     if (!confirm('按当前逐字稿重新生成纪要？会覆盖现有纪要。')) return;
@@ -784,17 +802,218 @@ $('tab-ai').addEventListener('click', (ev) => {
   if (el) openDetail(el.dataset.go);
 });
 
+/* ---------- 腾讯会议 ---------- */
+
+const tmd = { page: 1, pages: 1, timer: null };
+
+function tmStat(k, v, s, small) {
+  return `<div class="stat"><div class="k">${esc(k)}</div>`
+    + `<div class="v" style="font-size:${small ? 15 : 20}px">${esc(v)}</div>`
+    + `<div class="s">${esc(s || '')}</div></div>`;
+}
+
+async function loadTmeet() {
+  let s;
+  try {
+    s = await api('api/tmeet/status');
+  } catch (e) {
+    $('tmStats').innerHTML = tmStat('连接状态', '读取失败', e.message, true);
+    return;
+  }
+  const cards = [];
+  if (!s.installed) {
+    cards.push(tmStat('连接状态', '组件缺失', '安装包里没有 app/bin/tmeet，请重装完整包', true));
+  } else if (!s.logged_in) {
+    cards.push(tmStat('连接状态', '未连接', '点下方「连接腾讯会议」授权一次', true));
+    cards.push(tmStat('自动同步', s.auto_sync ? `每天 ${s.sync_hour}:00` : '已关闭', `范围 ${s.sync_days} 天`));
+  } else {
+    cards.push(tmStat('连接状态', '已连接', s.user_name || ''));
+    cards.push(tmStat('腾讯会议账号', s.user_name || '—',
+      s.openid ? 'OpenID …' + String(s.openid).slice(-8) : '', true));
+    cards.push(tmStat('刷新令牌',
+      s.refresh_days >= 0 ? s.refresh_days + ' 天' : '—',
+      s.refresh_expire ? '到期 ' + s.refresh_expire : '每次同步自动续期'));
+    cards.push(tmStat('上次同步',
+      s.last_sync ? String(s.last_sync).slice(5, 16) : '从未',
+      s.last_auto ? '自动同步 ' + s.last_auto : ''));
+    cards.push(tmStat('自动同步',
+      s.auto_sync ? `每天 ${s.sync_hour}:00` : '已关闭', `范围 ${s.sync_days} 天`));
+  }
+  $('tmStats').innerHTML = cards.join('');
+  if (s.sync_hour != null) $('tmHour').value = s.sync_hour;
+  if (s.sync_days != null) $('tmRange').value = s.sync_days;
+  $('tmAuto').value = s.auto_sync ? 'on' : 'off';
+  $('tmLogin').textContent = s.logged_in ? '重新授权' : '连接腾讯会议';
+  $('tmSync').disabled = !s.logged_in;
+}
+
+function tmPollLogin() {
+  clearInterval(tmd.timer);
+  tmd.timer = setInterval(async () => {
+    let st;
+    try { st = await api('api/tmeet/login-status'); } catch (e) { return; }
+    if (st.state === 'starting' || st.state === 'waiting') {
+      if (st.url) {
+        $('tmAuthLink').href = st.url;
+        $('tmAuthLink').textContent = st.url;
+        $('tmAuthMsg').textContent = '等待你在浏览器里确认授权…（确认后这里会自动变成"已连接"）';
+      }
+      return;
+    }
+    clearInterval(tmd.timer);
+    if (st.state === 'done') {
+      $('tmAuth').classList.add('hidden');
+      toast(st.msg || '已连接腾讯会议');
+      loadTmeet();
+      loadTmeetItems();
+    } else if (st.state === 'failed') {
+      $('tmAuthMsg').textContent = st.msg || '授权未完成，请重新发起';
+      toast('授权未完成');
+      loadTmeet();
+    }
+  }, 2000);
+}
+
+$('tmLogin').onclick = async () => {
+  const btn = $('tmLogin');
+  btn.disabled = true;
+  $('tmAuth').classList.remove('hidden');
+  $('tmAuthMsg').textContent = '正在生成授权链接…';
+  $('tmAuthLink').textContent = '';
+  $('tmAuthLink').href = '#';
+  try {
+    const r = await api('api/tmeet/login', { method: 'POST' });
+    if (r.url) {
+      $('tmAuthLink').href = r.url;
+      $('tmAuthLink').textContent = r.url;
+      $('tmAuthMsg').textContent = '等待你在浏览器里确认授权…';
+    }
+    tmPollLogin();
+  } catch (e) {
+    $('tmAuthMsg').textContent = '发起失败：' + e.message;
+  } finally {
+    btn.disabled = false;
+  }
+};
+
+$('tmCopy').onclick = async () => {
+  const url = $('tmAuthLink').textContent || '';
+  if (!url) return;
+  try {
+    await navigator.clipboard.writeText(url);
+    toast('链接已复制');
+  } catch (e) {
+    window.prompt('复制下面的链接', url);
+  }
+};
+
+$('tmSync').onclick = async () => {
+  const btn = $('tmSync');
+  const out = $('tmOut');
+  const days = Number($('tmDays').value) || 7;
+  btn.disabled = true;
+  out.style.display = 'block';
+  out.textContent = '正在拉取腾讯会议纪要，会议多时会慢一点…';
+  try {
+    const r = await api('api/tmeet/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ days }),
+    });
+    const lines = [
+      `扫描 ${r.scanned} 场：新增 ${r.created}，更新 ${r.updated}，`
+      + `已同步跳过 ${r.skipped}，无纪要 ${r.no_minute}，失败 ${r.failed}`,
+      `拉取范围 ${String(r.start).replace('T', ' ')} ~ ${String(r.end).replace('T', ' ')}`,
+    ];
+    if (r.errors && r.errors.length) lines.push('失败详情：' + r.errors.slice(0, 3).join('；'));
+    out.innerHTML = lines.map((t) => `<div>${esc(t)}</div>`).join('');
+    loadTmeet();
+    loadTmeetItems();
+    loadOverview();
+    loadList();
+  } catch (e) {
+    out.textContent = '同步失败：' + e.message;
+  } finally {
+    btn.disabled = false;
+  }
+};
+
+$('tmLogout').onclick = async () => {
+  if (!confirm('断开腾讯会议？已同步的会议记录不受影响，但需要重新授权才能继续同步。')) return;
+  try {
+    await api('api/tmeet/logout', { method: 'POST' });
+    toast('已断开');
+    loadTmeet();
+  } catch (e) {
+    toast('断开失败：' + e.message);
+  }
+};
+
+$('tmSaveCfg').onclick = async () => {
+  try {
+    await api('api/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        TMEET_AUTO_SYNC: $('tmAuto').value,
+        TMEET_SYNC_HOUR: $('tmHour').value,
+        TMEET_SYNC_DAYS: $('tmRange').value,
+      }),
+    });
+    toast('同步设置已保存');
+    loadTmeet();
+  } catch (e) {
+    toast('保存失败：' + e.message);
+  }
+};
+
+async function loadTmeetItems() {
+  const tb = $('tmRows');
+  let d;
+  try {
+    d = await api('api/tmeet/items?page=' + tmd.page);
+  } catch (e) {
+    tb.innerHTML = `<tr><td colspan="6" style="color:#e34d59">加载失败：${esc(e.message)}</td></tr>`;
+    return;
+  }
+  tmd.pages = d.pages;
+  if (!d.items.length) {
+    tb.innerHTML = '<tr><td colspan="6" style="color:#8a9099">还没有同步记录</td></tr>';
+  } else {
+    tb.innerHTML = d.items.map((it) => `
+      <tr>
+        <td>${esc(it.start_date || '—')}</td>
+        <td class="title" title="${esc(it.subject)}">${esc(it.subject || '—')}</td>
+        <td>${esc(it.meeting_code)}</td>
+        <td><span class="badge ${it.status === 'ok' ? 'done' : 'failed'}">${it.status === 'ok' ? '已同步' : '失败'}</span></td>
+        <td>${fmtTime(it.synced_at)}</td>
+        <td class="title" title="${esc(it.error || '')}" style="color:#8a9099">${esc((it.error || '').slice(0, 40))}</td>
+      </tr>`).join('');
+  }
+  $('tmPagerInfo').textContent = `共 ${d.total} 条 · 第 ${d.page}/${d.pages} 页`;
+  $('tmPrev').disabled = d.page <= 1;
+  $('tmNext').disabled = d.page >= d.pages;
+}
+
+$('tmPrev').onclick = () => { if (tmd.page > 1) { tmd.page -= 1; loadTmeetItems(); } };
+$('tmNext').onclick = () => { if (tmd.page < tmd.pages) { tmd.page += 1; loadTmeetItems(); } };
+
 /* ---------- Tab ---------- */
 
 function switchTab(tab) {
   document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
-  ['history', 'ai', 'config', 'speakers'].forEach((k) => {
+  ['history', 'ai', 'config', 'speakers', 'tmeet'].forEach((k) => {
     $('tab-' + k).classList.toggle('hidden', k !== tab);
   });
   // 概览只在历史记录页显示，其他页留出干净的版面
   $('overviewCard').classList.toggle('hidden', tab !== 'history');
   if (tab === 'config' && !st.loaded.config) { st.loaded.config = true; loadCfg(); }
   if (tab === 'speakers' && !st.loaded.speakers) { st.loaded.speakers = true; loadSpeakers(); }
+  if (tab === 'tmeet' && !st.loaded.tmeet) {
+    st.loaded.tmeet = true;
+    loadTmeet();
+    loadTmeetItems();
+  }
   if (tab === 'history') loadList();
   if (tab === 'ai') { loadAiStats(); loadAiCalls(); }
   if (location.hash !== '#' + tab) history.replaceState(null, '', '#' + tab);
@@ -809,7 +1028,7 @@ document.querySelectorAll('.tab').forEach((btn) => {
 $('fSearch').onclick = () => { st.page = 1; loadList(); };
 $('fReset').onclick = () => {
   ['fq', 'fProject', 'fFrom', 'fTo'].forEach((id) => { $(id).value = ''; });
-  ['fOwner', 'fLevel', 'fStatus'].forEach((id) => { $(id).value = ''; });
+  ['fOwner', 'fLevel', 'fStatus', 'fSource'].forEach((id) => { $(id).value = ''; });
   st.page = 1;
   loadList();
 };
@@ -822,6 +1041,7 @@ $('fProject').addEventListener('keydown', (ev) => {
 $('fOwner').onchange = () => { st.page = 1; loadList(); };
 $('fLevel').onchange = () => { st.page = 1; loadList(); };
 $('fStatus').onchange = () => { st.page = 1; loadList(); };
+$('fSource').onchange = () => { st.page = 1; loadList(); };
 $('fFrom').onchange = () => { st.page = 1; loadList(); };
 $('fTo').onchange = () => { st.page = 1; loadList(); };
 $('pageSize').onchange = () => {
@@ -851,7 +1071,7 @@ $('nextPage').onclick = () => {
   loadOverview();
   loadList();
   const hash = (location.hash || '').replace('#', '');
-  if (['config', 'speakers', 'ai'].includes(hash)) switchTab(hash);
+  if (['config', 'speakers', 'ai', 'tmeet'].includes(hash)) switchTab(hash);
 })();
 
 $('spkMigrate').onclick = async () => {

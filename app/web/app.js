@@ -66,6 +66,24 @@ function mmss(sec) {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
+/* 数据来源标识：库里 source 为空的老记录一律当「本系统」 */
+const SRC = { record: '本系统', tmeet: '腾讯会议', audio: '语音导入', text: '文本导入' };
+
+function srcOf(m) {
+  return (m && (m.source || 'record')) || 'record';
+}
+
+function srcLabel(m) {
+  const s = srcOf(m);
+  return (m && m.source_label) || SRC[s] || s;
+}
+
+function srcBadge(m) {
+  const s = srcOf(m);
+  const tip = m.source_ref ? ` title="来源：${esc(m.source_ref)}"` : '';
+  return `<span class="badge src ${esc(s)}"${tip}>${esc(srcLabel(m))}</span>`;
+}
+
 async function api(path, opts) {
   const r = await fetch(BASE + path, opts);
   let data = null;
@@ -102,6 +120,107 @@ function pickMime() {
   }
   return '';
 }
+
+/* ---------- 导入：语音文件（走和录音一样的识别 + 纪要流程） ---------- */
+
+$('importAudioBtn').addEventListener('click', () => {
+  if (st.recording) {
+    $('status').textContent = '正在录音，先结束录音再导入文件';
+    return;
+  }
+  $('audioInput').click();
+});
+
+$('audioInput').addEventListener('change', async () => {
+  const input = $('audioInput');
+  const f = input.files && input.files[0];
+  if (!f) return;
+  const name = f.name || '录音';
+  input.value = '';                       // 允许再次选择同一个文件
+
+  const title = $('title').value.trim() || name.replace(/\.[^.]+$/, '') || '导入的录音';
+  const fd = new FormData();
+  fd.append('file', f, name);
+  fd.append('title', title);
+  fd.append('project', $('project').value.trim());
+  fd.append('level', $('level').value);
+  fd.append('source', 'audio');
+
+  const btn = $('importAudioBtn');
+  const old = btn.textContent;
+  const mb = Math.round((f.size / 1024 / 1024) * 10) / 10;
+  btn.disabled = true;
+  btn.textContent = '上传中…';
+  $('status').textContent = `正在上传 ${name}（${mb} MB）…`;
+
+  try {
+    const d = await api('api/import/audio', { method: 'POST', body: fd });
+    $('status').textContent = '已上传，正在识别并生成纪要（可关闭页面）';
+    $('title').value = '';
+    addProjectOption($('project').value.trim());
+    await loadList();
+    openDetail(d.id);
+  } catch (e) {
+    $('status').textContent = '导入失败：' + e.message;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = old;
+  }
+});
+
+/* ---------- 导入：文本（AI 直接整理成纪要，不走识别） ---------- */
+
+$('importTextBtn').addEventListener('click', () => {
+  const card = $('textCard');
+  card.classList.remove('hidden');
+  card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  if (!$('txTitle').value.trim()) $('txTitle').value = $('title').value.trim();
+  if (!$('txProject').value.trim()) $('txProject').value = $('project').value.trim();
+  if (!$('txLevel').value) $('txLevel').value = $('level').value;
+  setTimeout(() => $('txBody').focus(), 300);
+});
+
+$('closeText').addEventListener('click', () => $('textCard').classList.add('hidden'));
+
+$('txSubmit').addEventListener('click', async () => {
+  const text = $('txBody').value.trim();
+  if (text.length < 20) {
+    $('txStatus').textContent = '原文太短，至少 20 个字才能整理成纪要';
+    return;
+  }
+  const btn = $('txSubmit');
+  const old = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = '提交中…';
+  $('txStatus').textContent = '正在提交…';
+  try {
+    const d = await api('api/import/text', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: $('txTitle').value.trim(),
+        project: $('txProject').value.trim(),
+        level: $('txLevel').value,
+        origin: $('txOrigin').value.trim(),
+        text,
+        source: 'text',
+      }),
+    });
+    $('txStatus').textContent = '已提交，AI 正在整理纪要…';
+    addProjectOption($('txProject').value.trim());
+    $('txTitle').value = '';
+    $('txOrigin').value = '';
+    $('txBody').value = '';
+    $('textCard').classList.add('hidden');
+    await loadList();
+    openDetail(d.id);
+  } catch (e) {
+    $('txStatus').textContent = '提交失败：' + e.message;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = old;
+  }
+});
 
 async function startRecording() {
   st.liveText = '';
@@ -461,8 +580,10 @@ async function loadList() {
   const qs = new URLSearchParams();
   const p = $('filterProject').value.trim();
   const l = $('filterLevel').value;
+  const s = $('filterSource') ? $('filterSource').value : '';
   if (p) qs.set('project', p);
   if (l) qs.set('level', l);
+  if (s) qs.set('source', s);
 
   let items = [];
   try { items = await api('api/meetings?' + qs.toString()); } catch (e) { items = []; }
@@ -483,7 +604,7 @@ async function loadList() {
     const owner = m.owner_name && m.owner_name !== '未识别用户' ? ` · ${esc(m.owner_name)}` : '';
     return `<div class="list-item" data-id="${m.id}">
       <div class="top"><span class="t">${esc(m.title)}</span><span class="badge ${cls}">${map[m.status] || m.status}</span></div>
-      <div class="meta">${time}${dur} · ${tags || '未分类'}${owner}</div>
+      <div class="meta">${time}${dur} · ${srcBadge(m)} ${tags || '未分类'}${owner}</div>
     </div>`;
   }).join('');
 }
@@ -502,6 +623,7 @@ async function openDetail(id) {
   $('detailCard').classList.remove('hidden');
   $('detailBody').innerHTML = '<div style="color:var(--muted);font-size:13px">加载中…</div>';
   await refreshDetail();
+  try { history.replaceState(null, '', '#/detail/' + id); } catch (e) { /* ignore */ }
   $('detailCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
   st.poll = setInterval(pollDetail, 4000);
 }
@@ -565,7 +687,8 @@ function renderDetail(m) {
 
   let html = '';
 
-  /* 基本信息（可编辑） */
+  const src = srcOf(m);
+  const srcName = srcLabel(m);  /* 基本信息（可编辑） */
   html += `
     <div class="filters">
       <div><label>会议标题</label><input id="editTitle" value="${esc(m.title)}"></div>
@@ -583,16 +706,35 @@ function renderDetail(m) {
       <span id="metaHint" style="font-size:12px;color:var(--ok)"></span>
     </div>`;
 
-  /* 状态提示 */
-  if (statusText) {
+  /* 来源标识：本系统 / 腾讯会议 / 语音导入 / 文本导入 */
+  let srcExtra = '';
+  if (src === 'tmeet') {
+    srcExtra = ' · 元宝纪要' + (m.source_ref ? `（会议号 ${esc(m.source_ref)}）` : '')
+      + (m.parties ? ` · 参会：${esc(m.parties)}` : '');
+  } else if (m.source_ref) {
+    srcExtra = ` · 来自 ${esc(m.source_ref)}`;
+  }
+  html += `<div style="margin-top:14px;font-size:12px;color:var(--muted);line-height:1.7">
+    来源 <span class="badge src ${esc(src)}">${esc(srcName)}</span>${srcExtra}
+    ${src === 'tmeet' ? '<br>该记录由腾讯会议 AI 生成，不含逐字稿，也不能用本地模型重新生成。' : ''}
+    ${src === 'text' ? '<br>该记录由导入文本整理而成，没有录音；可随时按原文重新生成纪要。' : ''}
+  </div>`;
+
+  /* 状态提示（failed 没有 statusText，但必须显示失败原因） */
+  if (statusText || m.status === 'failed') {
     const isFailed = m.status === 'failed';
     html += `<div class="divider"></div>
       <div style="font-size:13px;color:${isFailed ? 'var(--danger)' : 'var(--muted)'}">
         ${isFailed ? '处理失败：' + esc(m.error || '') : esc(statusText)}
       </div>`;
-    if (m.status === 'recording' || isFailed) {
+    if ((m.status === 'recording' || isFailed) && src !== 'text') {
+      const label = m.audio_file ? '重新处理音频' : '结束并生成纪要';
       html += `<div class="row" style="margin-top:10px">
-        <button class="btn-sm" data-act="finish">结束并生成纪要</button>
+        <button class="btn-sm" data-act="finish">${label}</button>
+      </div>`;
+    } else if (isFailed && src === 'text') {
+      html += `<div class="row" style="margin-top:10px">
+        <button class="btn-sm primary" data-act="resummarize">重新生成纪要</button>
       </div>`;
     }
   }
@@ -615,6 +757,19 @@ function renderDetail(m) {
     html += `<div class="divider"></div>
       <h2 style="font-size:15px;margin:0 0 10px">会议纪要</h2>
       <div class="report">${esc(m.report)}</div>`;
+  }
+
+  /* 没有录音的记录（文本导入 / 腾讯会议）操作区单独给一份 */
+  if (!m.audio_file) {
+    const dl = m.report ? '<button class="btn-sm" data-act="dl-report">下载会议纪要</button>' : '';
+    if (src === 'text') {
+      html += `<div class="row wrap" style="margin-top:10px">${dl}
+        ${m.transcript ? '<button class="btn-sm" data-act="dl-transcript">下载原文</button>' : ''}
+        <button class="btn-sm" data-act="resummarize">重新生成纪要</button>
+      </div>`;
+    } else if (dl) {
+      html += `<div class="row wrap" style="margin-top:10px">${dl}</div>`;
+    }
   }
 
   /* 说话人 */
@@ -688,11 +843,12 @@ function renderDetail(m) {
       ${spks.length > 1 ? '<div class="spk-hint" style="margin-top:6px">同一个人被拆成两个时，勾选这两行再点「合并选中」，编号会自动重排并从「说话人1」开始。</div>' : ''}`;
   }
 
-  /* 逐字稿 */
+  /* 逐字稿 / 导入原文 */
   if (segs.length) {
+    const isText = src === 'text';
     html += `<div class="divider"></div>
       <details ${m.report ? '' : 'open'}>
-        <summary>查看逐字稿（${segs.length} 段）</summary>
+        <summary>${isText ? '查看导入原文' : '查看逐字稿'}（${segs.length} ${isText ? '行' : '段'}）</summary>
         <div style="margin-top:10px">
           ${segs.map((s) => {
             if (s.kind === 'note') return `<div class="seg"><div class="who"></div><div class="txt" style="color:var(--muted)">${esc(s.text)}</div></div>`;
@@ -920,6 +1076,7 @@ $('detailBody').addEventListener('click', async (e) => {
   }
 
   if (act === 'finish') {
+    const oldLabel = btn.textContent;
     btn.disabled = true;
     btn.textContent = '正在提交…';
     try {
@@ -932,7 +1089,7 @@ $('detailBody').addEventListener('click', async (e) => {
     } catch (err) {
       alert('提交失败：' + err.message);
       btn.disabled = false;
-      btn.textContent = '结束并生成纪要';
+      btn.textContent = oldLabel;
     }
     return;
   }
@@ -943,11 +1100,13 @@ $('detailBody').addEventListener('click', async (e) => {
   }
 
   if (act === 'dl-transcript') {
-    const text = (st.current.transcript || '')
-      .replace(/\[([0-9]+):([0-9.]+),([0-9]+):([0-9.]+),\s*spk:(\d+)\]/g,
-        (all, m1, s1, m2, s2, spk) => `[${mmmss(m1, s1)}] ${speakerName(parseMap(st.current), spk)}：`)
-      .replace(/\n{2,}/g, '\n');
-    downloadText(`${st.current.title}-逐字稿.txt`, text);
+    const isText = srcOf(st.current) === 'text';
+    const text = isText ? (st.current.transcript || '')
+      : (st.current.transcript || '')
+        .replace(/\[([0-9]+):([0-9.]+),([0-9]+):([0-9.]+),\s*spk:(\d+)\]/g,
+          (all, m1, s1, m2, s2, spk) => `[${mmmss(m1, s1)}] ${speakerName(parseMap(st.current), spk)}：`)
+        .replace(/\n{2,}/g, '\n');
+    downloadText(`${st.current.title}-${isText ? '原文' : '逐字稿'}.txt`, text);
     return;
   }
 
@@ -988,6 +1147,21 @@ function closeDetail() {
   st.currentId = null;
   st.current = null;
   $('detailCard').classList.add('hidden');
+  try {
+    history.replaceState(null, '', location.pathname + location.search);
+  } catch (e) { /* ignore */ }
+}
+
+/* 记住当前视图：刷新页面或从别处打开链接时，直接回到那条记录 / 文本导入面板 */
+function applyHash() {
+  const h = (location.hash || '').replace(/^#\/?/, '');
+  if (!h) return;
+  if (h === 'import-text') {
+    $('textCard').classList.remove('hidden');
+    return;
+  }
+  const m = h.match(/^detail\/([0-9a-f-]{36})$/i);
+  if (m) openDetail(m[1]);
 }
 
 function addProjectOption(p) {
@@ -1013,6 +1187,7 @@ function showAdminLink() {
 
 $('filterProject').addEventListener('change', loadList);
 $('filterLevel').addEventListener('change', loadList);
+$('filterSource').addEventListener('change', loadList);
 $('closeDetail').addEventListener('click', closeDetail);
 
 (async () => {
@@ -1037,3 +1212,4 @@ $('closeDetail').addEventListener('click', closeDetail);
 })();
 
 loadList();
+applyHash();

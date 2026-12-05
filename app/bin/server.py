@@ -40,7 +40,7 @@ from urllib.error import HTTPError, URLError
 
 # ---------------- 路径与配置 ----------------
 
-VERSION = "1.5.0"
+VERSION = "1.7.0"
 
 APP_PORT = int(os.environ.get("APP_PORT", "12770"))
 WEBROOT = Path(os.environ.get("WEBROOT", "./web")).resolve()
@@ -78,6 +78,40 @@ SUMMARY_PROMPT = (
     "不要把数字当成姓名，也不要臆测谁是谁。"
 )
 
+# 文本导入的是「别处已经整理过的原文/聊天记录/速记」，没有 spk 时间轴，
+# 有时带「张三：」这样的人名前缀，提示词要单独写，否则模型会硬套逐字稿格式。
+TEXT_PROMPT = (
+    "以下内容是用户从其他来源导入的会议原文（可能是语音转写稿、聊天记录、会议速记或他人的会议纪要），"
+    "不是带时间轴的逐字稿。请据此整理成结构化会议纪要，严格按这五部分输出，用 Markdown 标题分节："
+    "1) 会议主题；2) 讨论要点；3) 达成的结论；4) 待办事项（每条含负责人和截止时间，"
+    "原文没提就写「未指定」）；5) 未决问题。"
+    "保留原文中的数字、金额、日期和专有名词，不要编造原文没有的信息；"
+    "原文用「张三：」「Speaker 1:」这类前缀标出说话人时，正文直接用该名字指代发言人，"
+    "遇到未标明的发言不要臆测是谁说的。"
+    "如果导入内容本身已是一份纪要，请重组为上述结构并补全缺失部分，不要逐句复述。"
+)
+
+# 数据来源标识：本系统录音、腾讯会议同步、语音文件导入、文本导入。
+# 库里老的记录 source 为空，一律按「本系统」处理（init_db 会顺手补齐）。
+SOURCE_LABELS = {
+    "record": "本系统",
+    "tmeet": "腾讯会议",
+    "audio": "语音导入",
+    "text": "文本导入",
+}
+
+
+def norm_source(value) -> str:
+    s = str(value or "").strip()
+    if not s:
+        return "record"
+    return s if s in SOURCE_LABELS else s
+
+
+def source_label(value) -> str:
+    s = norm_source(value)
+    return SOURCE_LABELS.get(s, s)
+
 
 # 费用估算用的默认单价（元）。管理后台可改，仅用于折算展示，不是账单口径。
 AI_PRICE_DEFAULTS = {
@@ -105,6 +139,7 @@ def load_config() -> dict:
                 "LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL", "TC_ENGINE", "TC_LANGUAGE",
                 "TC_ASR_HOST", "TC_RT_ENGINE", "VP_THRESHOLD",
                 "AI_PRICE_ASR_HOUR", "AI_PRICE_VP_KCALL",
+                "TMEET_AUTO_SYNC", "TMEET_SYNC_HOUR", "TMEET_SYNC_DAYS",
                 "AI_PRICE_LLM_IN", "AI_PRICE_LLM_OUT"):
         val = os.environ.get(key)
         if val:
@@ -132,6 +167,480 @@ def find_ffmpeg() -> str | None:
     return shutil.which("ffmpeg")
 
 
+# ---------------- 腾讯会议（元宝纪要）----------------
+# 官方 tmeet CLI 自带各平台原生二进制，这里随包分发 Linux 版，
+# 由服务进程直接以子进程方式调用，不依赖任何外部中转。
+# 登录态（master.key + <openid>.enc）落在 DATA_DIR/tmeet/home 下，
+# 与会议数据一起备份；refresh token 有效期 30 天，每次调用自动续期。
+TMEET_BIN = Path(os.environ.get("TMEET_BIN", str(Path(__file__).parent / "tmeet"))).resolve()
+TMEET_DIR = Path(os.environ.get("TMEET_DIR", str(DATA_DIR / "tmeet"))).resolve()
+TMEET_HOME = Path(os.environ.get("TMEET_HOME", str(TMEET_DIR / "home"))).resolve()
+TMEET_CONF = TMEET_DIR / "conf"
+TMEET_LOGIN_TIMEOUT = int(os.environ.get("TMEET_LOGIN_TIMEOUT", "240"))
+
+# 登录是一次性的：后台拉起 auth login，把授权链接交给前端，进程自己等待回调。
+_TMEET_LOGIN_LOCK = threading.Lock()
+_TMEET_LOGIN = {"state": "idle", "url": "", "msg": "", "started": 0, "done_at": 0}
+_TMEET_SYNC_LOCK = threading.Lock()
+
+
+def tmeet_ready() -> bool:
+    try:
+        return TMEET_BIN.is_file() and os.access(TMEET_BIN, os.X_OK)
+    except OSError:
+        return False
+
+
+def tmeet_env() -> dict:
+    """tmeet 的登录态、配置、缓存全部收在 DATA_DIR/tmeet 下，方便随数据备份。"""
+    for d in (TMEET_HOME, TMEET_CONF, TMEET_DIR / "xdgconf",
+              TMEET_DIR / "xdgdata", TMEET_DIR / "xdgcache"):
+        try:
+            d.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
+    e = dict(os.environ)
+    e["HOME"] = str(TMEET_HOME)
+    e["TMEET_CLI_CONFIG_DIR"] = str(TMEET_CONF)
+    e["XDG_CONFIG_HOME"] = str(TMEET_DIR / "xdgconf")
+    e["XDG_DATA_HOME"] = str(TMEET_DIR / "xdgdata")
+    e["XDG_CACHE_HOME"] = str(TMEET_DIR / "xdgcache")
+    # NAS 内网直连，别继承外层可能存在的代理
+    for k in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "all_proxy"):
+        e.pop(k, None)
+    return e
+
+
+def tmeet_run(args: list[str], timeout: int = 120) -> tuple[int, str, str]:
+    exe = str(TMEET_BIN)
+    if not tmeet_ready():
+        raise RuntimeError("应用内未找到腾讯会议组件（app/bin/tmeet），请重新安装完整安装包")
+    p = subprocess.run([exe] + args, capture_output=True, text=True,
+                       timeout=timeout, env=tmeet_env())
+    return p.returncode, p.stdout or "", p.stderr or ""
+
+
+def _tmeet_parse_expire(text: str, label: str) -> tuple[str, int]:
+    """从 auth status 里取某个 token 的到期时间与剩余天数。"""
+    m = re.search(label + r":\s*(valid|expired|invalid)[^\n]*", text or "")
+    if not m:
+        return "", -1
+    line = m.group(0)
+    exp = ""
+    me = re.search(r"expires at ([\d\-: ]+)", line)
+    if me:
+        exp = me.group(1).strip()
+    days = -1
+    md = re.search(r"remaining (\d+)d", line)
+    if md:
+        days = int(md.group(1))
+    elif "remaining" in line:
+        days = 0
+    return exp, days
+
+
+def tmeet_status() -> dict:
+    info = {
+        "installed": tmeet_ready(),
+        "logged_in": False,
+        "user_name": "",
+        "openid": "",
+        "access_expire": "",
+        "access_days": -1,
+        "refresh_expire": "",
+        "refresh_days": -1,
+        "auto_sync": str(CFG.get("TMEET_AUTO_SYNC", "on")).lower() not in ("off", "0", "false"),
+        "sync_hour": int(CFG.get("TMEET_SYNC_HOUR", "21") or 21),
+        "sync_days": int(CFG.get("TMEET_SYNC_DAYS", "7") or 7),
+        "last_sync": kv_get("tmeet_last_sync", ""),
+        "last_auto": kv_get("tmeet_last_auto", ""),
+        "error": "",
+    }
+    if not info["installed"]:
+        info["error"] = "未内置 tmeet 组件"
+        return info
+    try:
+        rc, out, err = tmeet_run(["auth", "status"], 30)
+    except Exception as e:  # noqa: BLE001
+        info["error"] = str(e)
+        return info
+    text = (out or "") + (err or "")
+    if "Logged in" not in text:
+        info["error"] = (text.strip().splitlines() or [""])[-1][:200]
+        return info
+    info["logged_in"] = True
+    m = re.search(r"OpenId:\s*(\S+)", text)
+    if m:
+        info["openid"] = m.group(1)
+    m = re.search(r"UserName:\s*([^\n]+)", text)
+    if m:
+        info["user_name"] = m.group(1).strip()
+    info["access_expire"], info["access_days"] = _tmeet_parse_expire(text, "AccessToken")
+    info["refresh_expire"], info["refresh_days"] = _tmeet_parse_expire(text, "RefreshToken")
+    return info
+
+
+def tmeet_login(uid: str, name: str) -> dict:
+    """启动一次后台授权。返回当前状态；已在进行中则直接复用。"""
+    with _TMEET_LOGIN_LOCK:
+        if _TMEET_LOGIN["state"] in ("starting", "waiting") and \
+                time.time() - _TMEET_LOGIN["started"] < TMEET_LOGIN_TIMEOUT:
+            return dict(_TMEET_LOGIN)
+        _TMEET_LOGIN.update(state="starting", url="", msg="", started=int(time.time()),
+                            done_at=0)
+    threading.Thread(target=_tmeet_login_worker, args=(uid, name), daemon=True).start()
+    return dict(_TMEET_LOGIN)
+
+
+def tmeet_login_state() -> dict:
+    st = dict(_TMEET_LOGIN)
+    if st["state"] in ("starting", "waiting") and \
+            time.time() - st["started"] > TMEET_LOGIN_TIMEOUT + 30:
+        st["state"] = "failed"
+        st["msg"] = "授权超时，请重新发起"
+    return st
+
+
+def _tmeet_login_worker(uid: str, name: str) -> None:
+    import queue
+
+    deadline = time.time() + TMEET_LOGIN_TIMEOUT
+    try:
+        p = subprocess.Popen([str(TMEET_BIN), "auth", "login", "--no-browser"],
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             text=True, env=tmeet_env())
+    except Exception as e:  # noqa: BLE001
+        _TMEET_LOGIN.update(state="failed", msg=f"启动授权失败：{e}")
+        return
+
+    q: "queue.Queue" = queue.Queue()
+
+    def _reader() -> None:
+        try:
+            for line in p.stdout:  # type: ignore[union-attr]
+                q.put(line)
+        finally:
+            q.put(None)
+
+    threading.Thread(target=_reader, daemon=True).start()
+
+    buf: list[str] = []
+    try:
+        while time.time() < deadline:
+            try:
+                line = q.get(timeout=1)
+            except queue.Empty:
+                if p.poll() is not None:
+                    break
+                continue
+            if line is None:
+                break
+            s = line.strip()
+            if not s:
+                continue
+            buf.append(s)
+            if "authorize url" in s:
+                url = s.split("url:", 1)[-1].strip()
+                _TMEET_LOGIN.update(state="waiting", url=url, msg="等待你在浏览器里确认授权")
+            if "Login successful" in s:
+                _TMEET_LOGIN.update(msg="授权成功，正在保存登录态")
+    finally:
+        if p.poll() is None:
+            p.kill()
+        try:
+            p.wait(5)
+        except Exception:  # noqa: BLE001
+            pass
+
+    st = tmeet_status()
+    if st.get("logged_in"):
+        kv_set("tmeet_openid", st.get("openid", ""))
+        kv_set("tmeet_user", st.get("user_name", ""))
+        # 会议归属人：谁在后台点的授权，同步进来的会议就归谁
+        if uid:
+            kv_set("tmeet_owner_uid", uid)
+            kv_set("tmeet_owner_name", name or st.get("user_name", ""))
+        _TMEET_LOGIN.update(state="done", msg="已连接：" + st.get("user_name", ""),
+                            done_at=int(time.time()))
+        print(f"[tmeet] 登录成功 user={st.get('user_name')}", flush=True)
+    else:
+        # tmeet 的原始输出里既有授权链接又有等待提示，链接已经放到 url 字段了，
+        # 这里只保留真正有信息量的行，避免前端把整段输出原样弹出来。
+        tail = [x for x in buf
+                if "authorize url" not in x
+                and "waiting for authorization" not in x
+                and "open the following URL" not in x]
+        if tail:
+            reason = "授权未完成：" + " / ".join(tail[-2:])[:200]
+        elif time.time() >= deadline:
+            reason = f"授权超时（约 {TMEET_LOGIN_TIMEOUT // 60} 分钟），请重新点「连接腾讯会议」"
+        else:
+            reason = "授权没有完成，请重新点「连接腾讯会议」"
+        _TMEET_LOGIN.update(state="failed", msg=reason)
+        print(f"[tmeet] 登录失败: {buf[-3:]}", flush=True)
+
+
+def _tmeet_parties(overview: str) -> str:
+    """从元宝纪要概览里取「发言人」名单。
+
+    真实返回的分段之间**没有分隔符**，形如：
+        会议主题：健康档案调阅方案研讨发言人：钱红美、尤加力、陈栗姣会议摘要：……
+    所以不能一路抓到行尾，要停在下一个段标签之前。
+    """
+    s = (overview or "").replace("\r\n", " ")
+    m = re.search(r"发言人[:：]\s*(.*?)(?=\s*(?:会议摘要|会议主题|会议结论|参会人|另需|$))", s)
+    if not m:
+        return ""
+    return m.group(1).strip(" ｜|、，,;；")[:120]
+
+
+def _tmeet_overview(overview: str) -> str:
+    """给概览里的段标签补上「｜」分隔，读起来不再糊成一句。"""
+    s = (overview or "").strip()
+    for label in ("发言人", "会议摘要"):
+        pat = re.compile(r"(?<![｜|])\s*(" + label + r"[:：])")
+
+        def _rep(m: "re.Match", _label: str = label) -> str:
+            return (" " if m.start() == 0 else " ｜ ") + m.group(1)
+
+        s = pat.sub(_rep, s)
+    return s
+
+
+def _tmeet_tidy_error(raw: str) -> str:
+    """把 CLI 的原始报错收成一句人话。"""
+    s = (raw or "").strip()
+    if not s:
+        return "未知错误"
+    if "500246" in s or "使用次数已达上限" in s:
+        return ("腾讯会议 CLI 的使用次数已达上限（error 500246），"
+                "需在腾讯会议购买 AI 服务席位后才能继续拉取纪要")
+    if "Please login" in s or "not logged in" in s.lower():
+        return "腾讯会议登录态已失效，请重新授权"
+    m = re.search(r'"message"\s*:\s*"([^"]{1,140})"', s)
+    if m:
+        return m.group(1)
+    m2 = re.search(r"business err:\s*(\{.*)", s)
+    if m2:
+        return m2.group(1)[:160]
+    return s.replace("\n", " ")[:160]
+
+
+def _tmeet_report(overview: str, points: str, todos: list) -> str:
+    """把元宝纪要的三块内容拼成与本地纪要一致的 Markdown。"""
+    def clean(s: str) -> str:
+        s = (s or "").replace("\r\n", "\n").strip()
+        s = re.sub(r"\n*-{3,}\n*$", "", s).strip()
+        return s
+
+    overview, points = _tmeet_overview(clean(overview)), clean(points)
+    parts: list[str] = []
+    if overview:
+        parts.append("## 会议概览\n\n" + overview)
+    if points:
+        parts.append("## 主要内容\n\n" + points)
+    lines = []
+    for t in todos or []:
+        if not isinstance(t, dict):
+            continue
+        content = (t.get("content") or "").strip()
+        if not content:
+            continue
+        owners = [str(o) for o in (t.get("owners") or []) if str(o).strip()]
+        lines.append("- " + content + (f"（负责人：{'、'.join(owners)}）" if owners else ""))
+    if lines:
+        parts.append("## 待办事项\n\n" + "\n".join(lines))
+    return "\n\n".join(parts).strip()
+
+
+def tmeet_sync(days: int = 7, trigger: str = "manual", uid: str = "", name: str = "") -> dict:
+    """拉取最近 N 天的腾讯会议元宝纪要，按「会议号 + 纪要 ID」去重入库。"""
+    if not _TMEET_SYNC_LOCK.acquire(timeout=90):
+        raise RuntimeError("已有同步任务在跑，请稍后")
+    try:
+        return _tmeet_sync_impl(days, trigger, uid, name)
+    finally:
+        _TMEET_SYNC_LOCK.release()
+
+
+def _tmeet_sync_impl(days: int, trigger: str, uid: str, name: str) -> dict:
+    st = tmeet_status()
+    if not st.get("logged_in"):
+        raise RuntimeError("还没有连接腾讯会议，请先点「连接腾讯会议」")
+    try:
+        days = max(1, min(90, int(days or 7)))
+    except (TypeError, ValueError):
+        days = 7
+
+    now = time.time()
+    start = time.strftime("%Y-%m-%dT00:00+08:00", time.localtime(now - days * 86400))
+    end = time.strftime("%Y-%m-%dT%H:%M+08:00", time.localtime(now))
+    rc, out, err = tmeet_run(["meeting", "list-ended", "--start", start,
+                              "--end", end, "--compact"], 180)
+    if rc != 0:
+        raise RuntimeError(_tmeet_tidy_error(err or out))
+    try:
+        payload = json.loads(out)
+    except json.JSONDecodeError:
+        raise RuntimeError("会议列表返回的不是合法 JSON：" + out[:200])
+
+    meetings = ((payload.get("data") or {}).get("meeting_info_list") or [])
+    owner_uid = uid or kv_get("tmeet_owner_uid", "")
+    owner_name = name or kv_get("tmeet_owner_name", "") or kv_get("tmeet_user", "")
+
+    result = {"scanned": len(meetings), "created": 0, "updated": 0,
+              "skipped": 0, "no_minute": 0, "failed": 0, "errors": [],
+              "start": start, "end": end}
+
+    for m in meetings:
+        code = str(m.get("meeting_code") or "").strip()
+        if not code:
+            continue
+        minute = (m.get("minutes") or [{}])[0] if m.get("minutes") else {}
+        minute_id = str(minute.get("minute_id") or "").strip()
+        if not minute_id:
+            result["no_minute"] += 1
+            continue
+        start_ts = _tmeet_ts(m.get("start_time")) or 0
+        sync_key = f"{code}:{minute_id}"
+
+        with db_connect() as conn:
+            done = conn.execute("SELECT local_id FROM tmeet_sync WHERE sync_key=?",
+                                (sync_key,)).fetchone()
+            exists = bool(done and done["local_id"] and conn.execute(
+                "SELECT 1 FROM meetings WHERE id=?", (done["local_id"],)).fetchone())
+        if exists:
+            result["skipped"] += 1
+            continue
+
+        rc, out2, err2 = tmeet_run(["minutes", "get", "--meeting-code", code], 120)
+        if rc != 0:
+            result["failed"] += 1
+            raw = (err2 or out2).strip()
+            tail = _tmeet_tidy_error(raw)
+            result["errors"].append(f"{m.get('subject') or code}: {tail}")
+            with db_connect() as conn:
+                conn.execute(
+                    "INSERT OR REPLACE INTO tmeet_sync (sync_key, meeting_code, minute_id,"
+                    " subject, start_ts, local_id, status, error, synced_at)"
+                    " VALUES (?,?,?,?,?,'','failed',?,?)",
+                    (sync_key, code, minute_id, str(m.get("subject") or ""),
+                     start_ts, (tail + "｜原始: " + raw.replace("\n", " "))[:500],
+                     int(time.time())))
+                conn.commit()
+            continue
+        try:
+            mp = json.loads(out2)
+            item = (mp.get("data") or {}).get("minutes") or []
+            if not item:
+                raise ValueError("返回里没有纪要内容")
+            one = item[0]
+        except Exception as e:  # noqa: BLE001
+            result["failed"] += 1
+            result["errors"].append(f"{m.get('subject') or code}: {str(e)[:160]}")
+            continue
+
+        overview = str(one.get("overview") or "")
+        points = str(one.get("summary_points") or "")
+        todos = one.get("todos") or []
+        subject = str(m.get("subject") or one.get("subject") or "腾讯会议").strip()
+        report = _tmeet_report(overview, points, todos)
+        if not report:
+            result["no_minute"] += 1
+            continue
+
+        parties = _tmeet_parties(overview)
+
+        end_ts = _tmeet_ts(m.get("end_time")) or 0
+        duration = max(0, end_ts - start_ts) if (start_ts and end_ts) else 0
+        # 必须用纯 UUID：详情/更新等路由的正则只认 36 位 uuid，带前缀会 404
+        mid = str(uuid.uuid5(uuid.NAMESPACE_URL, "tmeet:" + sync_key))
+        created = _tmeet_ts(one.get("created_at")) or start_ts or int(time.time())
+
+        with db_connect() as conn:
+            row = conn.execute("SELECT id FROM meetings WHERE id=?", (mid,)).fetchone()
+            if row:
+                conn.execute(
+                    "UPDATE meetings SET title=?, report=?, todos=?, parties=?,"
+                    " duration=?, status='done', error='', source='tmeet', source_ref=?"
+                    " WHERE id=?",
+                    (subject, report, json.dumps(todos, ensure_ascii=False),
+                     parties, duration, code, mid))
+                result["updated"] += 1
+            else:
+                conn.execute(
+                    "INSERT INTO meetings (id, title, project, level, created_at, status,"
+                    " audio_file, transcript, report, error, owner_uid, owner_name,"
+                    " speaker_map, live_text, duration, spk_auto, source, source_ref,"
+                    " todos, parties)"
+                    " VALUES (?,?,'','',?,'done','','',?,'',?,?,'{}','',?,'{}','tmeet',?,?,?)",
+                    (mid, subject, created, report, owner_uid, owner_name,
+                     duration, code, json.dumps(todos, ensure_ascii=False), parties))
+                result["created"] += 1
+            conn.execute(
+                "INSERT OR REPLACE INTO tmeet_sync (sync_key, meeting_code, minute_id,"
+                " subject, start_ts, local_id, status, error, synced_at)"
+                " VALUES (?,?,?,?,?,?,'ok','',?)",
+                (sync_key, code, minute_id, subject, start_ts, mid, int(time.time())))
+            conn.commit()
+
+    kv_set("tmeet_last_sync", time.strftime("%Y-%m-%d %H:%M:%S"))
+    if trigger == "auto":
+        kv_set("tmeet_last_auto", time.strftime("%Y-%m-%d"))
+    result["ok"] = True
+    result["owner_uid"] = owner_uid
+    print(f"[tmeet] 同步完成 trigger={trigger} {result}", flush=True)
+    return result
+
+
+def _tmeet_ts(value) -> int:
+    """tmeet 返回的时间是 RFC3339（UTC 或带 +08:00），统一转成本地时间戳。"""
+    s = str(value or "").strip()
+    if not s:
+        return 0
+    try:
+        from datetime import datetime
+        s2 = s.replace("Z", "+00:00")
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}", s2):
+            s2 += ":00+08:00"
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}(:\d{2})?", s2):
+            fmt = "%Y-%m-%d %H:%M:%S" if s2.count(":") == 2 else "%Y-%m-%d %H:%M"
+            return int(datetime.strptime(s2, fmt).timestamp())
+        return int(datetime.fromisoformat(s2).timestamp())
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def tmeet_scheduler() -> None:
+    """每天到点自动同步一次；服务晚启动错过时间也会补跑。"""
+    time.sleep(20)
+    while True:
+        try:
+            auto = str(CFG.get("TMEET_AUTO_SYNC", "on")).lower()
+            if auto in ("off", "0", "false"):
+                time.sleep(300)
+                continue
+            try:
+                hour = int(CFG.get("TMEET_SYNC_HOUR", "21") or 21)
+            except ValueError:
+                hour = 21
+            now = time.localtime()
+            today = time.strftime("%Y-%m-%d", now)
+            if now.tm_hour >= hour and kv_get("tmeet_last_auto", "") != today:
+                st = tmeet_status()
+                if st.get("logged_in"):
+                    try:
+                        days = int(CFG.get("TMEET_SYNC_DAYS", "7") or 7)
+                    except ValueError:
+                        days = 7
+                    tmeet_sync(days=days, trigger="auto")
+                else:
+                    print("[tmeet] 自动同步跳过：未登录", flush=True)
+        except Exception as e:  # noqa: BLE001
+            print(f"[tmeet] 自动同步失败: {e}", flush=True)
+        time.sleep(300)
+
+
 # ---------------- 数据库 ----------------
 
 def init_db() -> None:
@@ -153,7 +662,11 @@ def init_db() -> None:
                 speaker_map TEXT NOT NULL DEFAULT '{}',
                 live_text   TEXT NOT NULL DEFAULT '',
                 duration    INTEGER NOT NULL DEFAULT 0,
-                spk_auto    TEXT NOT NULL DEFAULT '{}'
+                spk_auto    TEXT NOT NULL DEFAULT '{}',
+                source      TEXT NOT NULL DEFAULT '',
+                source_ref  TEXT NOT NULL DEFAULT '',
+                todos       TEXT NOT NULL DEFAULT '[]',
+                parties     TEXT NOT NULL DEFAULT ''
             )
         """)
         cols = {r[1] for r in conn.execute("PRAGMA table_info(meetings)")}
@@ -165,9 +678,17 @@ def init_db() -> None:
             ("duration", "INTEGER NOT NULL DEFAULT 0"),
             ("spk_auto", "TEXT NOT NULL DEFAULT '{}'"),
             ("vp_debug", "TEXT NOT NULL DEFAULT ''"),
+            # 1.6.0：腾讯会议同步进来的会议，report 是元宝纪要，待办单独存一份
+            ("source", "TEXT NOT NULL DEFAULT ''"),
+            ("source_ref", "TEXT NOT NULL DEFAULT ''"),
+            ("todos", "TEXT NOT NULL DEFAULT '[]'"),
+            ("parties", "TEXT NOT NULL DEFAULT ''"),
         ):
             if col not in cols:
                 conn.execute(f"ALTER TABLE meetings ADD COLUMN {col} {ddl}")
+        # 1.7.0：来源标识落实体值。1.6.x 之前的录音记录 source 是空串，
+        # 语义上就是「本系统录音」，一次性补上，前端就不用到处兼容空值。
+        conn.execute("UPDATE meetings SET source='record' WHERE TRIM(source)=''")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS speakers (
                 project    TEXT NOT NULL DEFAULT '',
@@ -224,6 +745,22 @@ def init_db() -> None:
         conn.execute("CREATE INDEX IF NOT EXISTS idx_ai_ts ON ai_calls(ts)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_ai_kind ON ai_calls(kind, ts)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_ai_meeting ON ai_calls(meeting_id)")
+        # 腾讯会议同步台账：以「会议号 + 元宝纪要 ID」为幂等键，避免重复入库
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS tmeet_sync (
+                sync_key     TEXT PRIMARY KEY,
+                meeting_code TEXT NOT NULL DEFAULT '',
+                minute_id    TEXT NOT NULL DEFAULT '',
+                subject      TEXT NOT NULL DEFAULT '',
+                start_ts     INTEGER NOT NULL DEFAULT 0,
+                local_id     TEXT NOT NULL DEFAULT '',
+                status       TEXT NOT NULL DEFAULT '',
+                error        TEXT NOT NULL DEFAULT '',
+                synced_at    INTEGER NOT NULL DEFAULT 0
+            )
+        """)
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_tmeet_start ON tmeet_sync(start_ts)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_meeting_source ON meetings(source)")
         conn.commit()
 
 
@@ -1224,17 +1761,19 @@ def transcribe_file(audio_path: Path, meeting_id: str = "") -> str:
     return "\n".join(parts).strip()
 
 
-def summarize(transcript: str, action: str = "生成纪要") -> str:
+def summarize(transcript: str, action: str = "生成纪要",
+              prompt: str | None = None, label: str = "会议逐字稿") -> str:
     key = CFG.get("LLM_API_KEY", "")
     model = CFG.get("LLM_MODEL", "deepseek-chat")
     if not key:
         raise RuntimeError("未配置 AI 接口 Key")
     base = CFG.get("LLM_BASE_URL", "https://api.deepseek.com/v1").rstrip("/")
+    sys_prompt = prompt or SUMMARY_PROMPT
     body = {
         "model": model,
         "messages": [
-            {"role": "system", "content": SUMMARY_PROMPT},
-            {"role": "user", "content": f"会议逐字稿：\n{transcript}"},
+            {"role": "system", "content": sys_prompt},
+            {"role": "user", "content": f"{label}：\n{transcript}"},
         ],
         "temperature": 0.3,
         "stream": False,
@@ -1254,7 +1793,7 @@ def summarize(transcript: str, action: str = "生成纪要") -> str:
     note = ""
     if not in_t and not out_t:
         # 少数中转网关不回 usage，按字数粗估（中文约 1.5 字/token），标注清楚是估算
-        in_t = int(len(transcript) / 1.5) + len(SUMMARY_PROMPT) // 2
+        in_t = int(len(transcript) / 1.5) + len(sys_prompt) // 2
         out_t = int(len(str(resp.get("choices") or "")) / 4)
         note = "usage 缺失，token 为估算值"
     log_ai_call("llm", action, provider="llm", model=model,
@@ -1265,6 +1804,13 @@ def summarize(transcript: str, action: str = "生成纪要") -> str:
         return resp["choices"][0]["message"]["content"]
     except (KeyError, IndexError) as e:
         raise RuntimeError(f"接口返回异常: {str(resp)[:200]}") from e
+
+
+def summarize_by_source(text: str, source: str, action: str = "生成纪要") -> str:
+    """按来源选提示词：文本导入的原文不是时间轴逐字稿，要用另一套提示。"""
+    if norm_source(source) == "text":
+        return summarize(text, action=action, prompt=TEXT_PROMPT, label="导入原文")
+    return summarize(text, action=action)
 
 
 # ---------------- 音频合并（分段录音 → 完整文件）----------------
@@ -1613,6 +2159,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self._admin_ai_stats(query)
             if path == "/api/admin/ai-calls":
                 return self._admin_ai_calls(query)
+            if path == "/api/tmeet/status":
+                return self._tmeet_status()
+            if path == "/api/tmeet/login-status":
+                return self._tmeet_login_status()
+            if path == "/api/tmeet/items":
+                return self._tmeet_items(query)
             if path == "/api/meetings":
                 return self._list_meetings(query)
             if path == "/api/speakers":
@@ -1645,6 +2197,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path == "/api/meetings":
                 return self._create_meeting()
+            if path == "/api/import/text":
+                return self._import_text()
+            if path == "/api/import/audio":
+                return self._create_meeting()
             if path == "/api/meetings/init":
                 return self._init_meeting()
             if path == "/api/config":
@@ -1655,6 +2211,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self._admin_vp_probe()
             if path == "/api/admin/vp-migrate":
                 return self._admin_vp_migrate()
+            if path == "/api/tmeet/login":
+                return self._tmeet_login()
+            if path == "/api/tmeet/sync":
+                return self._tmeet_sync()
+            if path == "/api/tmeet/logout":
+                return self._tmeet_logout()
             m = MEETING_ACTION_RE.fullmatch(path)
             if m:
                 action = m.group(2)
@@ -1692,8 +2254,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _list_meetings(self, query: dict):
         uid, _, admin = self._identity()
-        sql = ("SELECT id, title, project, level, created_at, status, owner_name, duration "
-               "FROM meetings")
+        sql = ("SELECT id, title, project, level, created_at, status, owner_name, duration,"
+               " source, source_ref FROM meetings")
         conds, args = [], []
         if not admin:
             conds.append("(owner_uid=? OR owner_uid='')")
@@ -1704,6 +2266,9 @@ class Handler(BaseHTTPRequestHandler):
         if query.get("level"):
             conds.append("level=?")
             args.append(query["level"][0])
+        if query.get("source"):
+            conds.append("source=?")
+            args.append(query["source"][0])
         if query.get("q"):
             conds.append("(title LIKE ? OR transcript LIKE ?)")
             kw = f"%{query['q'][0]}%"
@@ -1713,7 +2278,13 @@ class Handler(BaseHTTPRequestHandler):
         sql += " ORDER BY created_at DESC LIMIT 500"
         with db_connect() as conn:
             rows = conn.execute(sql, args).fetchall()
-        return self._send_json([dict(r) for r in rows])
+        items = []
+        for r in rows:
+            d = dict(r)
+            d["source"] = norm_source(d.get("source"))
+            d["source_label"] = source_label(d["source"])
+            items.append(d)
+        return self._send_json(items)
 
     def _list_speakers(self, query: dict):
         """主界面「说话人姓名」的候选：当前登录账号自己的声纹库。"""
@@ -1759,6 +2330,9 @@ class Handler(BaseHTTPRequestHandler):
             daily = [dict(r) for r in conn.execute(
                 "SELECT date(created_at,'unixepoch','localtime') d, COUNT(*) c FROM meetings "
                 "WHERE created_at >= ? GROUP BY d ORDER BY d", (now - 29 * 86400,))]
+            by_source = {}
+            for r in conn.execute("SELECT source, COUNT(*) c FROM meetings GROUP BY source"):
+                by_source[norm_source(r["source"])] = r["c"]
             vp_enrolled = conn.execute(
                 "SELECT COUNT(*) c FROM voiceprints WHERE enrolled_at>0").fetchone()["c"]
             spk_names = conn.execute("SELECT COUNT(*) c FROM voiceprints").fetchone()["c"]
@@ -1784,6 +2358,7 @@ class Handler(BaseHTTPRequestHandler):
             "duration": duration,
             "owners": owners,
             "projects": projects,
+            "by_source": by_source,
             "daily": daily,
             "voiceprints": vp_enrolled,
             "speaker_names": spk_names,
@@ -1808,7 +2383,7 @@ class Handler(BaseHTTPRequestHandler):
             conds.append("(title LIKE ? OR project LIKE ? OR owner_name LIKE ? "
                          "OR transcript LIKE ? OR report LIKE ?)")
             args += [kw] * 5
-        for key in ("project", "level", "status", "owner_uid"):
+        for key in ("project", "level", "status", "owner_uid", "source"):
             val = one(key)
             if val:
                 conds.append(f"{key}=?")
@@ -1836,7 +2411,7 @@ class Handler(BaseHTTPRequestHandler):
             total = conn.execute("SELECT COUNT(*) c FROM meetings" + where, args).fetchone()["c"]
             rows = conn.execute(
                 "SELECT id, title, project, level, created_at, status, owner_uid, owner_name,"
-                " duration, audio_file, length(transcript) tlen, length(report) rlen"
+                " duration, audio_file, source, length(transcript) tlen, length(report) rlen"
                 " FROM meetings" + where + " ORDER BY created_at DESC LIMIT ? OFFSET ?",
                 args + [size, (page - 1) * size]).fetchall()
 
@@ -1853,6 +2428,8 @@ class Handler(BaseHTTPRequestHandler):
                 except OSError:
                     size_bytes = 0
             item["bytes"] = size_bytes
+            item["source"] = norm_source(item.get("source"))
+            item["source_label"] = source_label(item["source"])
             items.append(item)
         return self._send_json({
             "total": total,
@@ -1921,6 +2498,83 @@ class Handler(BaseHTTPRequestHandler):
             return
         stats = migrate_voiceprint_owners(force=True)
         return self._send_json(stats)
+
+    # ---- 腾讯会议同步 ----
+
+    def _tmeet_status(self):
+        if not self._require_admin():
+            return
+        return self._send_json(tmeet_status())
+
+    def _tmeet_login_status(self):
+        if not self._require_admin():
+            return
+        return self._send_json(tmeet_login_state())
+
+    def _tmeet_login(self):
+        uid, name, admin = self._identity()
+        if not admin:
+            return self._send_json({"detail": "仅管理员可连接腾讯会议"}, 403)
+        if not tmeet_ready():
+            return self._send_json({"detail": "应用内未找到腾讯会议组件，请重装完整安装包"}, 400)
+        return self._send_json(tmeet_login(uid, name))
+
+    def _tmeet_logout(self):
+        if not self._require_admin():
+            return
+        try:
+            rc, out, err = tmeet_run(["auth", "logout"], 60)
+        except Exception as e:  # noqa: BLE001
+            return self._send_json({"detail": str(e)}, 500)
+        with _TMEET_LOGIN_LOCK:
+            _TMEET_LOGIN.update(state="idle", url="", msg="", started=0, done_at=0)
+        return self._send_json({"ok": rc == 0, "output": (out or err).strip()[:300]})
+
+    def _tmeet_sync(self):
+        uid, name, admin = self._identity()
+        if not admin:
+            return self._send_json({"detail": "仅管理员可同步腾讯会议"}, 403)
+        payload: dict = {}
+        ctype = self.headers.get("Content-Type", "")
+        if "application/json" in ctype:
+            try:
+                payload = json.loads(self._read_body() or b"{}")
+            except Exception:
+                payload = {}
+        try:
+            days = int(payload.get("days") or CFG.get("TMEET_SYNC_DAYS", "7") or 7)
+        except (TypeError, ValueError):
+            days = 7
+        try:
+            res = tmeet_sync(days=days, trigger=str(payload.get("trigger") or "manual"),
+                             uid=uid, name=name)
+        except Exception as e:  # noqa: BLE001
+            traceback.print_exc()
+            return self._send_json({"detail": str(e)}, 400)
+        return self._send_json(res)
+
+    def _tmeet_items(self, query: dict):
+        if not self._require_admin():
+            return
+        try:
+            page = max(1, int(str((query.get("page") or ["1"])[0])))
+        except ValueError:
+            page = 1
+        size = 20
+        with db_connect() as conn:
+            total = conn.execute("SELECT COUNT(*) c FROM tmeet_sync").fetchone()["c"]
+            rows = conn.execute(
+                "SELECT * FROM tmeet_sync ORDER BY synced_at DESC LIMIT ? OFFSET ?",
+                (size, (page - 1) * size)).fetchall()
+        items = []
+        for r in rows:
+            d = dict(r)
+            d["start_date"] = (time.strftime("%Y-%m-%d %H:%M", time.localtime(d["start_ts"]))
+                               if d.get("start_ts") else "")
+            items.append(d)
+        return self._send_json({"total": total, "page": page,
+                                "pages": max(1, (total + size - 1) // size),
+                                "items": items})
 
     # ---- AI 调用统计 ----
 
@@ -2139,7 +2793,8 @@ class Handler(BaseHTTPRequestHandler):
                    "VP_THRESHOLD", "TC_RT_ENGINE", "TC_ENGINE", "TC_LANGUAGE",
                    "LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL",
                    "AI_PRICE_ASR_HOUR", "AI_PRICE_VP_KCALL",
-                   "AI_PRICE_LLM_IN", "AI_PRICE_LLM_OUT")
+                   "AI_PRICE_LLM_IN", "AI_PRICE_LLM_OUT",
+                   "TMEET_AUTO_SYNC", "TMEET_SYNC_HOUR", "TMEET_SYNC_DAYS")
 
     def _save_config(self):
         _, _, admin = self._identity()
@@ -2187,6 +2842,26 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send_json({"detail": f"{key} 超出合理范围（0~100000）"}, 400)
                 patch[key] = str(val)
 
+        if "TMEET_SYNC_HOUR" in patch:
+            try:
+                h = int(patch["TMEET_SYNC_HOUR"])
+            except ValueError:
+                return self._send_json({"detail": "同步时间应是 0~23 的整数"}, 400)
+            if not 0 <= h <= 23:
+                return self._send_json({"detail": "同步时间应是 0~23 的整数"}, 400)
+            patch["TMEET_SYNC_HOUR"] = str(h)
+        if "TMEET_SYNC_DAYS" in patch:
+            try:
+                d = int(patch["TMEET_SYNC_DAYS"])
+            except ValueError:
+                return self._send_json({"detail": "同步天数应是 1~90 的整数"}, 400)
+            if not 1 <= d <= 90:
+                return self._send_json({"detail": "同步天数应是 1~90 的整数"}, 400)
+            patch["TMEET_SYNC_DAYS"] = str(d)
+        if "TMEET_AUTO_SYNC" in patch:
+            v = patch["TMEET_AUTO_SYNC"].lower()
+            patch["TMEET_AUTO_SYNC"] = "on" if v in ("on", "1", "true", "yes") else "off"
+
         current = {}
         if OVERRIDE_FILE.exists():
             try:
@@ -2226,6 +2901,8 @@ class Handler(BaseHTTPRequestHandler):
         if not self._can_access(row, uid, admin):
             return self._send_json({"detail": "无权查看该会议"}, 403)
         data = dict(row)
+        data["source"] = norm_source(data.get("source"))
+        data["source_label"] = source_label(data["source"])
         data["segments"] = parse_transcript_lines(row["transcript"])
         return self._send_json(data)
 
@@ -2516,14 +3193,15 @@ class Handler(BaseHTTPRequestHandler):
 
         with db_connect() as conn:
             conn.execute("UPDATE meetings SET status='summarizing', error='' WHERE id=?", (meeting_id,))
-        threading.Thread(target=self._do_resummarize, args=(meeting_id, text), daemon=True).start()
+        threading.Thread(target=self._do_resummarize,
+                         args=(meeting_id, text, norm_source(row["source"])), daemon=True).start()
         return self._send_json({"ok": True, "status": "summarizing"})
 
     @staticmethod
-    def _do_resummarize(meeting_id: str, text: str):
+    def _do_resummarize(meeting_id: str, text: str, source: str = "record"):
         with ai_bind(meeting_id):
             try:
-                report = summarize(text, action="重新生成纪要")
+                report = summarize_by_source(text, source, action="重新生成纪要")
                 with db_connect() as conn:
                     conn.execute("UPDATE meetings SET report=?, status='done' WHERE id=?",
                                  (report, meeting_id))
@@ -2555,8 +3233,9 @@ class Handler(BaseHTTPRequestHandler):
         with db_connect() as conn:
             conn.execute(
                 "INSERT INTO meetings (id, title, project, level, created_at, status, "
-                "audio_file, owner_uid, owner_name) VALUES (?,?,?,?,?,?,?,?,?)",
-                (meeting_id, title, project, level, int(time.time()), "recording", "", uid, name))
+                "audio_file, owner_uid, owner_name, source) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (meeting_id, title, project, level, int(time.time()), "recording", "", uid,
+                 name, "record"))
         return self._send_json({"id": meeting_id, "status": "recording"})
 
     def _add_chunk(self, meeting_id: str):
@@ -2660,6 +3339,12 @@ class Handler(BaseHTTPRequestHandler):
         if uploaded is None:
             uploaded = merge_parts(meeting_id)
 
+        # 语音导入的记录本来就有整段音频；识别失败后重试时不用再传一遍
+        if uploaded is None and (row["audio_file"] or "").strip():
+            existing = UPLOAD_DIR / os.path.basename(row["audio_file"])
+            if existing.is_file() and existing.stat().st_size > 0:
+                uploaded = existing
+
         if uploaded is None or not uploaded.exists() or uploaded.stat().st_size == 0:
             with db_connect() as conn:
                 conn.execute("UPDATE meetings SET status='failed', error=? WHERE id=?",
@@ -2701,21 +3386,86 @@ class Handler(BaseHTTPRequestHandler):
         audio_path = UPLOAD_DIR / f"{meeting_id}{ext}"
         audio_path.write_bytes(content)
 
-        title = (fields.get("title") or "").strip() or "未命名会议"
+        title = (fields.get("title") or "").strip() or Path(filename or "").stem.strip() \
+            or "未命名会议"
         project = (fields.get("project") or "").strip()
         level = (fields.get("level") or "").strip()
+        source = norm_source(fields.get("source") or "audio")
+        origin = (fields.get("origin") or "").strip()[:40]
         duration = fields.get("duration") or "0"
+        dur = int(duration) if str(duration).isdigit() else 0
+        if dur <= 0:
+            # 语音导入拿不到浏览器计时，用 ffmpeg 读一次真实时长，列表里的时长才不是 0
+            dur = int(audio_seconds(audio_path) + 0.5)
 
         with db_connect() as conn:
             conn.execute(
                 "INSERT INTO meetings (id, title, project, level, created_at, status, "
-                "audio_file, owner_uid, owner_name, duration) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                "audio_file, owner_uid, owner_name, duration, source, source_ref)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                 (meeting_id, title, project, level, int(time.time()), "pending",
-                 audio_path.name, uid, name, int(duration) if str(duration).isdigit() else 0),
+                 audio_path.name, uid, name, dur, source, origin),
             )
         threading.Thread(target=process_meeting, args=(meeting_id, audio_path),
                          daemon=True).start()
         return self._send_json({"id": meeting_id, "status": "pending"})
+
+    def _import_text(self):
+        """文本导入：别处来的会议原文，跳过识别，直接让 AI 整理成纪要。"""
+        uid, name, _ = self._identity()
+        ctype = self.headers.get("Content-Type", "")
+        body = self._read_body()
+        payload: dict = {}
+        if "application/json" in ctype:
+            try:
+                payload = json.loads(body or b"{}")
+            except Exception:
+                return self._send_json({"detail": "请求体不是合法 JSON"}, 400)
+        elif "multipart" in ctype:
+            payload, _ = parse_multipart(body, ctype)
+        elif body:
+            payload = {k: v[0] for k, v in parse_qs(body.decode("utf-8", "replace")).items()}
+        if not isinstance(payload, dict):
+            return self._send_json({"detail": "请求体格式不正确"}, 400)
+
+        text = str(payload.get("text") or "").strip()
+        if len(text) < 20:
+            return self._send_json({"detail": "文本太短，至少 20 个字才能整理成纪要"}, 400)
+        if len(text) > 200000:
+            return self._send_json({"detail": "文本太长（超过 20 万字符），请分段导入"}, 400)
+
+        meeting_id = str(uuid.uuid4())
+        title = str(payload.get("title") or "").strip()[:120] or "导入的会议记录"
+        project = str(payload.get("project") or "").strip()
+        level = str(payload.get("level") or "").strip()
+        source = norm_source(payload.get("source") or "text")
+        origin = str(payload.get("origin") or "").strip()[:40]
+
+        with db_connect() as conn:
+            conn.execute(
+                "INSERT INTO meetings (id, title, project, level, created_at, status,"
+                " transcript, owner_uid, owner_name, source, source_ref)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (meeting_id, title, project, level, int(time.time()), "summarizing",
+                 text, uid, name, source, origin))
+        threading.Thread(target=self._do_import_text, args=(meeting_id, text, source),
+                         daemon=True).start()
+        return self._send_json({"id": meeting_id, "status": "summarizing"})
+
+    @staticmethod
+    def _do_import_text(meeting_id: str, text: str, source: str):
+        with ai_bind(meeting_id):
+            try:
+                report = summarize_by_source(text, source, action="文本导入生成纪要")
+                with db_connect() as conn:
+                    conn.execute("UPDATE meetings SET report=?, status='done', error='' "
+                                 "WHERE id=?", (report, meeting_id))
+            except Exception as e:  # noqa: BLE001
+                print(f"[import_text] {meeting_id} failed: {e}", flush=True)
+                traceback.print_exc()
+                with db_connect() as conn:
+                    conn.execute("UPDATE meetings SET status='failed', error=? WHERE id=?",
+                                 (str(e), meeting_id))
 
     def _serve_media(self, filename: str, query: dict, head: bool = False):
         uid, _, admin = self._identity()
@@ -2871,6 +3621,12 @@ def main():
             print(f"[migrate] 失败: {e}", flush=True)
 
     threading.Thread(target=_migrate, daemon=True).start()
+
+    # 1.6.0：腾讯会议元宝纪要每天自动同步一次（未登录或已关闭就什么都不做）
+    if tmeet_ready():
+        threading.Thread(target=tmeet_scheduler, daemon=True).start()
+    else:
+        print("[tmeet] 未找到 app/bin/tmeet，跳过腾讯会议同步", flush=True)
 
     for s in servers[1:]:
         threading.Thread(target=s.serve_forever, daemon=True).start()
