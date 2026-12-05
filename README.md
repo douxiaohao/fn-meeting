@@ -377,6 +377,8 @@ access token 6 小时、refresh token 30 天，**每次调用自动续期**，�
   是 `NOT NULL` 却没有 `DEFAULT`，当初这条插入只写了后三列，于是报
   `NOT NULL constraint failed: meetings.audio_file`。现在四个基础列全部显式赋值（空音频写空串），
   不管库是哪一版建的都能写入。
+- 后台详情的「导入原文」按整篇渲染（1.7.2）：之前走逐字稿的分段渲染，会把 244 行每行都标成
+  「说话人1 0:00」，现在 `source='text'` 直接用原文块，spk 为空的行也不再冠说话人和时间。
 
 ### 来源标识
 

@@ -285,11 +285,20 @@ async function deleteMeeting(id, title) {
 /* ---------- 详情 ---------- */
 
 function fmtSegments(m) {
+  // 文本导入的 transcript 是别处来的整篇文章，按行拆开会变成几百条「说话人1 0:00」
+  if (m.source === 'text') {
+    return `<div class="report">${esc(m.transcript || '（无原文）')}</div>`;
+  }
   const map = {};
   try { Object.assign(map, JSON.parse(m.speaker_map || '{}')); } catch (e) { /* ignore */ }
   const segs = m.segments || [];
   if (segs.length) {
     return '<div class="seg-list">' + segs.map((s) => {
+      // spk 为空的行（分段标记、无法归属的句子）只是普通文本，不该冠上说话人和时间
+      if (s.spk === null || s.spk === undefined) {
+        return `<div class="seg"><div class="who"></div>
+          <div class="txt" style="color:#8a9099">${esc(s.text)}</div></div>`;
+      }
       const who = map[String(s.spk)] || `说话人${Number(s.spk) + 1}`;
       return `<div class="seg">
         <div class="who">${esc(who)}<div class="tm">${fmtDur(s.start)}</div></div>
