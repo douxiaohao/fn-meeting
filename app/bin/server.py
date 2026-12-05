@@ -40,7 +40,7 @@ from urllib.error import HTTPError, URLError
 
 # ---------------- 路径与配置 ----------------
 
-VERSION = "1.7.2"
+VERSION = "1.7.3"
 
 APP_PORT = int(os.environ.get("APP_PORT", "12770"))
 WEBROOT = Path(os.environ.get("WEBROOT", "./web")).resolve()
@@ -1199,20 +1199,53 @@ def voiceprint_enroll(group: str, name: str, wav: Path) -> str:
 
 _VP_STATE = {"ts": 0.0, "checked": False, "running": False, "ok": None, "error": ""}
 
+# 探针会真的一次 VoicePrintGroupVerify（约 ¥0.004/次），而进程每次重启都要探一次的话
+# 就成了白花钱。成功结果落库复用 7 天，失败只记 10 分钟（怕把一次抖动记成长期不可用）。
+_VP_PROBE_KV = "vp_probe"
+_VP_OK_TTL = 7 * 86400
+
+
+def _vp_probe_load() -> dict:
+    try:
+        raw = kv_get(_VP_PROBE_KV, "")
+        d = json.loads(raw) if raw else {}
+        return {"ok": bool(d.get("ok")), "ts": float(d.get("ts") or 0),
+                "error": str(d.get("error") or "")}
+    except Exception:  # noqa: BLE001
+        return {"ok": False, "ts": 0.0, "error": ""}
+
+
+def _vp_probe_save(st: dict) -> None:
+    try:
+        kv_set(_VP_PROBE_KV, json.dumps({
+            "ok": bool(st.get("ok")), "ts": int(st.get("ts") or 0),
+            "error": str(st.get("error") or "")[:200]}, ensure_ascii=False))
+    except Exception:  # noqa: BLE001
+        pass
+
 
 def vp_health(force: bool = False, ttl: int = 600) -> dict:
-    """探测声纹「比对」接口是否真的可用，结果缓存 10 分钟。
+    """探测声纹「比对」接口是否真的可用。
 
     注册/查询接口开通不代表比对接口开通，很多账号会卡在这里，所以单独探一次。
     探针用 1 秒静音 wav，只关心接口给不给过，不关心比对结果。
+    结果先落库：成功的 7 天内不再重复探测，失败的 10 分钟后允许重探。
     """
     now = time.time()
     if not force and _VP_STATE["checked"] and now - _VP_STATE["ts"] < ttl:
         return dict(_VP_STATE)
+    if not force:
+        disk = _vp_probe_load()
+        alive = _VP_OK_TTL if disk["ok"] else ttl
+        if disk["ts"] and now - disk["ts"] < alive:
+            _VP_STATE.update(ts=disk["ts"], checked=True, running=False,
+                             ok=disk["ok"], error=disk["error"])
+            return dict(_VP_STATE)
     try:
         _api_creds()
     except RuntimeError as e:
         _VP_STATE.update(ts=now, checked=True, ok=False, error=str(e))
+        _vp_probe_save(_VP_STATE)
         return dict(_VP_STATE)
 
     groups: list[str] = []
@@ -1223,6 +1256,7 @@ def vp_health(force: bool = False, ttl: int = 600) -> dict:
     except Exception as e:  # noqa: BLE001
         probe_bind.pop()
         _VP_STATE.update(ts=now, checked=True, ok=False, error=str(e))
+        _vp_probe_save(_VP_STATE)
         return dict(_VP_STATE)
 
     try:
@@ -1244,6 +1278,7 @@ def vp_health(force: bool = False, ttl: int = 600) -> dict:
         _VP_STATE.update(ts=now, checked=True, ok=False, error=str(e))
     finally:
         probe_bind.pop()
+    _vp_probe_save(_VP_STATE)
     return dict(_VP_STATE)
 
 
