@@ -373,6 +373,10 @@ access token 6 小时、refresh token 30 天，**每次调用自动续期**，�
 - 提示词用单独一份 `TEXT_PROMPT`：明确告诉模型这是「别处来的原文」而不是带时间轴的逐字稿，
   「张三：」这类人名前缀直接当发言人，已是一份纪要时按五段结构重组、不逐句复述。
 - 随时可「重新生成纪要」，`_resummarize` 会按 `source` 选回这份提示词。
+- 旧库兼容（1.7.2）：1.0.x 建的 `meetings` 表里 `audio_file` / `transcript` / `report` / `error`
+  是 `NOT NULL` 却没有 `DEFAULT`，当初这条插入只写了后三列，于是报
+  `NOT NULL constraint failed: meetings.audio_file`。现在四个基础列全部显式赋值（空音频写空串），
+  不管库是哪一版建的都能写入。
 
 ### 来源标识
 
