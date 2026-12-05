@@ -40,7 +40,7 @@ from urllib.error import HTTPError, URLError
 
 # ---------------- 路径与配置 ----------------
 
-VERSION = "1.7.1"
+VERSION = "1.7.2"
 
 APP_PORT = int(os.environ.get("APP_PORT", "12770"))
 WEBROOT = Path(os.environ.get("WEBROOT", "./web")).resolve()
@@ -3507,8 +3507,9 @@ class Handler(BaseHTTPRequestHandler):
         with db_connect() as conn:
             conn.execute(
                 "INSERT INTO meetings (id, title, project, level, created_at, status,"
-                " transcript, owner_uid, owner_name, source, source_ref)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                " audio_file, transcript, report, error,"
+                " owner_uid, owner_name, source, source_ref)"
+                " VALUES (?,?,?,?,?,?,'',?,'','',?,?,?,?)",
                 (meeting_id, title, project, level, int(time.time()), "summarizing",
                  text, uid, name, source, origin))
         threading.Thread(target=self._do_import_text, args=(meeting_id, text, source),
