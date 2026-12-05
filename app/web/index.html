@@ -47,7 +47,8 @@
       margin-bottom: 10px; cursor: pointer; }
     .list-item:active { background: var(--soft); }
     .list-item .top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-    .list-item .t { font-size: 15px; font-weight: 600; flex: 1; overflow: hidden;
+    .list-item .ttl { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; }
+    .list-item .t { font-size: 15px; font-weight: 600; flex: 0 1 auto; min-width: 0; overflow: hidden;
       text-overflow: ellipsis; white-space: nowrap; }
     .list-item .meta { font-size: 12px; color: var(--muted); margin-top: 6px; }
     .badge { font-size: 11px; padding: 3px 8px; border-radius: 10px; background: #eef2f8;
@@ -55,7 +56,9 @@
     .badge.done { background: #e6f6ef; color: var(--ok); }
     .badge.failed { background: #fdecee; color: var(--danger); }
     .badge.recording { background: #fff1e6; color: #d97316; }
-    .badge.src { background: #e8f0fe; color: #1a73e8; }
+    .badge.src { background: #e8f0fe; color: #1a73e8;
+      display: inline-flex; align-items: center; gap: 4px; }
+    .badge.src .src-ico { flex: none; display: block; }
     .badge.src.record { background: #eef1f5; color: #5b6472; }
     .badge.src.tmeet { background: #e8f0fe; color: #1a73e8; }
     .badge.src.audio { background: #fff1e6; color: #d97316; }

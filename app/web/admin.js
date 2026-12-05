@@ -181,11 +181,18 @@ function levelBadge(level) {
 
 const SRC = { record: '本系统', tmeet: '腾讯会议', audio: '语音导入', text: '文本导入' };
 
+const TM_ICON = '<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" style="vertical-align:-1px;margin-right:4px">'
+  + '<rect width="16" height="16" rx="4.2" fill="#2E7CF6"/>'
+  + '<rect x="3.8" y="5.6" width="5.6" height="4.8" rx="1.1" fill="#fff"/>'
+  + '<path d="M10.3 7.6l1.7-1.1c.2-.13.4 0 .4.2v2.6c0 .2-.2.33-.4.2l-1.7-1.1V7.6Z" fill="#fff"/>'
+  + '</svg>';
+
 function srcBadge(m) {
   const s = (m && (m.source || 'record')) || 'record';
   const label = (m && m.source_label) || SRC[s] || s;
   const tip = m && m.source_ref ? ` title="来源：${esc(m.source_ref)}"` : '';
-  return `<span class="badge src" style="background:#eef2f8;color:#41546e"${tip}>${esc(label)}</span>`;
+  const ico = s === 'tmeet' ? TM_ICON : '';
+  return `<span class="badge src" style="background:#eef2f8;color:#41546e"${tip}>${ico}${esc(label)}</span>`;
 }
 
 function currentQuery() {

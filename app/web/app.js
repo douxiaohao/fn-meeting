@@ -78,10 +78,18 @@ function srcLabel(m) {
   return (m && m.source_label) || SRC[s] || s;
 }
 
+/* 腾讯会议标志（内联 SVG，蓝色圆角方块 + 白色摄像机） */
+const TM_ICON = '<svg class="src-ico" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">'
+  + '<rect width="16" height="16" rx="4.2" fill="#2E7CF6"/>'
+  + '<rect x="3.8" y="5.6" width="5.6" height="4.8" rx="1.1" fill="#fff"/>'
+  + '<path d="M10.3 7.6l1.7-1.1c.2-.13.4 0 .4.2v2.6c0 .2-.2.33-.4.2l-1.7-1.1V7.6Z" fill="#fff"/>'
+  + '</svg>';
+
 function srcBadge(m) {
   const s = srcOf(m);
   const tip = m.source_ref ? ` title="来源：${esc(m.source_ref)}"` : '';
-  return `<span class="badge src ${esc(s)}"${tip}>${esc(srcLabel(m))}</span>`;
+  const ico = s === 'tmeet' ? TM_ICON : '';
+  return `<span class="badge src ${esc(s)}"${tip}>${ico}${esc(srcLabel(m))}</span>`;
 }
 
 async function api(path, opts) {
@@ -603,8 +611,11 @@ async function loadList() {
     const dur = m.duration ? ` · ${Math.floor(m.duration / 60)}分${m.duration % 60}秒` : '';
     const owner = m.owner_name && m.owner_name !== '未识别用户' ? ` · ${esc(m.owner_name)}` : '';
     return `<div class="list-item" data-id="${m.id}">
-      <div class="top"><span class="t">${esc(m.title)}</span><span class="badge ${cls}">${map[m.status] || m.status}</span></div>
-      <div class="meta">${time}${dur} · ${srcBadge(m)} ${tags || '未分类'}${owner}</div>
+      <div class="top">
+        <div class="ttl"><span class="t">${esc(m.title)}</span>${srcBadge(m)}</div>
+        <span class="badge ${cls}">${map[m.status] || m.status}</span>
+      </div>
+      <div class="meta">${time}${dur} · ${tags || '未分类'}${owner}</div>
     </div>`;
   }).join('');
 }
@@ -688,7 +699,7 @@ function renderDetail(m) {
   let html = '';
 
   const src = srcOf(m);
-  const srcName = srcLabel(m);  /* 基本信息（可编辑） */
+  /* 基本信息（可编辑） */
   html += `
     <div class="filters">
       <div><label>会议标题</label><input id="editTitle" value="${esc(m.title)}"></div>
@@ -715,7 +726,7 @@ function renderDetail(m) {
     srcExtra = ` · 来自 ${esc(m.source_ref)}`;
   }
   html += `<div style="margin-top:14px;font-size:12px;color:var(--muted);line-height:1.7">
-    来源 <span class="badge src ${esc(src)}">${esc(srcName)}</span>${srcExtra}
+    来源 ${srcBadge(m)}${srcExtra}
     ${src === 'tmeet' ? '<br>该记录由腾讯会议 AI 生成，不含逐字稿，也不能用本地模型重新生成。' : ''}
     ${src === 'text' ? '<br>该记录由导入文本整理而成，没有录音；可随时按原文重新生成纪要。' : ''}
   </div>`;
