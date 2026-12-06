@@ -40,7 +40,7 @@ from urllib.error import HTTPError, URLError
 
 # ---------------- 路径与配置 ----------------
 
-VERSION = "1.7.4"
+VERSION = "1.7.5"
 
 APP_PORT = int(os.environ.get("APP_PORT", "12770"))
 WEBROOT = Path(os.environ.get("WEBROOT", "./web")).resolve()
@@ -150,6 +150,8 @@ def load_config() -> dict:
     cfg.setdefault("TC_LANGUAGE", "zh")
     cfg.setdefault("TC_ASR_HOST", "asr.cloud-rtc.com")
     cfg.setdefault("TC_RT_ENGINE", "bigmodel")
+    # 实时识别（边录边上屏）总开关，1=开 0=关；关掉后录音只走结束时整段识别，省一笔实时费用
+    cfg.setdefault("RT_ENABLED", "1")
     cfg.setdefault("VP_THRESHOLD", "70")
     # 费用估算单价（只是折算用的参考价，实际以云厂商账单为准）
     for key, val in AI_PRICE_DEFAULTS.items():
@@ -158,6 +160,13 @@ def load_config() -> dict:
 
 
 CFG = load_config()
+
+_TRUTHY = {"1", "true", "on", "yes", "y"}
+
+
+def rt_enabled() -> bool:
+    """实时识别（边录边上屏）是否开启，来源是「设置」里的 RT_ENABLED。"""
+    return str(CFG.get("RT_ENABLED", "1")).strip().lower() in _TRUTHY
 
 
 def find_ffmpeg() -> str | None:
@@ -1093,6 +1102,8 @@ def gen_rt_ticket() -> dict:
     v3 用的是 sdkappid + UserSig（TRTC 那套），且签名 identifier 必须等于
     voice_id；不再需要账号级 SecretId/SecretKey。
     """
+    if not rt_enabled():
+        raise RuntimeError("实时识别已在「设置」里关闭")
     appid = (CFG.get("TC_SDKAPPID") or "").strip()
     secret = (CFG.get("TC_SECRETKEY") or "").strip()
     if not appid or not secret:
@@ -2229,7 +2240,8 @@ class Handler(BaseHTTPRequestHandler):
                 api_ok = bool((CFG.get("TC_API_SECRETID") or "").strip()
                               and (CFG.get("TC_API_SECRETKEY") or "").strip())
                 rt_ok = bool((CFG.get("TC_SDKAPPID") or "").strip()
-                             and (CFG.get("TC_SECRETKEY") or "").strip())
+                             and (CFG.get("TC_SECRETKEY") or "").strip()
+                             and rt_enabled())
                 vp_ready = None
                 vp_err = ""
                 if api_ok:
@@ -2239,6 +2251,7 @@ class Handler(BaseHTTPRequestHandler):
                         vp_err = st.get("error") or ""
                 return self._send_json({
                     "realtime": rt_ok,
+                    "rt_enabled": rt_enabled(),
                     "voiceprint": api_ok,
                     "voiceprint_ready": vp_ready,
                     "voiceprint_error": vp_err,
@@ -2766,30 +2779,34 @@ class Handler(BaseHTTPRequestHandler):
         conds, args = [], []
         kind = one("kind")
         if kind:
-            conds.append("kind=?")
+            conds.append("a.kind=?")
             args.append(kind)
         okv = one("ok")
         if okv in ("0", "1"):
-            conds.append("ok=?")
+            conds.append("a.ok=?")
             args.append(int(okv))
         try:
             days = int(one("days", "0") or 0)
         except ValueError:
             days = 0
         if days > 0:
-            conds.append("ts>=?")
+            conds.append("a.ts>=?")
             args.append(int(time.time()) - days * 86400)
         kw = one("q")
         if kw:
             like = f"%{kw}%"
-            conds.append("(title LIKE ? OR action LIKE ? OR model LIKE ? OR meeting_id LIKE ?"
-                         " OR detail LIKE ?)")
+            # 标题按会议表里的「当前」名字匹配：改名后再搜旧名/新名都能命中
+            conds.append("(COALESCE(NULLIF(m.title,''), a.title) LIKE ? OR a.action LIKE ?"
+                         " OR a.model LIKE ? OR a.meeting_id LIKE ? OR a.detail LIKE ?)")
             args += [like] * 5
         mid = one("meeting_id")
         if mid:
-            conds.append("meeting_id=?")
+            conds.append("a.meeting_id=?")
             args.append(mid)
         where = (" WHERE " + " AND ".join(conds)) if conds else ""
+        # 记账时留的 title 是当时的快照（会议名叫「未命名会议」就永远是它），
+        # 展示一律以 meetings 表当前标题为准，会议被删了再退回快照。
+        frm = " FROM ai_calls a LEFT JOIN meetings m ON m.id=a.meeting_id"
 
         try:
             page = max(1, int(one("page", "1") or 1))
@@ -2802,12 +2819,15 @@ class Handler(BaseHTTPRequestHandler):
         size = min(200, max(5, size))
 
         with db_connect() as conn:
-            total = conn.execute("SELECT COUNT(*) c FROM ai_calls" + where, args).fetchone()["c"]
+            total = conn.execute("SELECT COUNT(*) c" + frm + where, args).fetchone()["c"]
             agg = conn.execute(
-                "SELECT COALESCE(SUM(cost),0) cost, COUNT(*) calls FROM ai_calls" + where,
+                "SELECT COALESCE(SUM(a.cost),0) cost, COUNT(*) calls" + frm + where,
                 args).fetchone()
             rows = conn.execute(
-                "SELECT * FROM ai_calls" + where + " ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?",
+                "SELECT a.id, a.ts, a.kind, a.action, a.provider, a.model, a.meeting_id,"
+                " COALESCE(NULLIF(m.title,''), a.title) AS title, a.owner_uid, a.ok, a.ms,"
+                " a.amount, a.unit, a.in_tokens, a.out_tokens, a.cost, a.detail" + frm + where
+                + " ORDER BY a.ts DESC, a.id DESC LIMIT ? OFFSET ?",
                 args + [size, (page - 1) * size]).fetchall()
         return self._send_json({
             "total": total,
@@ -2863,6 +2883,8 @@ class Handler(BaseHTTPRequestHandler):
                 override_keys = []
         return self._send_json({
             "admin": admin,
+            # 实时识别总开关
+            "rt_enabled": rt_enabled(),
             # 录音识别（腾讯云 TRTC 应用）
             "sdkappid": sdk,
             "sdk_configured": bool(sdk and sdk_key),
@@ -2895,7 +2917,7 @@ class Handler(BaseHTTPRequestHandler):
 
     # 管理页允许在线修改的键
     CONFIG_KEYS = ("TC_SDKAPPID", "TC_SECRETKEY", "TC_API_SECRETID", "TC_API_SECRETKEY",
-                   "VP_THRESHOLD", "TC_RT_ENGINE", "TC_ENGINE", "TC_LANGUAGE",
+                   "VP_THRESHOLD", "RT_ENABLED", "TC_RT_ENGINE", "TC_ENGINE", "TC_LANGUAGE",
                    "LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL",
                    "AI_PRICE_ASR_HOUR", "AI_PRICE_VP_KCALL",
                    "AI_PRICE_LLM_IN", "AI_PRICE_LLM_OUT",
@@ -2931,6 +2953,9 @@ class Handler(BaseHTTPRequestHandler):
             if not 50 <= thr <= 99:
                 return self._send_json({"detail": "声纹阈值应在 50~99 之间"}, 400)
             patch["VP_THRESHOLD"] = str(int(thr)) if thr.is_integer() else str(thr)
+        if "RT_ENABLED" in patch:
+            v = patch["RT_ENABLED"].strip().lower()
+            patch["RT_ENABLED"] = "1" if v in _TRUTHY else "0"
         if "LLM_BASE_URL" in patch and not patch["LLM_BASE_URL"].lower().startswith(
                 ("http://", "https://")):
             return self._send_json({"detail": "LLM 接口地址必须以 http:// 或 https:// 开头"}, 400)

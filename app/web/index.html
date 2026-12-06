@@ -42,6 +42,10 @@
     .status { margin-top: 12px; font-size: 13px; color: var(--muted); min-height: 20px; }
     .timer { font-variant-numeric: tabular-nums; font-weight: 600; color: var(--text); }
     .filters { display: flex; gap: 10px; }
+    .rt-switch { display: flex; align-items: center; gap: 8px; margin: 14px 0 0;
+      font-size: 13px; color: var(--muted); cursor: pointer; }
+    .rt-switch input { width: 16px; height: 16px; margin: 0; accent-color: var(--primary); }
+    .rt-switch .rt-hint { font-size: 12px; }
     .filters > * { flex: 1; }
     .list-item { border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px;
       margin-bottom: 10px; cursor: pointer; }
@@ -145,6 +149,12 @@
           </select>
         </div>
       </div>
+
+      <label class="rt-switch" for="rtToggle">
+        <input type="checkbox" id="rtToggle" checked>
+        <span>实时识别（边录边上屏）</span>
+        <span class="rt-hint" id="rtHint"></span>
+      </label>
 
       <button class="rec-btn" id="recBtn">开始录音</button>
       <div class="status" id="status">点击开始，再点一次结束并生成纪要</div>

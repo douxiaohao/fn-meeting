@@ -377,6 +377,11 @@ access token 6 小时、refresh token 30 天，**每次调用自动续期**，�
   是 `NOT NULL` 却没有 `DEFAULT`，当初这条插入只写了后三列，于是报
   `NOT NULL constraint failed: meetings.audio_file`。现在四个基础列全部显式赋值（空音频写空串），
   不管库是哪一版建的都能写入。
+- 实时识别开关（1.7.5）：首页录音区勾选框 + 后台「配置」下拉，同一个 `RT_ENABLED` 配置项。
+  关闭后 `/api/caps` 的 `realtime` 为 false、`/api/asr/ticket` 直接 503，录音只剩下结束时
+  整段识别一笔费用，代价是录制过程中看不到文字。
+- 调用明细标题（1.7.5）：`ai_calls.title` 只是调用当时的快照，列表改为
+  `COALESCE(NULLIF(m.title,''), a.title)` 联表取会议当前标题，改名后立即一致，搜索也按新名匹配。
 - 说话人编号口径（1.7.4）：纪要、逐字稿、说话人编辑统一从「说话人1」起算。
   此前 `apply_speaker_names` 在 `speaker_map` 为空时直接返回原文，模型拿到 `spk:0` 就写成「说话人0」，
   与界面（spk+1）差 1；现在无论有没有命名，都把 `spk:N` 替换成「说话人N+1」再交给模型。

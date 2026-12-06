@@ -271,8 +271,10 @@ async function startRecording() {
     if (ok) {
       renderRt();
     } else {
-      $('liveBox').innerHTML =
-        '<span class="live-dot"></span><span class="ph">实时转写未启用，改为每 15 秒出一段文字</span>';
+      const why = (st.caps && st.caps.rt_enabled === false)
+        ? '实时识别已在「设置」里关闭，改为每 15 秒出一段文字'
+        : '实时转写未启用，改为每 15 秒出一段文字';
+      $('liveBox').innerHTML = `<span class="live-dot"></span><span class="ph">${why}</span>`;
     }
   });
 
@@ -384,10 +386,19 @@ function rtStopCapture() {
   rt.proc = null; rt.src = null; rt.mute = null; rt.ctx = null;
 }
 
+function syncRtToggle() {
+  const box = $('rtToggle');
+  const hint = $('rtHint');
+  if (!box) return;
+  const usable = !st.caps || st.caps.realtime === true;
+  box.checked = usable;
+  hint.textContent = usable ? '' : '未开启：结束录音后整段识别';
+}
+
 async function rtStart() {
-  if (!st.caps || st.caps.realtime !== true) {
-    try { st.caps = await api('api/caps'); } catch (e) { /* ignore */ }
-  }
+  // 开关可能在别处被改过，每次开录都重新问一次服务端
+  try { st.caps = await api('api/caps'); } catch (e) { /* 用上一次的结果 */ }
+  syncRtToggle();
   if (!st.caps || !st.caps.realtime) return false;
 
   let ticket;
@@ -1207,6 +1218,23 @@ $('filterLevel').addEventListener('change', loadList);
 $('filterSource').addEventListener('change', loadList);
 $('closeDetail').addEventListener('click', closeDetail);
 
+$('rtToggle').addEventListener('change', async (e) => {
+  const on = e.target.checked;
+  $('rtHint').textContent = '保存中…';
+  try {
+    await api('api/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ RT_ENABLED: on ? '1' : '0' }),
+    });
+    try { st.caps = await api('api/caps'); } catch (err) { /* ignore */ }
+    syncRtToggle();
+  } catch (err) {
+    e.target.checked = !on;
+    $('rtHint').textContent = '保存失败：' + err.message;
+  }
+});
+
 (async () => {
   let me = null;
   try {
@@ -1219,6 +1247,7 @@ $('closeDetail').addEventListener('click', closeDetail);
     const c = await api('api/caps');
     if (c) st.caps = c;
   } catch (e) { /* 忽略 */ }
+  syncRtToggle();
 })();
 
 (async () => {

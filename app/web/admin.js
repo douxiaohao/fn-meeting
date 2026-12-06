@@ -425,6 +425,7 @@ async function loadCfg() {
   c.sdk_secret_tail ? 'ok' : 'warn');
 
   $('cEngine').value = c.engine || 'bigmodel';
+  $('cRtEnabled').value = c.rt_enabled === false ? '0' : '1';
   $('cRtEngine').value = c.rt_engine || 'bigmodel';
   if (!['bigmodel', '16k_zh'].includes($('cEngine').value)) $('cEngine').value = 'bigmodel';
   if (!['bigmodel', '16k_zh'].includes($('cRtEngine').value)) $('cRtEngine').value = 'bigmodel';
@@ -469,6 +470,7 @@ $('saveCfg').onclick = async () => {
   put('TC_API_SECRETID', $('cSid').value.trim());
   put('TC_API_SECRETKEY', $('cSkey').value.trim());
   put('TC_ENGINE', $('cEngine').value);
+  body.RT_ENABLED = $('cRtEnabled').value;
   put('TC_RT_ENGINE', $('cRtEngine').value);
   put('TC_LANGUAGE', $('cLanguage').value.trim());
   put('LLM_BASE_URL', $('cLlmUrl').value.trim());

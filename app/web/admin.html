@@ -367,6 +367,15 @@
             <div class="hint">录音结束后整段识别用，决定最终逐字稿与说话人分离</div>
           </div>
           <div class="field">
+            <label>实时识别（边录边上屏）</label>
+            <select id="cRtEnabled">
+              <option value="1">开启（默认）</option>
+              <option value="0">关闭</option>
+            </select>
+            <div class="hint">关闭后录音期间不再连实时识别，只在结束后整段识别一次；
+              省一笔按分钟计的费用，代价是录制时看不到文字</div>
+          </div>
+          <div class="field">
             <label>实时识别引擎</label>
             <select id="cRtEngine">
               <option value="bigmodel">bigmodel（推荐）</option>
