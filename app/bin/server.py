@@ -40,7 +40,7 @@ from urllib.error import HTTPError, URLError
 
 # ---------------- 路径与配置 ----------------
 
-VERSION = "1.7.6"
+VERSION = "1.7.7"
 
 APP_PORT = int(os.environ.get("APP_PORT", "12770"))
 WEBROOT = Path(os.environ.get("WEBROOT", "./web")).resolve()
@@ -2383,6 +2383,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._admin_ai_stats(query)
             if path == "/api/admin/ai-calls":
                 return self._admin_ai_calls(query)
+            if path == "/api/admin/ai-calls/titles":
+                return self._admin_ai_call_titles()
             if path == "/api/tmeet/status":
                 return self._tmeet_status()
             if path == "/api/tmeet/login-status":
@@ -2944,6 +2946,22 @@ class Handler(BaseHTTPRequestHandler):
             "kind_labels": self.AI_KIND_LABEL,
             "items": [dict(r) for r in rows],
         })
+
+    def _admin_ai_call_titles(self):
+        """调用明细的「会议标题」下拉数据：系统内所有会议，按创建时间倒序。
+
+        标题取会议表当前值（改名即变），没有标题的归到「未命名会议」；
+        顺带带上 id 与该会议已产生的调用条数，前端用它区分同名会议、也可显示条数。
+        """
+        if not self._require_admin():
+            return
+        with db_connect() as conn:
+            rows = conn.execute(
+                "SELECT m.id, COALESCE(NULLIF(TRIM(m.title), ''), '未命名会议') AS title,"
+                " m.created_at, COUNT(a.id) AS calls"
+                " FROM meetings m LEFT JOIN ai_calls a ON a.meeting_id=m.id"
+                " GROUP BY m.id ORDER BY m.created_at DESC, m.id DESC LIMIT 2000").fetchall()
+        return self._send_json({"items": [dict(r) for r in rows]})
 
     def _admin_delete_speaker(self):
         if not self._require_admin():

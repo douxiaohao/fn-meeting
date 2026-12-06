@@ -131,6 +131,13 @@ function fmtTime(ts) {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
+function fmtDay(ts) {
+  if (!ts) return '—';
+  const d = new Date(ts * 1000);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
 function fmtDur(sec) {
   sec = Math.max(0, Math.round(Number(sec) || 0));
   const h = Math.floor(sec / 3600);
@@ -847,15 +854,41 @@ async function loadAiStats() {
     + '单价可在「参数配置」里调整。';
 }
 
+/* 调用明细的「会议标题」下拉：系统内所有会议，按创建时间倒序 */
+async function loadAiTitles() {
+  const sel = $('aiFTitle');
+  if (!sel) return;
+  let d;
+  try {
+    d = await api('api/admin/ai-calls/titles');
+  } catch (e) {
+    return;   // 读不到就保留「全部会议」，不影响查询
+  }
+  const items = (d && d.items) || [];
+  const keep = sel.value;
+  const dup = {};
+  items.forEach((m) => { dup[m.title] = (dup[m.title] || 0) + 1; });
+  sel.innerHTML = '<option value="">全部会议</option>' + items.map((m) => {
+    // 同名会议（比如一堆「未命名会议」）在后面补上创建日期，避免分不清
+    const label = dup[m.title] > 1
+      ? `${m.title} · ${fmtDay(m.created_at)}`
+      : m.title;
+    return `<option value="${esc(m.id)}">${esc(label)}</option>`;
+  }).join('');
+  sel.value = keep;
+}
+
 async function loadAiCalls() {
   const tbody = $('aiRows');
   tbody.innerHTML = '<tr><td colspan="9" style="color:#8a9099">加载中…</td></tr>';
   const q = new URLSearchParams();
   const kind = $('aiFKind').value;
   const okv = $('aiFOk').value;
+  const mid = $('aiFTitle') ? $('aiFTitle').value : '';
   const kw = $('aiFq').value.trim();
   if (kind) q.set('kind', kind);
   if (okv) q.set('ok', okv);
+  if (mid) q.set('meeting_id', mid);
   if (kw) q.set('q', kw);
   q.set('page', String(ai.page));
   q.set('size', String(ai.size));
@@ -898,11 +931,12 @@ async function loadAiCalls() {
   $('aiNext').disabled = d.page >= d.pages;
 }
 
-$('aiReload').onclick = () => { ai.page = 1; loadAiStats(); loadAiCalls(); };
+$('aiReload').onclick = () => { ai.page = 1; loadAiTitles(); loadAiStats(); loadAiCalls(); };
 $('aiDays').onchange = () => { ai.page = 1; loadAiStats(); };
 $('aiSearch').onclick = () => { ai.page = 1; loadAiCalls(); };
 $('aiFKind').onchange = () => { ai.page = 1; loadAiCalls(); };
 $('aiFOk').onchange = () => { ai.page = 1; loadAiCalls(); };
+$('aiFTitle').onchange = () => { ai.page = 1; loadAiCalls(); };
 $('aiFq').addEventListener('keydown', (ev) => {
   if (ev.key === 'Enter') { ai.page = 1; loadAiCalls(); }
 });
@@ -1132,7 +1166,7 @@ function switchTab(tab) {
     loadTmeetItems();
   }
   if (tab === 'history') loadList();
-  if (tab === 'ai') { loadAiStats(); loadAiCalls(); }
+  if (tab === 'ai') { loadAiTitles(); loadAiStats(); loadAiCalls(); }
   if (location.hash !== '#' + tab) history.replaceState(null, '', '#' + tab);
 }
 
