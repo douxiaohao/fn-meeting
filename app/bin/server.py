@@ -3056,8 +3056,9 @@ class Handler(BaseHTTPRequestHandler):
                     scores[str(r["meeting_id"] or "")] = float(r["s"] or 0)
                 rows = conn.execute(
                     "SELECT id, title, project, level, created_at, duration, audio_file,"
-                    " source, status, owner_uid, owner_name, speaker_map FROM meetings"
-                    " WHERE owner_uid=? ORDER BY created_at DESC LIMIT 3000", (owner,)).fetchall()
+                    " source, status, owner_uid, owner_name, speaker_map, spk_auto"
+                    " FROM meetings WHERE owner_uid=? ORDER BY created_at DESC LIMIT 3000",
+                    (owner,)).fetchall()
                 for r in rows:
                     try:
                         smap = json.loads(r["speaker_map"] or "{}") or {}
@@ -3066,7 +3067,18 @@ class Handler(BaseHTTPRequestHandler):
                     names = {str(v).strip() for v in smap.values() if str(v).strip()}
                     if name not in names:
                         continue
-                    items.append(pack(r, scores.get(str(r["id"] or ""), 0)))
+                    score = scores.get(str(r["id"] or ""), 0)
+                    if not score:
+                        # 1.9.0 之前没有 vp_matches 流水，退回会议自带的 spk_auto（也记了分数）
+                        try:
+                            auto = json.loads(r["spk_auto"] or "{}") or {}
+                        except Exception:  # noqa: BLE001
+                            auto = {}
+                        for info in auto.values():
+                            if str((info or {}).get("name") or "").strip() == name:
+                                score = float((info or {}).get("score") or 0)
+                                break
+                    items.append(pack(r, score))
 
         return self._send_json({
             "items": items,

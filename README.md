@@ -431,7 +431,9 @@ access token 6 小时、refresh token 30 天，**每次调用自动续期**，�
   （云端 group 不删，里面可能还有本机没登记的声纹）。
 - 会议追溯接口（1.9.0）：`GET /api/admin/speakers/trace?owner_uid=&name=` 扫该账号会议 `speaker_map`；
   `?vp_id=` 直接查 `vp_matches`（GROUP BY meeting_id 取 MAX(score)）。都按会议 `created_at` 倒序，
-  返回可供「查看 / 录音」的字段，前端在独立弹窗里渲染。
+  返回可供「查看 / 录音」的字段，前端在独立弹窗里渲染。按人追溯时若该场没有 1.9.0 的流水，
+  相似度退回 `meetings.spk_auto` 里当次自动匹配的分数（老会议也有分数）。
+  注意路由要挂在 `do_GET`（放 `do_POST` 会先被别的分支吃掉，返回 404）。
 - 声纹自动追加模版（1.8.3）：`process_meeting` 在纪要落地（`status='done'`）之后，对
   `auto_identify_speakers` 认出的人再调一次 `enroll_meeting_speakers`，用这场会的声音追加一份模版；
   「重新识别声纹」也一样补模版。开关是配置项 `VP_AUTO_ENROLL`（默认 1，后台「参数配置」可切）——
