@@ -46,6 +46,17 @@
       font-size: 13px; color: var(--muted); cursor: pointer; }
     .rt-switch input { width: 16px; height: 16px; margin: 0; accent-color: var(--primary); }
     .rt-switch .rt-hint { font-size: 12px; }
+    /* 录音电平：只有录音中才出现 */
+    .meter-box { margin: 12px 0 2px; }
+    .meter-box.hidden { display: none; }
+    .meter { display: flex; align-items: stretch; gap: 3px; height: 22px; }
+    .meter i { flex: 1 1 0; background: #e3e8ef; border-radius: 2px;
+      transition: background-color .08s linear; }
+    .meter i.on { background: var(--ok); }
+    .meter i.warn.on { background: #efa32f; }
+    .meter i.hot.on { background: var(--danger); }
+    .meter-tip { font-size: 12px; color: var(--muted); margin-top: 7px; }
+    .meter-tip.warn { color: #c2410c; font-weight: 500; }
     .filters > * { flex: 1; }
     .list-item { border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px;
       margin-bottom: 10px; cursor: pointer; }
@@ -182,6 +193,11 @@
         <span>实时识别（边录边上屏）</span>
         <span class="rt-hint" id="rtHint"></span>
       </label>
+
+      <div class="meter-box hidden" id="meterBox">
+        <div class="meter" id="meterSegs"></div>
+        <div class="meter-tip" id="meterTip">正在收音</div>
+      </div>
 
       <button class="rec-btn" id="recBtn">开始录音</button>
       <div class="status" id="status">点击开始，再点一次结束并生成纪要</div>

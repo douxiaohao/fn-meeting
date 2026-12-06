@@ -220,6 +220,119 @@ $('recBtn').addEventListener('click', async () => {
   }
 });
 
+/* ---------- 录音电平指示 ---------- */
+/* 单独一路 AnalyserNode，只做可视化：不参与录音，也不依赖实时转写开没开。
+   麦克风流可以被多个 AudioContext 共用；这里任何一步失败就静默降级，不影响录音本身。 */
+
+const METER_SEGS = 20;
+let meter = null;
+
+function meterBuild() {
+  const box = $('meterSegs');
+  if (!box || box.childElementCount) return box;
+  for (let i = 0; i < METER_SEGS; i += 1) {
+    const el = document.createElement('i');
+    if (i >= 16) el.className = 'hot';
+    else if (i >= 12) el.className = 'warn';
+    box.appendChild(el);
+  }
+  return box;
+}
+
+function meterStop() {
+  const m = meter;
+  meter = null;
+  if (m) {
+    if (m.raf) cancelAnimationFrame(m.raf);
+    try { m.src.disconnect(); } catch (e) { /* ignore */ }
+    if (m.an) { try { m.an.disconnect(); } catch (e) { /* ignore */ } }
+    try { m.ctx.close(); } catch (e) { /* ignore */ }
+  }
+  const box = $('meterBox');
+  if (box) box.classList.add('hidden');
+  const seg = $('meterSegs');
+  if (seg) Array.from(seg.children).forEach((el) => el.classList.remove('on'));
+}
+
+function meterStart() {
+  meterStop();
+  const box = $('meterBox');
+  const tip = $('meterTip');
+  const segs = meterBuild();
+  if (!box || !segs || !st.stream) return;
+  box.classList.remove('hidden');
+  if (tip) { tip.textContent = '正在收音…'; tip.classList.remove('warn'); }
+
+  let ctx = null;
+  let src = null;
+  let an = null;
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) { box.classList.add('hidden'); return; }
+    ctx = new AC();
+    if (ctx.state === 'suspended') { try { ctx.resume(); } catch (e) { /* ignore */ } }
+    src = ctx.createMediaStreamSource(st.stream);
+    an = ctx.createAnalyser();
+    an.fftSize = 1024;
+    an.smoothingTimeConstant = 0.55;
+    src.connect(an);
+  } catch (e) {
+    if (ctx) { try { ctx.close(); } catch (err) { /* ignore */ } }
+    box.classList.add('hidden');
+    return;
+  }
+
+  const nodes = Array.from(segs.children);
+  const buf = new Uint8Array(an.fftSize);
+  let disp = 0;
+  let last = performance.now();
+  let silentSince = -1;
+
+  const tick = () => {
+    if (!meter) return;
+    const now = performance.now();
+    const dt = Math.min(0.12, Math.max(0.001, (now - last) / 1000));
+    last = now;
+
+    an.getByteTimeDomainData(buf);
+    let sum = 0;
+    for (let i = 0; i < buf.length; i += 1) {
+      const v = (buf[i] - 128) / 128;
+      sum += v * v;
+    }
+    const rms = Math.sqrt(sum / buf.length);
+    const db = 20 * Math.log10(rms || 1e-7);
+    /* -60dB（近乎无声）～ -10dB（贴麦大声）映射到 0～1 */
+    const lv = Math.max(0, Math.min(1, (db + 60) / 50));
+    /* 涨得快、落得慢，读数不跳 */
+    disp = lv > disp ? lv : Math.max(0, disp - dt * 1.4);
+
+    const filled = Math.round(disp * METER_SEGS);
+    for (let i = 0; i < nodes.length; i += 1) {
+      nodes[i].classList.toggle('on', i < filled);
+    }
+
+    if (lv < 0.06) {
+      if (silentSince < 0) silentSince = now;
+    } else {
+      if (silentSince >= 0 && tip && tip.classList.contains('warn')) {
+        tip.textContent = '正在收音';
+        tip.classList.remove('warn');
+      }
+      silentSince = -1;
+    }
+    if (tip && silentSince > 0 && now - silentSince > 1500) {
+      tip.textContent = '没有收到声音 · 检查麦克风是否被静音';
+      tip.classList.add('warn');
+    }
+
+    meter.raf = requestAnimationFrame(tick);
+  };
+
+  meter = { ctx, src, an, raf: 0 };
+  meter.raf = requestAnimationFrame(tick);
+}
+
 function pickMime() {
   const list = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm'];
   for (const c of list) {
@@ -375,6 +488,8 @@ async function startRecording() {
     st.seconds++;
     $('status').innerHTML = `<span class="timer">${mmss(st.seconds)}</span> · 正在录音，再点一次结束`;
   }, 1000);
+
+  meterStart();
 }
 
 /* ---------- 实时转写（腾讯云 WebSocket，浏览器直连） ---------- */
@@ -653,6 +768,7 @@ function renderLive(text) {
 
 async function stopRecording() {
   st.recording = false;
+  meterStop();
   clearTimeout(st.segTimer);
   clearInterval(st.tick);
   if (st.mr && st.mr.state !== 'inactive') {
