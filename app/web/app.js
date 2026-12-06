@@ -1080,12 +1080,22 @@ function renderDetail(m) {
       } else if (near && near.name) {
         hint = `<div class="spk-hint warn">最接近「${esc(near.name)}」· ${near.score} 分，低于阈值未自动命名</div>`;
       } else if (vpOn && !vpBlocked) {
-        hint = '<div class="spk-hint warn">新面孔，命名后会记住这个声音</div>';
+        hint = '<div class="spk-hint warn">新面孔：起个名字建新分组，或从右侧选一个已有的人（给他加一份模版）</div>';
       }
+      const cur = sm[String(k)] || '';
+      // 未匹配到声纹库的说话人给两个互斥入口：起个新名字（建新分组），
+      // 或者从已有声纹库里挑一个人（给那个分组追加一份模版）。
+      const row = (a || cur)
+        ? `<input data-spk="${k}" list="speakerList" value="${esc(cur)}" placeholder="填名字，如：李主任">`
+        : `<input data-spk="${k}" list="speakerList" value="${esc(cur)}" placeholder="新名字，如：李主任">
+           <span class="or">或</span>
+           <select data-spkpick="${k}" title="从声纹库选一个已有的人，会把这段声音加成他的新模版">
+             <option value="">从声纹库选择…</option>
+           </select>`;
       return `<div class="spk-row">
         <input type="checkbox" data-pick="${k}" title="勾选多个可合并为同一人">
         <span class="n">说话人${k + 1}</span>
-        <input data-spk="${k}" list="speakerList" value="${esc(sm[String(k)] || '')}" placeholder="填名字，如：李主任">
+        ${row}
       </div>${hint}`;
     }).join('');
     const needRenumber = spks.some((k, i) => k !== i);
@@ -1147,7 +1157,36 @@ async function loadSpeakerOptions() {
     const dl = $('speakerList');
     if (dl) dl.innerHTML = (names || []).map((n) => `<option value="${esc(n)}"></option>`).join('');
   } catch (e) { /* ignore */ }
+  // 「从声纹库选择」下拉：带模版数，方便知道这个人已经有几份样本
+  try {
+    const groups = await api('api/speaker-groups');
+    const opts = (groups || []).map((g) => {
+      const n = Number(g.templates || 0);
+      return `<option value="${esc(g.name)}">${esc(g.name)}${n ? '（' + n + ' 个模版）' : ''}</option>`;
+    }).join('');
+    document.querySelectorAll('#detailBody select[data-spkpick]').forEach((sel) => {
+      const keep = sel.value;
+      sel.innerHTML = '<option value="">从声纹库选择…</option>' + opts;
+      sel.value = keep;
+    });
+  } catch (e) { /* ignore */ }
 }
+
+/* 新名字与「从声纹库选择」互斥：动了一个就清空另一个 */
+$('detailBody').addEventListener('input', (e) => {
+  const inp = e.target.closest('input[data-spk]');
+  if (!inp) return;
+  const row = inp.closest('.spk-row');
+  const sel = row && row.querySelector('select[data-spkpick]');
+  if (sel && inp.value.trim()) sel.value = '';
+});
+$('detailBody').addEventListener('change', (e) => {
+  const sel = e.target.closest('select[data-spkpick]');
+  if (!sel) return;
+  const row = sel.closest('.spk-row');
+  const inp = row && row.querySelector('input[data-spk]');
+  if (inp && sel.value) inp.value = '';
+});
 
 /* 详情区事件委托 */
 $('detailBody').addEventListener('click', async (e) => {
@@ -1275,6 +1314,11 @@ $('detailBody').addEventListener('click', async (e) => {
       const v = inp.value.trim();
       if (v) map[inp.dataset.spk] = v;
     });
+    // 从声纹库挑的那一列（与输入框互斥，同一个说话人只会有一个来源）
+    document.querySelectorAll('#detailBody select[data-spkpick]').forEach((sel) => {
+      const v = (sel.value || '').trim();
+      if (v && !map[sel.dataset.spkpick]) map[sel.dataset.spkpick] = v;
+    });
     btn.disabled = true;
     try {
       const m = await api(`api/meetings/${id}/update`, {
@@ -1300,9 +1344,22 @@ $('detailBody').addEventListener('click', async (e) => {
         try { dbg = JSON.parse(m.vp_debug || '{}') || {}; } catch (e) { dbg = {}; }
         const notOpened = /UserNotRegistered|unopened|HasNoFreeAmount|no free amount/i.test(dbg.error || '')
           || (st.caps && st.caps.voiceprint_ready === false);
-        tip.textContent = notOpened
-          ? '已保存，声音也注册到云端了。但声纹比对当前不可用（原因见上方提示），恢复后点「重新识别声纹」即可。'
-          : '已保存。这个声音已注册到声纹库（腾讯云侧生成 VoicePrintId），之后的会议会自动认人。';
+        const ve = m.vp_enroll || {};
+        if (ve.full) {
+          tip.textContent = '已保存，但云端声纹分组已满（最多 20 个），这段声音没能入库：'
+            + '请到后台「声纹库」删掉不用的模版后再保存一次。';
+        } else if (ve.ok) {
+          tip.textContent = `已保存。这段声音作为新模版进了声纹库（本次新增 ${ve.ok} 份），`
+            + '同名的多份模版会一起比对，之后的会议更容易认出他。';
+        } else if (ve.last) {
+          tip.textContent = '已保存，但这段声音没入库：' + ve.last;
+        } else if (ve.skip) {
+          tip.textContent = '已保存。这个人本次的声音之前已经入过库，没有重复注册。';
+        } else {
+          tip.textContent = notOpened
+            ? '已保存，声音也注册到云端了。但声纹比对当前不可用（原因见上方提示），恢复后点「重新识别声纹」即可。'
+            : '已保存。这段声音已作为模版存进声纹库（同名的多份模版会一起比对），之后的会议更容易认出他。';
+        }
         const body = $('detailBody');
         if (body) {
           body.prepend(tip);

@@ -40,7 +40,7 @@ from urllib.error import HTTPError, URLError
 
 # ---------------- 路径与配置 ----------------
 
-VERSION = "1.7.7"
+VERSION = "1.8.0"
 
 APP_PORT = int(os.environ.get("APP_PORT", "12770"))
 WEBROOT = Path(os.environ.get("WEBROOT", "./web")).resolve()
@@ -775,20 +775,62 @@ def init_db() -> None:
             conn.execute("ALTER TABLE speakers ADD COLUMN enrolled_at INTEGER NOT NULL DEFAULT 0")
         if "voiceprint_id" not in scols:
             conn.execute("ALTER TABLE speakers ADD COLUMN voiceprint_id TEXT NOT NULL DEFAULT ''")
-        # 声纹库按「登录用户」存：一个人在哪台设备、哪个项目开会，都是同一份声纹。
+        # 声纹库按「登录用户」存；1.8.0 起一个人可以有多份模版（同名多行）：
+        # 腾讯云的 SpeakerNick 允许重复，一个 group 最多 20 个说话人 ID，
+        # 同名的多份模版会一起参与 1:N 检索，取最高分，所以多段不同场景的样本能提高召回。
         # speakers 表保留作 1.5.0 之前的迁移来源，不再写入。
+        _vp_cols = {r[1] for r in conn.execute("PRAGMA table_info(voiceprints)")}
+        if _vp_cols and "id" not in _vp_cols:
+            # 旧库：主键是 (owner_uid, name)，一人只能一份。整表搬到新结构，数据原样保留。
+            # 上次迁移如果中断过，先清掉残留的 voiceprints_v1，避免 RENAME 撞名。
+            conn.execute("DROP TABLE IF EXISTS voiceprints_v1")
+            conn.execute("ALTER TABLE voiceprints RENAME TO voiceprints_v1")
+            conn.execute("""
+                CREATE TABLE voiceprints (
+                    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+                    owner_uid      TEXT NOT NULL DEFAULT '',
+                    name           TEXT NOT NULL,
+                    project        TEXT NOT NULL DEFAULT '',
+                    group_id       TEXT NOT NULL DEFAULT '',
+                    voiceprint_id  TEXT NOT NULL DEFAULT '',
+                    meeting_id     TEXT NOT NULL DEFAULT '',
+                    seconds        REAL NOT NULL DEFAULT 0,
+                    updated_at     INTEGER NOT NULL DEFAULT 0,
+                    enrolled_at    INTEGER NOT NULL DEFAULT 0
+                )
+            """)
+            conn.execute("""
+                INSERT INTO voiceprints
+                    (owner_uid, name, project, group_id, voiceprint_id, meeting_id,
+                     seconds, updated_at, enrolled_at)
+                SELECT owner_uid, name, project, group_id, voiceprint_id, '',
+                       0, updated_at, enrolled_at FROM voiceprints_v1
+            """)
+            n_old = conn.execute("SELECT COUNT(*) FROM voiceprints_v1").fetchone()[0]
+            n_new = conn.execute("SELECT COUNT(*) FROM voiceprints").fetchone()[0]
+            if n_new != n_old:
+                raise RuntimeError("voiceprints 迁移行数不一致：%s -> %s" % (n_old, n_new))
+            # 旧表不删，改名留作回滚点（想恢复就把它整表搬回来），只占几百字节
+            conn.execute("ALTER TABLE voiceprints_v1 RENAME TO voiceprints_bak_17x")
+            print(f"[db] voiceprints 升级为多模版结构（{n_new} 行）", flush=True)
         conn.execute("""
             CREATE TABLE IF NOT EXISTS voiceprints (
+                id             INTEGER PRIMARY KEY AUTOINCREMENT,
                 owner_uid      TEXT NOT NULL DEFAULT '',
                 name           TEXT NOT NULL,
                 project        TEXT NOT NULL DEFAULT '',
                 group_id       TEXT NOT NULL DEFAULT '',
                 voiceprint_id  TEXT NOT NULL DEFAULT '',
+                meeting_id     TEXT NOT NULL DEFAULT '',
+                seconds        REAL NOT NULL DEFAULT 0,
                 updated_at     INTEGER NOT NULL DEFAULT 0,
-                enrolled_at    INTEGER NOT NULL DEFAULT 0,
-                PRIMARY KEY (owner_uid, name)
+                enrolled_at    INTEGER NOT NULL DEFAULT 0
             )
         """)
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_vp_name ON voiceprints(owner_uid, name)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_vp_meeting ON voiceprints(meeting_id)")
+        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_vp_vpid"
+                     " ON voiceprints(owner_uid, voiceprint_id) WHERE voiceprint_id<>''")
         conn.execute("CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL DEFAULT '')")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_owner ON meetings(owner_uid)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_created ON meetings(created_at)")
@@ -1441,7 +1483,7 @@ def voiceprint_identify(group: str, wav: Path) -> tuple[str, float]:
         return "", 0.0
     resp = tc_api("VoicePrintGroupVerify", {
         "VoiceFormat": 1, "SampleRate": 16000, "Data": data,
-        "GroupId": group, "TopN": 3,
+        "GroupId": group, "TopN": 5,
     })
     tops = ((resp.get("Data") or {}).get("VerifyTops")) or []
     best_name, best_score = "", 0.0
@@ -1547,22 +1589,82 @@ def auto_identify_speakers(meeting_id: str, audio_path: Path, owner_uid: str,
     return found, debug
 
 
-def enroll_meeting_speakers(meeting_id: str, audio_path: Path, owner_uid: str, project: str,
-                            speaker_map: dict, transcript: str) -> int:
-    """用户给说话人命名后，把该说话人的音频注册进「这个账号」的声纹库。
+MAX_VP_TEMPLATES = int(os.environ.get("VP_MAX_TEMPLATES", "3"))
+VP_GROUP_CAP = 20          # 腾讯云硬限制：一个 group 最多 20 个说话人 ID
 
-    1.5.0 起一个人只注册一份：同账号下已经注册过同名的人，直接复用，
-    不再因为换了项目就重复注册（也就不会在声纹库里出现两个「窦晓浩」）。
+
+def vp_group_used(group: str) -> int:
+    """这个组已经占了多少个云端说话人 ID（22 个额度，含所有模版）。"""
+    with db_connect() as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) c FROM voiceprints WHERE group_id=? AND voiceprint_id<>''",
+            (group,)).fetchone()
+    return int((row["c"] if row else 0) or 0)
+
+
+def vp_template_count(owner_uid: str, name: str) -> int:
+    with db_connect() as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) c FROM voiceprints WHERE owner_uid=? AND name=?"
+            " AND voiceprint_id<>''", (owner_uid, name)).fetchone()
+    return int((row["c"] if row else 0) or 0)
+
+
+def speaker_use_counts() -> dict[tuple, int]:
+    """每个 (账号, 姓名) 在多少场会议里被引用过（自动命中、人工命名都算）。
+
+    直接扫会议表的 speaker_map，比 SQL LIKE 准：不会把「李」算进「李四」。
     """
+    cnt: dict[tuple, int] = {}
+    with db_connect() as conn:
+        rows = conn.execute(
+            "SELECT owner_uid, speaker_map FROM meetings WHERE speaker_map<>''"
+            " ORDER BY created_at DESC LIMIT 5000").fetchall()
+    for r in rows:
+        try:
+            smap = json.loads(r["speaker_map"] or "{}") or {}
+        except Exception:  # noqa: BLE001
+            continue
+        seen = set()
+        for v in smap.values():
+            n = str(v).strip()
+            if not n or n in seen:
+                continue
+            seen.add(n)
+            k = (r["owner_uid"] or "", n)
+            cnt[k] = cnt.get(k, 0) + 1
+    return cnt
+
+
+def voiceprint_delete(group: str, voiceprint_id: str) -> None:
+    """从云端删掉一份模版。删不掉就抛异常，调用方决定要不要继续。
+    """
+    if not voiceprint_id:
+        return
+    tc_api("VoicePrintDelete", {"GroupId": group, "VoicePrintId": voiceprint_id})
+
+
+def enroll_meeting_speakers(meeting_id: str, audio_path: Path, owner_uid: str, project: str,
+                            speaker_map: dict, transcript: str) -> dict:
+    """把这次命名的说话人音频注册进「这个账号」的声纹库，同名会追加成新模版。
+
+    1.8.0 起一个人可以有多份模版：反复给同一个人补名字，就是不断用新会议的真实声音加样本，
+    1:N 检索取最高分，比只有一份时更容易召回。三条护栏：
+      · 同一场会议同一个人只加一次（重复点保存不会重复计费）；
+      · 每人最多 MAX_VP_TEMPLATES 份，超了不再注册（原有模版照常参与比对）；
+      · 腾讯云一个 group 最多 20 个说话人 ID，满了跳过并提示去后台清理。
+    返回 {"ok": 新增模版数, "skip": 跳过数, "full": 是否撞到容量上限, "last": 最后一条说明}。
+    """
+    out = {"ok": 0, "skip": 0, "full": False, "last": ""}
     try:
         _api_creds()
-    except RuntimeError:
-        return 0
+    except RuntimeError as e:
+        out["last"] = str(e)
+        return out
     segments = parse_transcript_lines(transcript)
     group = group_id_for_user(owner_uid)
     tmp_dir = UPLOAD_DIR / f"{meeting_id}_enroll"
     tmp_dir.mkdir(parents=True, exist_ok=True)
-    ok = 0
     enroll_bind = ai_bind(meeting_id).push()
     try:
         for spk, name in speaker_map.items():
@@ -1573,48 +1675,59 @@ def enroll_meeting_speakers(meeting_id: str, audio_path: Path, owner_uid: str, p
                 spk_i = int(spk)
             except (TypeError, ValueError):
                 continue
-            if not speaker_spans(segments, spk_i):
+            spans = speaker_spans(segments, spk_i)
+            if not spans:
                 continue
 
-            # 先查重（放在切音频之前，省一次 ffmpeg 和一次云端注册）
+            # 这场会议这个人已经加过模版：直接跳过（保存两次不会重复注册）
             with db_connect() as conn:
-                exist = conn.execute(
-                    "SELECT voiceprint_id, group_id, enrolled_at FROM voiceprints"
-                    " WHERE owner_uid=? AND name=?", (owner_uid, name)).fetchone()
-            if (exist and exist["enrolled_at"] > 0 and exist["voiceprint_id"]
-                    and exist["group_id"] == group):
-                with db_connect() as conn:
-                    conn.execute(
-                        "UPDATE voiceprints SET project=?, updated_at=? WHERE owner_uid=? AND name=?",
-                        (project, int(time.time()), owner_uid, name))
-                ok += 1
-                print(f"[voiceprint] reuse {name!r} group={group} "
-                      f"vpid={exist['voiceprint_id']}", flush=True)
+                dup = conn.execute(
+                    "SELECT COUNT(*) c FROM voiceprints"
+                    " WHERE owner_uid=? AND name=? AND meeting_id=? AND voiceprint_id<>''",
+                    (owner_uid, name, meeting_id)).fetchone()
+            if dup and dup["c"]:
+                out["skip"] += 1
+                continue
+            if vp_template_count(owner_uid, name) >= MAX_VP_TEMPLATES:
+                out["skip"] += 1
+                out["last"] = (f"「{name}」已有 {MAX_VP_TEMPLATES} 份模版，"
+                               "本次不再追加（后台声纹库可删掉旧模版）")
+                print(f"[voiceprint] {name!r} 模版已满 {MAX_VP_TEMPLATES}", flush=True)
+                continue
+            if vp_group_used(group) >= VP_GROUP_CAP:
+                out["full"] = True
+                out["skip"] += 1
+                out["last"] = (f"云端分组已满（{VP_GROUP_CAP} 个说话人 ID），"
+                               "请在后台「声纹库」删掉不用的模版后再命名")
+                print(f"[voiceprint] group {group} 已达 {VP_GROUP_CAP} 上限", flush=True)
                 continue
 
             wav = tmp_dir / f"spk{spk_i}.wav"
-            picked = False
-            for start, end in speaker_spans(segments, spk_i)[:2]:
+            picked = None
+            for start, end in spans[:3]:
                 if cut_wav(audio_path, start, end - start, wav):
-                    picked = True
+                    picked = (start, end)
                     break
             if not picked:
                 continue
+            sec = round(min(picked[1] - picked[0], 20.0), 1)
             try:
                 vpid = voiceprint_enroll(group, name, wav)
-                ok += 1
+                out["ok"] += 1
                 now_ts = int(time.time())
                 with db_connect() as conn:
                     conn.execute(
                         "INSERT INTO voiceprints"
-                        " (owner_uid, name, project, group_id, voiceprint_id, updated_at, enrolled_at)"
-                        " VALUES (?,?,?,?,?,?,?) ON CONFLICT(owner_uid, name) DO UPDATE SET"
-                        " project=excluded.project, group_id=excluded.group_id,"
-                        " voiceprint_id=excluded.voiceprint_id,"
-                        " enrolled_at=excluded.enrolled_at, updated_at=excluded.updated_at",
-                        (owner_uid, name, project, group, vpid, now_ts, now_ts))
-                print(f"[voiceprint] enrolled {name!r} -> group={group} vpid={vpid}", flush=True)
+                        " (owner_uid, name, project, group_id, voiceprint_id,"
+                        "  meeting_id, seconds, updated_at, enrolled_at)"
+                        " VALUES (?,?,?,?,?,?,?,?,?)",
+                        (owner_uid, name, project, group, vpid, meeting_id,
+                         sec, now_ts, now_ts))
+                print(f"[voiceprint] enrolled {name!r} +1 (共"
+                      f"{vp_template_count(owner_uid, name)} 份) group={group} vpid={vpid}",
+                      flush=True)
             except Exception as e:  # noqa: BLE001
+                out["last"] = str(e)
                 print(f"[voiceprint] enroll {name} failed: {e}", flush=True)
     finally:
         enroll_bind.pop()
@@ -1627,7 +1740,7 @@ def enroll_meeting_speakers(meeting_id: str, audio_path: Path, owner_uid: str, p
             tmp_dir.rmdir()
         except OSError:
             pass
-    return ok
+    return out
 
 
 def migrate_voiceprint_owners(force: bool = False) -> dict:
@@ -1733,10 +1846,7 @@ def migrate_voiceprint_owners(force: bool = False) -> dict:
                 conn.execute(
                     "INSERT INTO voiceprints"
                     " (owner_uid, name, project, group_id, voiceprint_id, updated_at, enrolled_at)"
-                    " VALUES (?,?,?,?,?,?,?) ON CONFLICT(owner_uid, name) DO UPDATE SET"
-                    " project=excluded.project, group_id=excluded.group_id,"
-                    " voiceprint_id=excluded.voiceprint_id,"
-                    " enrolled_at=excluded.enrolled_at, updated_at=excluded.updated_at",
+                    " VALUES (?,?,?,?,?,?,?)",
                     (owner_uid, name, project, group, vpid, now, now))
             stats["migrated"] += 1
             print(f"[migrate] {name!r} -> owner={owner_uid!r} group={group} vpid={vpid}", flush=True)
@@ -2395,6 +2505,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._list_meetings(query)
             if path == "/api/speakers":
                 return self._list_speakers(query)
+            if path == "/api/speaker-groups":
+                return self._list_speaker_groups(query)
             m = MEETING_ACTION_RE.fullmatch(path)
             if m and m.group(2) == "live":
                 return self._live_state(m.group(1))
@@ -2513,13 +2625,24 @@ class Handler(BaseHTTPRequestHandler):
         return self._send_json(items)
 
     def _list_speakers(self, query: dict):
-        """主界面「说话人姓名」的候选：当前登录账号自己的声纹库。"""
+        """主界面「说话人姓名」的候选：当前登录账号自己的声纹库（同名只出一条）。"""
         uid, _, _ = self._identity()
         with db_connect() as conn:
             rows = conn.execute(
-                "SELECT name FROM voiceprints WHERE owner_uid=? ORDER BY updated_at DESC LIMIT 50",
+                "SELECT name, MAX(updated_at) AS upd, COUNT(*) AS n FROM voiceprints"
+                " WHERE owner_uid=? GROUP BY name ORDER BY upd DESC LIMIT 50",
                 (uid or "",)).fetchall()
         return self._send_json([r["name"] for r in rows])
+
+    def _list_speaker_groups(self, query: dict):
+        """本人声纹库的分组（姓名 + 模版数），给会议详情里「从声纹库选择」下拉用。"""
+        uid, _, _ = self._identity()
+        with db_connect() as conn:
+            rows = conn.execute(
+                "SELECT name, COUNT(*) AS templates, SUM(voiceprint_id<>'') AS enrolled,"
+                " MAX(updated_at) AS updated_at FROM voiceprints WHERE owner_uid=?"
+                " GROUP BY name ORDER BY updated_at DESC LIMIT 200", (uid or "",)).fetchall()
+        return self._send_json([dict(r) for r in rows])
 
     # ---- 管理后台（仅管理员）----
 
@@ -2559,9 +2682,11 @@ class Handler(BaseHTTPRequestHandler):
             by_source = {}
             for r in conn.execute("SELECT source, COUNT(*) c FROM meetings GROUP BY source"):
                 by_source[norm_source(r["source"])] = r["c"]
+            # 多模版后要区分「多少条声纹模版」和「多少个人」
             vp_enrolled = conn.execute(
                 "SELECT COUNT(*) c FROM voiceprints WHERE enrolled_at>0").fetchone()["c"]
-            spk_names = conn.execute("SELECT COUNT(*) c FROM voiceprints").fetchone()["c"]
+            spk_names = conn.execute(
+                "SELECT COUNT(DISTINCT owner_uid || '|' || name) c FROM voiceprints").fetchone()["c"]
         files, media_bytes = 0, 0
         try:
             for p in UPLOAD_DIR.iterdir():
@@ -2666,28 +2791,62 @@ class Handler(BaseHTTPRequestHandler):
         })
 
     def _admin_speakers(self, query: dict):
-        """声纹库：按登录账号列（1.5.0 起一个人一份，不再按项目重复）。"""
+        """声纹库：按「账号 + 姓名」分组，一个人可以有多份模版。
+
+        返回 {items:[组...], owners:[...]}，每个组带模版明细；「引用次数」按会议说话人里
+        出现过这个名字统计（自动命中与人工命名都算）。
+        """
         if not self._require_admin():
             return
         owner = str((query.get("owner") or [""])[0] or "").strip()
-        sql = ("SELECT v.owner_uid, v.name, v.project, v.group_id, v.voiceprint_id,"
-               " v.enrolled_at, v.updated_at,"
-               " COALESCE((SELECT MAX(m.owner_name) FROM meetings m"
-               "           WHERE m.owner_uid=v.owner_uid),'') owner_name,"
-               " (SELECT COUNT(*) FROM meetings m WHERE m.owner_uid=v.owner_uid"
-               "  AND m.speaker_map LIKE '%' || v.name || '%') uses"
-               " FROM voiceprints v")
-        args: list = []
-        if owner:
-            # 支持按 uid 片段或姓名筛（datalist 里给的是「姓名 · uid 尾号」）
-            like = f"%{owner}%"
-            sql += (" WHERE v.owner_uid LIKE ? OR v.owner_uid IN"
-                    " (SELECT owner_uid FROM meetings WHERE owner_name LIKE ?)")
-            args.extend([like, like])
-        sql += " ORDER BY v.owner_uid, v.updated_at DESC LIMIT 500"
         with db_connect() as conn:
-            rows = conn.execute(sql, args).fetchall()
-        return self._send_json([dict(r) for r in rows])
+            rows = [dict(r) for r in conn.execute(
+                "SELECT id, owner_uid, name, project, group_id, voiceprint_id, meeting_id,"
+                " seconds, enrolled_at, updated_at FROM voiceprints"
+                " ORDER BY owner_uid, name, enrolled_at DESC, id DESC LIMIT 2000").fetchall()]
+            owner_names: dict[str, str] = {}
+            for r in conn.execute(
+                    "SELECT owner_uid, MAX(owner_name) nm FROM meetings GROUP BY owner_uid"):
+                owner_names[r["owner_uid"] or ""] = r["nm"] or ""
+
+        uses = speaker_use_counts()
+        groups: dict[tuple, dict] = {}
+        for r in rows:
+            key = (r["owner_uid"] or "", r["name"])
+            g = groups.get(key)
+            if g is None:
+                g = groups[key] = {
+                    "owner_uid": key[0], "owner_name": owner_names.get(key[0], ""),
+                    "name": r["name"], "templates": 0, "uses": uses.get(key, 0),
+                    "project": "", "updated_at": 0, "legacy": False, "items": [],
+                }
+            if r["voiceprint_id"]:
+                g["templates"] += 1
+            g["updated_at"] = max(g["updated_at"], r["updated_at"] or 0)
+            if not g["project"] and (r["project"] or ""):
+                g["project"] = r["project"]
+            if str(r["group_id"] or "").startswith("g_"):
+                g["legacy"] = True
+            g["items"].append({
+                "id": r["id"], "voiceprint_id": r["voiceprint_id"],
+                "project": r["project"], "meeting_id": r["meeting_id"],
+                "seconds": r["seconds"], "group_id": r["group_id"],
+                "enrolled_at": r["enrolled_at"], "updated_at": r["updated_at"],
+            })
+
+        items = list(groups.values())
+        if owner:
+            like = owner.lower()
+            items = [g for g in items
+                     if like in (g["owner_uid"] or "").lower()
+                     or like in (g["owner_name"] or "").lower()]
+        items.sort(key=lambda g: (g["owner_uid"], g["updated_at"]), reverse=True)
+        owners = sorted({(g["owner_uid"], g["owner_name"]) for g in items},
+                        key=lambda x: x[1] or x[0])
+        return self._send_json({
+            "items": items,
+            "owners": [{"uid": u, "name": n or "未知用户"} for u, n in owners],
+        })
 
     def _admin_vp_probe(self):
         """管理员自检：声纹库是否可读、比对接口是否已开通（同时刷新缓存状态）。"""
@@ -2964,6 +3123,11 @@ class Handler(BaseHTTPRequestHandler):
         return self._send_json({"items": [dict(r) for r in rows]})
 
     def _admin_delete_speaker(self):
+        """删除声纹：带 id 删单份模版，带 name 删整组（同名所有模版）。
+
+        云端 VoicePrintId 一并删掉，否则库里清空了、云端还在，之后的会议仍会被它命中。
+        云端删除失败不阻断本地删除，但把原因回给前端，方便去控制台手工清理。
+        """
         if not self._require_admin():
             return
         try:
@@ -2972,17 +3136,51 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json({"detail": "请求体不是合法 JSON"}, 400)
         owner_uid = str(payload.get("owner_uid") or "").strip()
         name = str(payload.get("name") or "").strip()
-        if not name:
-            return self._send_json({"detail": "缺少姓名"}, 400)
+        try:
+            vp_id = int(payload.get("id") or 0)
+        except (TypeError, ValueError):
+            vp_id = 0
+        if not vp_id and not name:
+            return self._send_json({"detail": "缺少 id 或姓名"}, 400)
+
         with db_connect() as conn:
-            if owner_uid:
-                cur = conn.execute(
-                    "DELETE FROM voiceprints WHERE owner_uid=? AND name=?", (owner_uid, name))
+            if vp_id:
+                rows = conn.execute(
+                    "SELECT id, group_id, voiceprint_id, name FROM voiceprints WHERE id=?",
+                    (vp_id,)).fetchall()
+            elif owner_uid:
+                rows = conn.execute(
+                    "SELECT id, group_id, voiceprint_id, name FROM voiceprints"
+                    " WHERE owner_uid=? AND name=?", (owner_uid, name)).fetchall()
             else:
-                cur = conn.execute("DELETE FROM voiceprints WHERE owner_uid='' AND name=?", (name,))
-            deleted = cur.rowcount
-        print(f"[admin] voiceprint removed: owner={owner_uid!r} name={name!r}", flush=True)
-        return self._send_json({"ok": True, "deleted": deleted})
+                rows = conn.execute(
+                    "SELECT id, group_id, voiceprint_id, name FROM voiceprints"
+                    " WHERE owner_uid='' AND name=?", (name,)).fetchall()
+        if not rows:
+            return self._send_json({"detail": "记录不存在"}, 404)
+
+        cloud_err = ""
+        need_creds = any((r["voiceprint_id"] or "") for r in rows)
+        if need_creds:
+            try:
+                _api_creds()
+            except RuntimeError as e:
+                cloud_err = str(e)
+        if not cloud_err:
+            for r in rows:
+                if not r["voiceprint_id"]:
+                    continue
+                try:
+                    voiceprint_delete(r["group_id"] or "", r["voiceprint_id"])
+                except Exception as e:  # noqa: BLE001
+                    cloud_err = str(e)
+                    print(f"[admin] cloud delete {r['voiceprint_id']} failed: {e}", flush=True)
+
+        with db_connect() as conn:
+            conn.executemany("DELETE FROM voiceprints WHERE id=?", [(r["id"],) for r in rows])
+        print(f"[admin] voiceprint removed: rows={len(rows)} owner={owner_uid!r} name={name!r}"
+              f" id={vp_id} cloud_error={cloud_err!r}", flush=True)
+        return self._send_json({"ok": True, "deleted": len(rows), "cloud_error": cloud_err})
 
     def _get_config(self):
         _, _, admin = self._identity()
@@ -3247,22 +3445,29 @@ class Handler(BaseHTTPRequestHandler):
                 old_map = {}
             need_rewrite = old_map != speaker_map and bool((row["transcript"] or "").strip())
 
-        # 说话人名字记进本人（登录账号）的声纹库，下次换项目也能直接选
+        vp_enroll: dict | None = None
+
+        # 说话人名字记进本人（登录账号）的声纹库，下次换项目也能直接选。
+        # 1.8.0 起同名可以有多份模版，这里只在「这个名字一条都没有」时才补一条占位，
+        # 否则每保存一次就会多一行空模版。占位行没有 voiceprint_id，不参与云端比对。
         if speaker_map:
             project = (payload.get("project") or row["project"] or "").strip()
             owner_uid = row["owner_uid"] or ""
             now = int(time.time())
             with db_connect() as conn:
                 for name in speaker_map.values():
+                    name = str(name).strip()
+                    if not name:
+                        continue
                     try:
                         conn.execute(
                             "INSERT INTO voiceprints (owner_uid, name, project, updated_at)"
-                            " VALUES (?,?,?,?) ON CONFLICT(owner_uid, name) DO UPDATE SET"
-                            " project=excluded.project, updated_at=excluded.updated_at",
-                            (owner_uid, str(name).strip(), project, now))
+                            " SELECT ?,?,?,? WHERE NOT EXISTS ("
+                            "   SELECT 1 FROM voiceprints WHERE owner_uid=? AND name=?)",
+                            (owner_uid, name, project, now, owner_uid, name))
                     except Exception:
                         pass
-            self._enroll_voiceprints(meeting_id, owner_uid, project, speaker_map)
+            vp_enroll = self._enroll_voiceprints(meeting_id, owner_uid, project, speaker_map)
 
         if need_rewrite:
             regenerate_report_async(meeting_id)
@@ -3272,26 +3477,28 @@ class Handler(BaseHTTPRequestHandler):
         data["segments"] = parse_transcript_lines(updated["transcript"])
         if need_rewrite:
             data["rewriting"] = True
+        data["vp_enroll"] = vp_enroll
         return self._send_json(data)
 
     def _enroll_voiceprints(self, meeting_id: str, owner_uid: str, project: str,
-                            speaker_map: dict):
-        """把本次命名的说话人音频注册进本人声纹库（后台执行，失败不影响保存）。"""
+                            speaker_map: dict) -> dict:
+        """把本次命名的说话人音频注册进本人声纹库。
+
+        1.8.0 起改成同步执行：用户点了保存就想知道这段声音到底有没有进库，
+        每人一次注册（切音频 + 一次云端调用，通常 1 秒内），失败也不影响保存本身。
+        """
         row = self._fetch(meeting_id)
         if not row:
-            return
+            return {"ok": 0, "skip": 0, "full": False, "last": ""}
         audio_name = row["audio_file"] or ""
         transcript = row["transcript"] or ""
         if not audio_name or not transcript.strip():
-            return
+            return {"ok": 0, "skip": 0, "full": False, "last": ""}
         audio_path = UPLOAD_DIR / audio_name
         if not audio_path.is_file():
-            return
-        threading.Thread(
-            target=enroll_meeting_speakers,
-            args=(meeting_id, audio_path, owner_uid, project, dict(speaker_map), transcript),
-            daemon=True,
-        ).start()
+            return {"ok": 0, "skip": 0, "full": False, "last": ""}
+        return enroll_meeting_speakers(
+            meeting_id, audio_path, owner_uid, project, dict(speaker_map), transcript)
 
     def _retry_voiceprint(self, meeting_id: str):
         """对已有会议重跑一次声纹检索，方便排查或补标名字。"""

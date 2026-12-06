@@ -221,7 +221,7 @@ async function loadOverview() {
   $('stStoreSub').textContent = `${d.files} 个文件 · 库 ${fmtBytes(d.db_bytes)}`;
 
   $('stVp').textContent = d.voiceprints;
-  $('stVpSub').textContent = `共 ${d.speaker_names} 个名字`;
+  $('stVpSub').textContent = `共 ${d.speaker_names} 个人`;
 
   const statusItems = Object.keys(d.by_status || {}).map((k) => ({
     label: STATUS[k] || k, n: d.by_status[k],
@@ -607,71 +607,112 @@ $('reloadCfg').onclick = loadCfg;
 
 /* ---------- 声纹库 ---------- */
 
+const vpOpen = new Set();   // 展开着的分组（owner_uid + 姓名）
+
 async function loadSpeakers() {
   const tbody = $('spkRows');
-  tbody.innerHTML = '<tr><td colspan="7" style="color:#8a9099">加载中…</td></tr>';
+  tbody.innerHTML = '<tr><td colspan="6" style="color:#8a9099">加载中…</td></tr>';
   const owner = $('spkOwner').value.trim();
-  let rows;
+  let d;
   try {
-    rows = await api('api/admin/speakers' + (owner ? '?owner=' + encodeURIComponent(owner) : ''));
+    d = await api('api/admin/speakers' + (owner ? '?owner=' + encodeURIComponent(owner) : ''));
   } catch (e) {
-    tbody.innerHTML = `<tr><td colspan="7" style="color:#e34d59">加载失败：${e.message}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="6" style="color:#e34d59">加载失败：${e.message}</td></tr>`;
     return;
   }
-  // 用户候选：给筛选框做提示
-  const seen = new Set();
-  $('ownerList').innerHTML = rows.map((s) => {
-    const k = s.owner_uid || '';
-    if (seen.has(k)) return '';
-    seen.add(k);
-    return `<option value="${esc((s.owner_name || '未知用户') + (k ? ' · ' + k.slice(-6) : ''))}"></option>`;
-  }).join('');
-  if (!rows.length) {
-    tbody.innerHTML = '<tr><td colspan="7" style="color:#8a9099">还没有登记任何说话人</td></tr>';
+  const groups = (d && d.items) || [];
+  // 用户候选（用户列已经不展示了，筛选框仍然按人筛）
+  $('ownerList').innerHTML = ((d && d.owners) || []).map((o) =>
+    `<option value="${esc((o.name || '未知用户') + (o.uid ? ' · ' + String(o.uid).slice(-6) : ''))}"></option>`
+  ).join('');
+  if (!groups.length) {
+    tbody.innerHTML = '<tr><td colspan="6" style="color:#8a9099">还没有登记任何说话人</td></tr>';
     return;
   }
-  tbody.innerHTML = rows.map((s) => {
-    const uid = s.owner_uid || '';
-    const who = `${esc(s.owner_name || '未知用户')}<div style="font-size:11px;color:#8a9099;margin-top:2px">${esc(uid ? uid.slice(-8) : '无 uid')}</div>`;
-    const legacy = String(s.group_id || '').startsWith('g_')
-      ? '<div style="font-size:11px;color:#d48806;margin-top:2px">旧项目组</div>' : '';
-    return `
-    <tr>
-      <td>${who}</td>
-      <td>${esc(s.name)}</td>
-      <td>${s.enrolled_at
-        ? '<span class="badge done">已注册</span>'
-        : '<span class="badge failed">仅登记</span>'}${s.voiceprint_id
-        ? `<div style="font-size:11px;color:#8a9099;margin-top:2px">${esc(String(s.voiceprint_id).slice(0, 8))}…</div>`
-        : ''}${legacy}</td>
-      <td>${s.uses || 0}</td>
-      <td>${esc(s.project || '未分类')}</td>
-      <td>${fmtTime(s.updated_at)}</td>
-      <td><button class="btn-xs danger" data-spk-uid="${esc(uid)}"
-        data-spk-name="${esc(s.name)}">删除</button></td>
+  tbody.innerHTML = groups.map((g) => {
+    const key = `${g.owner_uid || ''}|${g.name}`;
+    const open = vpOpen.has(key);
+    const who = `${esc(g.name)}`
+      + (g.legacy ? ' <span style="font-size:11px;color:#d48806">旧项目组</span>' : '')
+      + (g.templates === 0 ? ' <span style="font-size:11px;color:#8a9099">仅登记</span>' : '');
+    const head = `
+    <tr class="vp-g" data-vp-key="${esc(key)}" style="cursor:pointer">
+      <td><span style="display:inline-block;width:14px;color:#8a9099">${open ? '▾' : '▸'}</span>${who}</td>
+      <td>${g.templates}</td>
+      <td>${g.uses || 0}</td>
+      <td>${esc(g.project || '未分类')}</td>
+      <td>${fmtTime(g.updated_at)}</td>
+      <td><button class="btn-xs danger" data-spk-uid="${esc(g.owner_uid || '')}"
+        data-spk-name="${esc(g.name)}">删除整组</button></td>
     </tr>`;
+    if (!open) return head;
+    const kids = (g.items || []).map((it, i) => {
+      const vpid = String(it.voiceprint_id || '');
+      return `
+      <tr class="vp-kid">
+        <td style="padding-left:34px">${esc(g.name)} · 模版 ${i + 1}<div style="font-size:11px;color:#8a9099">
+          ${vpid ? esc(vpid.slice(0, 10)) + '…' : '未注册到云端'}${
+          it.seconds ? ' · 样本 ' + it.seconds + ' 秒' : ''}</div></td>
+        <td>1</td>
+        <td>—</td>
+        <td>${esc(it.project || '未分类')}</td>
+        <td>${fmtTime(it.updated_at || it.enrolled_at)}</td>
+        <td><button class="btn-xs danger" data-vp-id="${it.id}">删除模版</button></td>
+      </tr>`;
+    }).join('');
+    return head + kids;
   }).join('');
 }
 
 $('spkRows').addEventListener('click', async (ev) => {
-  const btn = ev.target.closest('button[data-spk-name]');
-  if (!btn) return;
-  const owner_uid = btn.dataset.spkUid;
-  const name = btn.dataset.spkName;
-  if (!confirm(`从声纹库移除「${name}」？之后这个账号的会议不会再自动认出他。`)) return;
-  btn.disabled = true;
-  try {
-    await api('api/admin/speakers/delete', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ owner_uid, name }),
-    });
-    toast('已移除');
+  const delGroup = ev.target.closest('button[data-spk-name]');
+  if (delGroup) {
+    const owner_uid = delGroup.dataset.spkUid;
+    const name = delGroup.dataset.spkName;
+    if (!confirm(`删除「${name}」的全部模版（连同云端声纹）？之后不会再自动认出他。`)) return;
+    delGroup.disabled = true;
+    try {
+      const r = await api('api/admin/speakers/delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ owner_uid, name }),
+      });
+      toast(r && r.cloud_error ? '本地已删，云端删除失败：' + r.cloud_error : '已删除');
+      loadSpeakers();
+      loadOverview();
+    } catch (e) {
+      toast('删除失败：' + e.message);
+      delGroup.disabled = false;
+    }
+    return;
+  }
+
+  const delOne = ev.target.closest('button[data-vp-id]');
+  if (delOne) {
+    const id = delOne.dataset.vpId;
+    if (!confirm('删除这份模版？（同一姓名其他模版不受影响）')) return;
+    delOne.disabled = true;
+    try {
+      const r = await api('api/admin/speakers/delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: Number(id) }),
+      });
+      toast(r && r.cloud_error ? '本地已删，云端删除失败：' + r.cloud_error : '已删除这份模版');
+      loadSpeakers();
+      loadOverview();
+    } catch (e) {
+      toast('删除失败：' + e.message);
+      delOne.disabled = false;
+    }
+    return;
+  }
+
+  const row = ev.target.closest('tr[data-vp-key]');
+  if (row) {
+    const key = row.dataset.vpKey;
+    if (vpOpen.has(key)) vpOpen.delete(key); else vpOpen.add(key);
     loadSpeakers();
-    loadOverview();
-  } catch (e) {
-    toast('移除失败：' + e.message);
-    btn.disabled = false;
   }
 });
 

@@ -398,6 +398,23 @@ access token 6 小时、refresh token 30 天，**每次调用自动续期**，�
   `#`/`**` 不再裸露；「讨论要点」每条渲染成一张卡片（编号 01/02 + 要点名 + 正文），
   要点正文超过 60 字时按句读拆成一句一行，行首「说话人N」加淡色标记（未命名/已命名都会分句）。
   先整体转义再做标签替换，模型输出无法注入 HTML。原文/逐字稿仍是纯文本，不走这条渲染。
+- 声纹多模版（1.8.0）：`voiceprints` 从 `PRIMARY KEY(owner_uid,name)` 改为自增 `id` 主键，
+  新增 `meeting_id`（来源会议）与 `seconds`（样本时长），旧库启动时自动整表搬迁（`voiceprints_v1` → 新表 → drop），
+  数据一条不动。腾讯云的 SpeakerNick 允许重名，一个 group 可容纳 20 个说话人 ID，所以同名的多份模版
+  会一起参与 `VoicePrintGroupVerify`（TopN 调到 5），取最高分。
+  注册入口还是「保存说话人」，但语义变了：不再按名字复用唯一一份，而是**追加一份模版**。
+  三条护栏都在 `enroll_meeting_speakers`：同 `(owner_uid,name,meeting_id)` 只入一次；
+  每人最多 `VP_MAX_TEMPLATES`（默认 3）；组内已达 `VP_GROUP_CAP=20` 直接跳过并回传 `full: true`。
+  保存接口改为同步执行注册，把结果放进响应的 `vp_enroll`（ok/skip/full/last），前端据此提示
+  「入库了几份 / 撞到上限了 / 已经入过库」。
+- 会议详情说话人交互（1.8.0）：未匹配到声纹（且还没命名）的说话人显示两个互斥控件——
+  左边新名字输入框（建新分组）、右边 `/api/speaker-groups` 下拉（选已有的人，带模版数）；
+  动一个就清空另一个。已命名或已自动识别的说话人仍是一个输入框。
+- 后台声纹库（1.8.0）：`/api/admin/speakers` 返回 `{items:[组], owners:[...]}`，按 `(owner_uid,name)` 分组，
+  组上带 `templates / uses / project / updated_at / legacy` 与 `items[]` 模版明细。
+  「引用次数」由 `speaker_use_counts()` 扫会议 `speaker_map` 统计（不是 SQL LIKE，避免「李」算进「李四」）。
+  页面隐藏用户列，点姓名展开模版行；删除支持 `{id}` 删单份、`{owner_uid,name}` 删整组，
+  都会先调 `VoicePrintDelete` 删云端（失败不阻断本地删除，但会在提示里说明）。
 - 调用明细标题筛选（1.7.7）：`/api/admin/ai-calls/titles` 返回系统内所有会议（当前标题 + 创建时间 + 调用条数），
   前端渲染成「全部会议」下拉，按 `created_at DESC` 排序，同名会议在后面补 `MM-DD` 区分；
   选中走已有的 `meeting_id` 精确过滤，能与能力/状态/关键字叠加。标题取会议表当前值，改名后下拉里立刻是新名字。

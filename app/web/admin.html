@@ -166,7 +166,7 @@
           <div class="s" id="stDurSub"></div></div>
         <div class="stat"><div class="k">存储占用</div><div class="v" id="stStore">–</div>
           <div class="s" id="stStoreSub"></div></div>
-        <div class="stat"><div class="k">已注册声纹</div><div class="v" id="stVp">–</div>
+        <div class="stat"><div class="k">已注册声纹模版</div><div class="v" id="stVp">–</div>
           <div class="s" id="stVpSub"></div></div>
       </div>
 
@@ -488,11 +488,11 @@
       <div class="card">
         <h2>声纹库</h2>
         <p class="note">
-          1.5.0 起声纹跟着<strong>登录账号</strong>走：同一个人换项目、换会议都只注册一份，
-          不会再出现两个同名的记录。识别时只用会议归属人自己的声纹库比对，调用次数也从
-          「最多 5 组」降到 1 组。删除只清除本地登记，云端声纹仍保留在腾讯云侧
-          （要彻底清除请到控制台操作）。「注册」和「比对」是两个能力，比对未开通时
-          点「检测声纹服务」可以看到具体报错。
+          1.8.0 起一个人可以有多份<strong>模版</strong>：会议结束后「从声纹库选择」这个人，
+          就会把这一场的真实声音追加成一份新模版，1:N 比对取最高分，换麦克风、换会议室也更稳。
+          默认每人最多 3 份（环境变量 <code>VP_MAX_TEMPLATES</code> 可调），腾讯云一个分组最多
+          20 个说话人 ID，满了要先在这里删掉不用的模版。点姓名可展开看该人的全部模版；
+          删除会同时删云端声纹，之后不会再有会议被他命中。
         </p>
         <div class="filters">
           <input id="spkOwner" class="grow" placeholder="按用户筛选（姓名或 uid）" list="ownerList">
@@ -505,10 +505,10 @@
         <div class="tablewrap">
           <table class="grid">
             <thead>
-              <tr><th>用户</th><th>姓名</th><th>声纹状态</th><th>引用次数</th>
+              <tr><th>姓名</th><th>模版数</th><th>引用次数</th>
                 <th>最后项目</th><th>更新时间</th><th>操作</th></tr>
             </thead>
-            <tbody id="spkRows"><tr><td colspan="7" style="color:#8a9099">加载中…</td></tr></tbody>
+            <tbody id="spkRows"><tr><td colspan="6" style="color:#8a9099">加载中…</td></tr></tbody>
           </table>
         </div>
       </div>
