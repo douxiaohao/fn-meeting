@@ -540,6 +540,7 @@ async function loadCfg() {
 
   $('cThr').value = String(Math.round(c.threshold || 75));
   $('thrVal').textContent = $('cThr').value;
+  $('cAutoEnroll').value = c.auto_enroll === false ? '0' : '1';
 
   $('cLlmUrl').value = c.llm_base_url || '';
   $('cLlmModel').value = c.llm_model || '';
@@ -576,6 +577,7 @@ $('saveCfg').onclick = async () => {
   put('LLM_MODEL', $('cLlmModel').value.trim());
   put('LLM_API_KEY', $('cLlmKey').value.trim());
   body.VP_THRESHOLD = $('cThr').value;
+  body.VP_AUTO_ENROLL = $('cAutoEnroll').value;
   put('AI_PRICE_ASR_HOUR', $('cPriceAsr').value.trim());
   put('AI_PRICE_VP_KCALL', $('cPriceVp').value.trim());
   put('AI_PRICE_LLM_IN', $('cPriceIn').value.trim());
@@ -655,8 +657,13 @@ async function loadSpeakers() {
         data-spk-name="${esc(g.name)}">删除整组</button></td>
     </tr>`;
     if (!open) return head;
+    // 子行是「一份模版」，不是「一个人」：引用次数、最后项目这类按人统计的列一律跟分组行一致，
+    // 不能拿模版注册时那场会议的项目去填——老模版注册时没填项目就会显示「未分类」，看着像认错了人
+    const kidProj = g.project || '未分类';
     const kids = (g.items || []).map((it, i) => {
       const vpid = String(it.voiceprint_id || '');
+      const kidProjTip = '按人统计，与上方分组行一致（最近一次在会议里用到他的项目）。'
+        + `这份模版注册时的项目：${it.project || '未填'}`;
       return `
       <tr class="vp-kid">
         <td style="padding-left:34px">${esc(g.name)} · 模版 ${i + 1}<div style="font-size:11px;color:#8a9099">
@@ -664,8 +671,8 @@ async function loadSpeakers() {
           it.seconds ? ' · 样本 ' + it.seconds + ' 秒' : ''}</div></td>
         <td>1</td>
         <td>—</td>
-        <td>${esc(it.project || '未分类')}</td>
-        <td>${fmtTime(it.updated_at || it.enrolled_at)}</td>
+        <td style="color:#8a9099" title="${esc(kidProjTip)}">${esc(kidProj)}</td>
+        <td title="这份模版的注册时间（分组行显示最后使用与注册中较晚的一个）">${fmtTime(it.enrolled_at || it.updated_at)}</td>
         <td><button class="btn-xs danger" data-vp-id="${it.id}">删除模版</button></td>
       </tr>`;
     }).join('');

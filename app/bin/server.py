@@ -40,7 +40,7 @@ from urllib.error import HTTPError, URLError
 
 # ---------------- 路径与配置 ----------------
 
-VERSION = "1.8.2"
+VERSION = "1.8.3"
 
 APP_PORT = int(os.environ.get("APP_PORT", "12770"))
 WEBROOT = Path(os.environ.get("WEBROOT", "./web")).resolve()
@@ -137,7 +137,7 @@ def load_config() -> dict:
             pass
     for key in ("TC_SDKAPPID", "TC_SECRETKEY", "TC_API_SECRETID", "TC_API_SECRETKEY",
                 "LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL", "TC_ENGINE", "TC_LANGUAGE",
-                "TC_ASR_HOST", "TC_RT_ENGINE", "VP_THRESHOLD",
+                "TC_ASR_HOST", "TC_RT_ENGINE", "VP_THRESHOLD", "VP_AUTO_ENROLL",
                 "AI_PRICE_ASR_HOUR", "AI_PRICE_VP_KCALL",
                 "TMEET_AUTO_SYNC", "TMEET_SYNC_HOUR", "TMEET_SYNC_DAYS",
                 "AI_PRICE_LLM_IN", "AI_PRICE_LLM_OUT"):
@@ -153,6 +153,9 @@ def load_config() -> dict:
     # 实时识别（边录边上屏）总开关，1=开 0=关；关掉后录音只走结束时整段识别，省一笔实时费用
     cfg.setdefault("RT_ENABLED", "1")
     cfg.setdefault("VP_THRESHOLD", "70")
+    # 会议自动认出的人，顺手把这场会的声音再存一份模版（1=开 0=关）。
+    # 关掉后就只有「手动命名 / 从声纹库选择」才会追加模版。
+    cfg.setdefault("VP_AUTO_ENROLL", "1")
     # 费用估算单价（只是折算用的参考价，实际以云厂商账单为准）
     for key, val in AI_PRICE_DEFAULTS.items():
         cfg.setdefault("AI_PRICE_" + key, str(val))
@@ -167,6 +170,11 @@ _TRUTHY = {"1", "true", "on", "yes", "y"}
 def rt_enabled() -> bool:
     """实时识别（边录边上屏）是否开启，来源是「设置」里的 RT_ENABLED。"""
     return str(CFG.get("RT_ENABLED", "1")).strip().lower() in _TRUTHY
+
+
+def auto_enroll_enabled() -> bool:
+    """自动认出的人要不要顺手追加一份模版，来源是「设置」里的 VP_AUTO_ENROLL。"""
+    return str(CFG.get("VP_AUTO_ENROLL", "1")).strip().lower() in _TRUTHY
 
 
 def find_ffmpeg() -> str | None:
@@ -2264,6 +2272,23 @@ def process_meeting(meeting_id: str, audio_path: Path) -> None:
 
         report = summarize(apply_speaker_names(transcript, speaker_map))
         set_status("UPDATE meetings SET report=?, status='done' WHERE id=?", (report, meeting_id))
+
+        # 1.8.3：自动认出来的人，用这场会的声音再追加一份模版。
+        # 以前只有「认不出来 → 手动命名」才会入新模版，结果多模版只会在认错的场景里长，
+        # 认出得越准越不长，正好反了。这里放在「纪要已生成」之后，不拖慢会议完成。
+        # 护栏照旧：同一场同一个人只入一次、每人最多 VP_MAX_TEMPLATES 份、组内 20 个 ID。
+        if auto and auto_enroll_enabled():
+            try:
+                en = enroll_meeting_speakers(
+                    meeting_id, audio_path, owner_uid, project,
+                    {k: v["name"] for k, v in auto.items() if str(v.get("name") or "").strip()},
+                    transcript)
+                if en.get("ok"):
+                    print(f"[voiceprint] {meeting_id} 自动追加模版 +{en['ok']}", flush=True)
+                elif en.get("last"):
+                    print(f"[voiceprint] {meeting_id} 自动追加模版跳过：{en['last']}", flush=True)
+            except Exception as e:  # noqa: BLE001
+                print(f"[voiceprint] {meeting_id} 自动追加模版失败: {e}", flush=True)
     except Exception as e:  # noqa: BLE001
         print(f"[process_meeting] {meeting_id} failed: {e}", flush=True)
         traceback.print_exc()
@@ -3281,6 +3306,8 @@ class Handler(BaseHTTPRequestHandler):
             "secretid_tail": sid[-4:] if sid else "",
             "secretkey_tail": skey[-4:] if skey else "",
             "threshold": float(CFG.get("VP_THRESHOLD", "75") or 75),
+            # 自动认出的人要不要顺手追加模版（关掉后只有手动命名才加）
+            "auto_enroll": auto_enroll_enabled(),
             # 引擎与模型
             "rt_engine": CFG.get("TC_RT_ENGINE", "bigmodel"),
             "engine": CFG.get("TC_ENGINE", "bigmodel"),
@@ -3303,7 +3330,8 @@ class Handler(BaseHTTPRequestHandler):
 
     # 管理页允许在线修改的键
     CONFIG_KEYS = ("TC_SDKAPPID", "TC_SECRETKEY", "TC_API_SECRETID", "TC_API_SECRETKEY",
-                   "VP_THRESHOLD", "RT_ENABLED", "TC_RT_ENGINE", "TC_ENGINE", "TC_LANGUAGE",
+                   "VP_THRESHOLD", "VP_AUTO_ENROLL", "RT_ENABLED", "TC_RT_ENGINE",
+                   "TC_ENGINE", "TC_LANGUAGE",
                    "LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL",
                    "AI_PRICE_ASR_HOUR", "AI_PRICE_VP_KCALL",
                    "AI_PRICE_LLM_IN", "AI_PRICE_LLM_OUT",
@@ -3342,6 +3370,9 @@ class Handler(BaseHTTPRequestHandler):
         if "RT_ENABLED" in patch:
             v = patch["RT_ENABLED"].strip().lower()
             patch["RT_ENABLED"] = "1" if v in _TRUTHY else "0"
+        if "VP_AUTO_ENROLL" in patch:
+            v = patch["VP_AUTO_ENROLL"].strip().lower()
+            patch["VP_AUTO_ENROLL"] = "1" if v in _TRUTHY else "0"
         if "LLM_BASE_URL" in patch and not patch["LLM_BASE_URL"].lower().startswith(
                 ("http://", "https://")):
             return self._send_json({"detail": "LLM 接口地址必须以 http:// 或 https:// 开头"}, 400)
@@ -3601,11 +3632,20 @@ class Handler(BaseHTTPRequestHandler):
         rewritten = speaker_map != before and row["status"] == "done"
         if rewritten:
             regenerate_report_async(meeting_id)
+        # 手动点「重新识别声纹」说明用户想把历史会议补回来：顺便把这次认出的声音
+        # 追加成模版（同样受每场一次、每人 3 份、组内 20 个 ID 的限制）
+        vp_enroll = None
+        if found and auto_enroll_enabled():
+            vp_enroll = self._enroll_voiceprints(
+                meeting_id, row["owner_uid"] or "", (row["project"] or "").strip(),
+                {k: v["name"] for k, v in found.items()})
         updated = self._fetch(meeting_id)
         data = dict(updated)
         data["segments"] = parse_transcript_lines(updated["transcript"])
         if rewritten:
             data["rewriting"] = True
+        if vp_enroll is not None:
+            data["vp_enroll"] = vp_enroll
         return self._send_json(data)
 
     def _merge_speakers(self, meeting_id: str):

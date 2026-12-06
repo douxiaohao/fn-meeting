@@ -415,6 +415,17 @@ access token 6 小时、refresh token 30 天，**每次调用自动续期**，�
   「引用次数」由 `speaker_use_counts()` 扫会议 `speaker_map` 统计（不是 SQL LIKE，避免「李」算进「李四」）。
   页面隐藏用户列，点姓名展开模版行；删除支持 `{id}` 删单份、`{owner_uid,name}` 删整组，
   都会先调 `VoicePrintDelete` 删云端（失败不阻断本地删除，但会在提示里说明）。
+- 声纹自动追加模版（1.8.3）：`process_meeting` 在纪要落地（`status='done'`）之后，对
+  `auto_identify_speakers` 认出的人再调一次 `enroll_meeting_speakers`，用这场会的声音追加一份模版；
+  「重新识别声纹」也一样补模版。开关是配置项 `VP_AUTO_ENROLL`（默认 1，后台「参数配置」可切）——
+  关掉后只有「保存说话人 / 从声纹库选择」才会追加。**这一条修的是语义反了的问题**：
+  1.8.0 的注册入口只有保存说话人，而自动命中（相似度达标）的人不需要保存，于是模版只在
+  「认不出来 → 手补名字」的场景里增长，认得出的人永远停在 1 份，多模版的价值等于没用上。
+  护栏不变：同 `(owner_uid,name,meeting_id)` 只入一次、每人 ≤ `VP_MAX_TEMPLATES`、组内 ≤ 20 个 ID。
+- 声纹库模版行口径（1.8.3）：展开后的子行是「一份模版」，不是「一个人」，所以
+  「引用次数」显示 `—`、「最后项目」跟分组行走（灰色 + 悬停说明这份模版注册时的项目），
+  「更新时间」列改为这份模版的注册时间。旧写法直接拿 `voiceprints.project` 填子行，
+  1.8.0 之前注册的老模版没记项目，就会显示「未分类」，看起来像认错了人。
 - 声纹「最后项目」口径修正（1.8.2）：`speaker_usage()` 扫 `meetings.speaker_map`（按 `created_at` 倒序）
   得到每个 `(owner_uid,name)` 的 `meetings / last_at / last_project`；后台分组的
   `project` = 最近一次使用那场会的项目（没有则退回注册时记的项目），
