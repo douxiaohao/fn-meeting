@@ -956,6 +956,34 @@ def log_ai_call(kind: str, action: str, *, model: str = "", provider: str = "",
         print(f"[ai-log] skip {kind}/{action}: {e}", flush=True)
 
 
+SILENT_PEAK_DB = -50.0
+
+
+def audio_peak_db(path: Path) -> float | None:
+    """整段音频的最大音量（dBFS）。
+
+    包内只有 ffmpeg 没有 ffprobe，所以用 volumedetect 滤镜解析 stderr。
+    读不出来（没有 ffmpeg、文件损坏、超时）就返回 None —— 调用方此时不拦截，
+    按正常流程送去识别，避免因为探测失败而误伤真实录音。
+    """
+    ff = find_ffmpeg()
+    if not ff:
+        return None
+    try:
+        r = subprocess.run(
+            [ff, "-hide_banner", "-nostats", "-i", str(path),
+             "-vn", "-sn", "-af", "volumedetect", "-f", "null", "-"],
+            capture_output=True, text=True, timeout=300)
+    except Exception:  # noqa: BLE001
+        return None
+    m = re.search(r"max_volume:\s*(-?\d+(?:\.\d+)?)\s*dB", r.stderr or "")
+    if not m:
+        return None
+    try:
+        return float(m.group(1))
+    except ValueError:
+        return None
+
 def audio_seconds(path: Path) -> float:
     """用 ffmpeg 读时长（包内只有 ffmpeg，没有 ffprobe，只能解析 stderr）。"""
     ff = find_ffmpeg()
@@ -1984,6 +2012,13 @@ def process_meeting(meeting_id: str, audio_path: Path) -> None:
     bind = ai_bind(meeting_id).push()
     try:
         set_status("UPDATE meetings SET status='transcribing' WHERE id=?", (meeting_id,))
+        # 全程没人出声就不送去识别了：识别按音频时长计费，静音一样收钱
+        peak = audio_peak_db(audio_path)
+        if peak is not None and peak < SILENT_PEAK_DB:
+            raise RuntimeError(
+                "这段录音全程没有检测到人声（最大音量 %.1f dB，低于 %.0f dB），"
+                "已跳过语音识别，不产生识别费用。请确认麦克风没有被静音、说话时离设备近一些，"
+                "重新录制后再生成纪要。" % (peak, SILENT_PEAK_DB))
         transcript = transcribe_file(audio_path, meeting_id=meeting_id)
         plain = re.sub(r"\[[^\]]*\]", "", transcript or "").strip()
         if len(plain) < 2:

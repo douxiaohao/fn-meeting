@@ -225,6 +225,8 @@ $('recBtn').addEventListener('click', async () => {
    麦克风流可以被多个 AudioContext 共用；这里任何一步失败就静默降级，不影响录音本身。 */
 
 const METER_SEGS = 20;
+/* 低于这个就当底噪，直接算作没声音（手机麦克风静音时读数在 -54 左右） */
+const METER_SILENT_DB = -50;
 let meter = null;
 
 function meterBuild() {
@@ -232,8 +234,8 @@ function meterBuild() {
   if (!box || box.childElementCount) return box;
   for (let i = 0; i < METER_SEGS; i += 1) {
     const el = document.createElement('i');
-    if (i >= 16) el.className = 'hot';
-    else if (i >= 12) el.className = 'warn';
+    if (i >= 16) el.className = 'm-hot';
+    else if (i >= 12) el.className = 'm-warn';
     box.appendChild(el);
   }
   return box;
@@ -261,7 +263,7 @@ function meterStart() {
   const segs = meterBuild();
   if (!box || !segs || !st.stream) return;
   box.classList.remove('hidden');
-  if (tip) { tip.textContent = '正在收音…'; tip.classList.remove('warn'); }
+  if (tip) { tip.textContent = '正在收音…'; tip.classList.remove('is-warn'); }
 
   let ctx = null;
   let src = null;
@@ -302,28 +304,33 @@ function meterStart() {
     }
     const rms = Math.sqrt(sum / buf.length);
     const db = 20 * Math.log10(rms || 1e-7);
-    /* -60dB（近乎无声）～ -10dB（贴麦大声）映射到 0～1 */
-    const lv = Math.max(0, Math.min(1, (db + 60) / 50));
-    /* 涨得快、落得慢，读数不跳 */
-    disp = lv > disp ? lv : Math.max(0, disp - dt * 1.4);
+    /* METER_SILENT_DB 以下视为底噪，直接 0；再往上 40dB 映射到 0～1 */
+    const lv = db <= METER_SILENT_DB ? 0 : Math.min(1, (db - METER_SILENT_DB) / 40);
+
+    if (lv <= 0) {
+      if (silentSince < 0) silentSince = now;
+    } else {
+      if (silentSince >= 0 && tip && tip.classList.contains('is-warn')) {
+        tip.textContent = '正在收音';
+        tip.classList.remove('is-warn');
+      }
+      silentSince = -1;
+    }
+    const silentFor = silentSince > 0 ? now - silentSince : 0;
+
+    /* 没声音就不留残影：静音 0.6 秒后直接清零。
+       只做缓慢衰减的话，底噪会把最前面几格一直点着，看着像没停下来。 */
+    if (silentFor > 600) disp = 0;
+    else disp = lv > disp ? lv : Math.max(0, disp - dt * 1.4);
 
     const filled = Math.round(disp * METER_SEGS);
     for (let i = 0; i < nodes.length; i += 1) {
       nodes[i].classList.toggle('on', i < filled);
     }
 
-    if (lv < 0.06) {
-      if (silentSince < 0) silentSince = now;
-    } else {
-      if (silentSince >= 0 && tip && tip.classList.contains('warn')) {
-        tip.textContent = '正在收音';
-        tip.classList.remove('warn');
-      }
-      silentSince = -1;
-    }
-    if (tip && silentSince > 0 && now - silentSince > 1500) {
+    if (tip && silentFor > 1500) {
       tip.textContent = '没有收到声音 · 检查麦克风是否被静音';
-      tip.classList.add('warn');
+      tip.classList.add('is-warn');
     }
 
     meter.raf = requestAnimationFrame(tick);
