@@ -415,6 +415,23 @@ access token 6 小时、refresh token 30 天，**每次调用自动续期**，�
   「引用次数」由 `speaker_use_counts()` 扫会议 `speaker_map` 统计（不是 SQL LIKE，避免「李」算进「李四」）。
   页面隐藏用户列，点姓名展开模版行；删除支持 `{id}` 删单份、`{owner_uid,name}` 删整组，
   都会先调 `VoicePrintDelete` 删云端（失败不阻断本地删除，但会在提示里说明）。
+- 声纹入库只认人工动作（1.9.0）：`process_meeting` 识别完只 `record_vp_matches()`，不再调
+  `enroll_meeting_speakers`；`_retry_voiceprint` 同样只补名字和流水。保存说话人时前端多传一个
+  `speaker_enroll: {spk: {name, mode}}`（`new` = 名字框里新起的名，`pick` = 从声纹库下拉选的），
+  后端只给这些说话人入库。`mode=new` 时若库里已有同名（含只登记姓名的占位行），按已有的人追加模版，
+  不产生第二个同名组；`mode=pick` 时若那个名字已被删掉则跳过并说明。
+- 声纹匹配流水（1.9.0）：新表 `vp_matches(owner_uid, meeting_id, spk, name, voiceprint_id, score, ts)`，
+  `voiceprint_identify()` 改为返回 `(name, score, voiceprint_id)`（`VerifyTops[].VoicePrintId`），
+  自动命中后写一条；重识别前先 `DELETE ... WHERE meeting_id=?` 再写，避免重复。后台的「最后会议」、
+  「模版相似度」、「会议追溯」全部基于它；1.9.0 之前的会议没有流水，模版行会显示「—」。
+- 后台声纹库（1.9.0）：表头 7 列（姓名/模版数/引用次数/最后项目/最后会议/更新时间/操作）。
+  组行「最后会议」= `speaker_usage()` 里最后使用那场会（点标题走 `openDetail`），操作列只剩「会议追溯」；
+  子行「最后会议」= 该 `voiceprint_id` 最近一次命中，后面挂相似度徽标，操作列「会议追溯 + 删除模版」。
+  删掉最后一份模版时 `_admin_delete_speaker` 顺手清掉同名的占位行并回 `groups_removed`，组随之消失
+  （云端 group 不删，里面可能还有本机没登记的声纹）。
+- 会议追溯接口（1.9.0）：`GET /api/admin/speakers/trace?owner_uid=&name=` 扫该账号会议 `speaker_map`；
+  `?vp_id=` 直接查 `vp_matches`（GROUP BY meeting_id 取 MAX(score)）。都按会议 `created_at` 倒序，
+  返回可供「查看 / 录音」的字段，前端在独立弹窗里渲染。
 - 声纹自动追加模版（1.8.3）：`process_meeting` 在纪要落地（`status='done'`）之后，对
   `auto_identify_speakers` 认出的人再调一次 `enroll_meeting_speakers`，用这场会的声音追加一份模版；
   「重新识别声纹」也一样补模版。开关是配置项 `VP_AUTO_ENROLL`（默认 1，后台「参数配置」可切）——

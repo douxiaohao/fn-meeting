@@ -40,7 +40,7 @@ from urllib.error import HTTPError, URLError
 
 # ---------------- 路径与配置 ----------------
 
-VERSION = "1.8.3"
+VERSION = "1.9.0"
 
 APP_PORT = int(os.environ.get("APP_PORT", "12770"))
 WEBROOT = Path(os.environ.get("WEBROOT", "./web")).resolve()
@@ -137,7 +137,7 @@ def load_config() -> dict:
             pass
     for key in ("TC_SDKAPPID", "TC_SECRETKEY", "TC_API_SECRETID", "TC_API_SECRETKEY",
                 "LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL", "TC_ENGINE", "TC_LANGUAGE",
-                "TC_ASR_HOST", "TC_RT_ENGINE", "VP_THRESHOLD", "VP_AUTO_ENROLL",
+                "TC_ASR_HOST", "TC_RT_ENGINE", "VP_THRESHOLD",
                 "AI_PRICE_ASR_HOUR", "AI_PRICE_VP_KCALL",
                 "TMEET_AUTO_SYNC", "TMEET_SYNC_HOUR", "TMEET_SYNC_DAYS",
                 "AI_PRICE_LLM_IN", "AI_PRICE_LLM_OUT"):
@@ -153,9 +153,6 @@ def load_config() -> dict:
     # 实时识别（边录边上屏）总开关，1=开 0=关；关掉后录音只走结束时整段识别，省一笔实时费用
     cfg.setdefault("RT_ENABLED", "1")
     cfg.setdefault("VP_THRESHOLD", "70")
-    # 会议自动认出的人，顺手把这场会的声音再存一份模版（1=开 0=关）。
-    # 关掉后就只有「手动命名 / 从声纹库选择」才会追加模版。
-    cfg.setdefault("VP_AUTO_ENROLL", "1")
     # 费用估算单价（只是折算用的参考价，实际以云厂商账单为准）
     for key, val in AI_PRICE_DEFAULTS.items():
         cfg.setdefault("AI_PRICE_" + key, str(val))
@@ -170,11 +167,6 @@ _TRUTHY = {"1", "true", "on", "yes", "y"}
 def rt_enabled() -> bool:
     """实时识别（边录边上屏）是否开启，来源是「设置」里的 RT_ENABLED。"""
     return str(CFG.get("RT_ENABLED", "1")).strip().lower() in _TRUTHY
-
-
-def auto_enroll_enabled() -> bool:
-    """自动认出的人要不要顺手追加一份模版，来源是「设置」里的 VP_AUTO_ENROLL。"""
-    return str(CFG.get("VP_AUTO_ENROLL", "1")).strip().lower() in _TRUTHY
 
 
 def find_ffmpeg() -> str | None:
@@ -839,6 +831,25 @@ def init_db() -> None:
         conn.execute("CREATE INDEX IF NOT EXISTS idx_vp_meeting ON voiceprints(meeting_id)")
         conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_vp_vpid"
                      " ON voiceprints(owner_uid, voiceprint_id) WHERE voiceprint_id<>''")
+        # 1.9.0：每次「自动认出」留一条痕迹（哪场会、哪个说话人、命中哪份模版、多少分）。
+        # 声纹库的「最后会议」和「会议追溯」都靠它；只记自动命中，手动命名没有相似度可记。
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS vp_matches (
+                id             INTEGER PRIMARY KEY AUTOINCREMENT,
+                owner_uid      TEXT NOT NULL DEFAULT '',
+                meeting_id     TEXT NOT NULL DEFAULT '',
+                spk            TEXT NOT NULL DEFAULT '',
+                name           TEXT NOT NULL DEFAULT '',
+                voiceprint_id  TEXT NOT NULL DEFAULT '',
+                score          REAL NOT NULL DEFAULT 0,
+                ts             INTEGER NOT NULL DEFAULT 0
+            )
+        """)
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_vpm_name"
+                     " ON vp_matches(owner_uid, name, ts)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_vpm_vpid"
+                     " ON vp_matches(voiceprint_id, ts)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_vpm_meeting ON vp_matches(meeting_id)")
         conn.execute("CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL DEFAULT '')")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_owner ON meetings(owner_uid)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_created ON meetings(created_at)")
@@ -1484,17 +1495,21 @@ def vp_groups_for_owner(owner_uid: str) -> list[str]:
     return groups[:3]
 
 
-def voiceprint_identify(group: str, wav: Path) -> tuple[str, float]:
-    """组内 1:N 检索，返回得分最高的 (SpeakerNick, Score)；没结果给 ("", 0)。"""
+def voiceprint_identify(group: str, wav: Path) -> tuple[str, float, str]:
+    """组内 1:N 检索，返回得分最高的 (SpeakerNick, Score, VoicePrintId)；没结果给 ("", 0, "")。
+
+    带上 VoicePrintId 是为了回答「这次是拿哪一份模版认出来的」——声纹库的模版行要显示
+    「最后会议 + 当时相似度」，会议追溯也要按模版精确列出用过它的会议。
+    """
     data = base64.b64encode(wav.read_bytes()).decode()
     if len(data) > 2 * 1024 * 1024:
-        return "", 0.0
+        return "", 0.0, ""
     resp = tc_api("VoicePrintGroupVerify", {
         "VoiceFormat": 1, "SampleRate": 16000, "Data": data,
         "GroupId": group, "TopN": 5,
     })
     tops = ((resp.get("Data") or {}).get("VerifyTops")) or []
-    best_name, best_score = "", 0.0
+    best_name, best_score, best_vpid = "", 0.0, ""
     for t in tops:
         try:
             score = float(t.get("Score") or 0)
@@ -1502,8 +1517,9 @@ def voiceprint_identify(group: str, wav: Path) -> tuple[str, float]:
             continue
         if score > best_score:
             best_name = str(t.get("SpeakerId") or "")
+            best_vpid = str(t.get("VoicePrintId") or "")
             best_score = score
-    return best_name, best_score
+    return best_name, best_score, best_vpid
 
 
 def auto_identify_speakers(meeting_id: str, audio_path: Path, owner_uid: str,
@@ -1538,7 +1554,7 @@ def auto_identify_speakers(meeting_id: str, audio_path: Path, owner_uid: str,
             spans = speaker_spans(segments, spk)
             if not spans:
                 continue
-            best_name, best_score = "", 0.0
+            best_name, best_score, best_vpid = "", 0.0, ""
             stop = False
             # 最多试 3 段区间：某段基本没人声（NoHumanVoice）时换更长的段再试
             for start, end in spans[:3]:
@@ -1548,7 +1564,7 @@ def auto_identify_speakers(meeting_id: str, audio_path: Path, owner_uid: str,
                 retry_span = False
                 for gid in groups:
                     try:
-                        name, score = voiceprint_identify(gid, wav)
+                        name, score, vpid = voiceprint_identify(gid, wav)
                     except Exception as e:  # noqa: BLE001
                         err = str(e)
                         debug["calls"] = debug.get("calls", 0) + 1
@@ -1571,7 +1587,7 @@ def auto_identify_speakers(meeting_id: str, audio_path: Path, owner_uid: str,
                         continue
                     debug["calls"] = debug.get("calls", 0) + 1
                     if score > best_score:
-                        best_name, best_score = name, score
+                        best_name, best_score, best_vpid = name, score, vpid
                     if best_score >= threshold and best_name:
                         break
                 if stop or (best_score >= threshold and best_name) or not retry_span:
@@ -1582,7 +1598,8 @@ def auto_identify_speakers(meeting_id: str, audio_path: Path, owner_uid: str,
                 debug["scores"][str(spk)] = {"name": best_name,
                                              "score": round(best_score, 1)}
             if best_name and best_score >= threshold:
-                found[str(spk)] = {"name": best_name, "score": round(best_score, 1)}
+                found[str(spk)] = {"name": best_name, "score": round(best_score, 1),
+                                   "vp": best_vpid}
     finally:
         for p in tmp_dir.glob("*"):
             try:
@@ -1618,6 +1635,63 @@ def vp_template_count(owner_uid: str, name: str) -> int:
     return int((row["c"] if row else 0) or 0)
 
 
+def vp_name_taken(owner_uid: str, name: str) -> bool:
+    """声纹库里是否已经有这个名字（含只有姓名、没注册成功的占位行）。"""
+    if not name:
+        return False
+    with db_connect() as conn:
+        row = conn.execute(
+            "SELECT 1 FROM voiceprints WHERE owner_uid=? AND name=? LIMIT 1",
+            (owner_uid, name)).fetchone()
+    return row is not None
+
+
+def record_vp_matches(meeting_id: str, owner_uid: str, found: dict) -> int:
+    """把这次自动认人的结果落成流水：哪场会、哪个说话人、命中哪份模版、多少分。
+
+    只记自动命中的（有相似度才有意义）。重复识别时先清掉这场会的旧记录，
+    避免「重新识别声纹」点两次就多出一堆重复行。
+    """
+    rows = []
+    now = int(time.time())
+    for spk, info in (found or {}).items():
+        name = str(info.get("name") or "").strip()
+        if not name:
+            continue
+        rows.append((owner_uid or "", meeting_id, str(spk), name,
+                     str(info.get("vp") or ""), float(info.get("score") or 0), now))
+    with db_connect() as conn:
+        conn.execute("DELETE FROM vp_matches WHERE meeting_id=?", (meeting_id,))
+        if rows:
+            conn.executemany(
+                "INSERT INTO vp_matches"
+                " (owner_uid, meeting_id, spk, name, voiceprint_id, score, ts)"
+                " VALUES (?,?,?,?,?,?,?)", rows)
+    return len(rows)
+
+
+def template_last_meetings(limit: int = 5000) -> dict[str, dict]:
+    """每份模版（voiceprint_id）最近一次被自动命中：{vpid: {meeting_id,title,score,ts}}。"""
+    out: dict[str, dict] = {}
+    with db_connect() as conn:
+        rows = conn.execute(
+            "SELECT vm.voiceprint_id, vm.meeting_id, vm.score, vm.ts,"
+            " COALESCE(NULLIF(m.title,''),'') AS title"
+            " FROM vp_matches vm JOIN meetings m ON m.id=vm.meeting_id"
+            " WHERE vm.voiceprint_id<>'' ORDER BY vm.ts DESC, vm.id DESC LIMIT ?",
+            (limit,)).fetchall()
+    for r in rows:
+        vpid = str(r["voiceprint_id"] or "")
+        if vpid and vpid not in out:
+            out[vpid] = {
+                "meeting_id": str(r["meeting_id"] or ""),
+                "title": str(r["title"] or ""),
+                "score": round(float(r["score"] or 0), 1),
+                "ts": int(r["ts"] or 0),
+            }
+    return out
+
+
 def speaker_usage() -> dict[tuple, dict]:
     """每个 (账号, 姓名) 的引用情况：多少场会议用到、最后一次是什么时候、那场会属于哪个项目。
 
@@ -1629,7 +1703,7 @@ def speaker_usage() -> dict[tuple, dict]:
     out: dict[tuple, dict] = {}
     with db_connect() as conn:
         rows = conn.execute(
-            "SELECT owner_uid, project, created_at, speaker_map FROM meetings"
+            "SELECT id, owner_uid, project, created_at, title, speaker_map FROM meetings"
             " WHERE speaker_map<>'' ORDER BY created_at DESC LIMIT 5000").fetchall()
     for r in rows:
         try:
@@ -1649,6 +1723,9 @@ def speaker_usage() -> dict[tuple, dict]:
                     "meetings": 1,
                     "last_at": int(r["created_at"] or 0),
                     "last_project": str(r["project"] or "").strip(),
+                    # 「最后会议」：最近一次在会议里用到他的那一场（标题可能为空）
+                    "last_meeting_id": str(r["id"] or ""),
+                    "last_title": str(r["title"] or ""),
                 }
             else:
                 cur["meetings"] += 1
@@ -1669,11 +1746,18 @@ def voiceprint_delete(group: str, voiceprint_id: str) -> None:
 
 
 def enroll_meeting_speakers(meeting_id: str, audio_path: Path, owner_uid: str, project: str,
-                            speaker_map: dict, transcript: str) -> dict:
-    """把这次命名的说话人音频注册进「这个账号」的声纹库，同名会追加成新模版。
+                            speaker_map: dict, transcript: str,
+                            modes: dict | None = None) -> dict:
+    """把这次人工命名 / 从声纹库选择的说话人音频注册进「这个账号」的声纹库。
 
-    1.8.0 起一个人可以有多份模版：反复给同一个人补名字，就是不断用新会议的真实声音加样本，
-    1:N 检索取最高分，比只有一份时更容易召回。三条护栏：
+    1.9.0 起入库只有两个入口，都由前端在保存时声明（modes: {spk: "new"|"pick"}）：
+      · new  —— 给「新面孔」起了一个新名字：库里没有这个名字就建新分组并写入第一份模版；
+                已经有同名（含只登记了姓名、没注册成功的占位行）就按已有的人处理，追加模版，
+                绝不再产生第二个同名分组；
+      · pick —— 从声纹库下拉里选了已有的人：给那个分组追加一份模版。
+    自动命中的人一律不入库（都能认出来了，再加一份只是白占一个云端 ID 名额）。
+
+    三条护栏不变：
       · 同一场会议同一个人只加一次（重复点保存不会重复计费）；
       · 每人最多 MAX_VP_TEMPLATES 份，超了不再注册（原有模版照常参与比对）；
       · 腾讯云一个 group 最多 20 个说话人 ID，满了跳过并提示去后台清理。
@@ -1717,6 +1801,13 @@ def enroll_meeting_speakers(meeting_id: str, audio_path: Path, owner_uid: str, p
                 out["skip"] += 1
                 if not out["last"]:
                     out["last"] = f"「{name}」这场会议的声音已经入过库，没有重复注册"
+                continue
+            mode = str((modes or {}).get(str(spk)) or "new").strip().lower()
+            if mode == "pick" and not vp_name_taken(owner_uid, name):
+                # 下拉选的人被别处删掉了：这时候再建组等于把模型名字写错，直接说清楚
+                out["skip"] += 1
+                out["last"] = (f"声纹库里已经找不到「{name}」（可能刚被删除），"
+                               "这次没有入库；要新建请在名字框里重新输入")
                 continue
             if vp_template_count(owner_uid, name) >= MAX_VP_TEMPLATES:
                 out["skip"] += 1
@@ -2273,22 +2364,13 @@ def process_meeting(meeting_id: str, audio_path: Path) -> None:
         report = summarize(apply_speaker_names(transcript, speaker_map))
         set_status("UPDATE meetings SET report=?, status='done' WHERE id=?", (report, meeting_id))
 
-        # 1.8.3：自动认出来的人，用这场会的声音再追加一份模版。
-        # 以前只有「认不出来 → 手动命名」才会入新模版，结果多模版只会在认错的场景里长，
-        # 认出得越准越不长，正好反了。这里放在「纪要已生成」之后，不拖慢会议完成。
-        # 护栏照旧：同一场同一个人只入一次、每人最多 VP_MAX_TEMPLATES 份、组内 20 个 ID。
-        if auto and auto_enroll_enabled():
+        # 1.9.0：自动命中只留痕（供后台「最后会议 / 会议追溯 / 相似度」），不再追加模版。
+        # 都能认出来了，再存一份只是白占云端名额；模版只由人工命名 / 从声纹库选择产生。
+        if auto:
             try:
-                en = enroll_meeting_speakers(
-                    meeting_id, audio_path, owner_uid, project,
-                    {k: v["name"] for k, v in auto.items() if str(v.get("name") or "").strip()},
-                    transcript)
-                if en.get("ok"):
-                    print(f"[voiceprint] {meeting_id} 自动追加模版 +{en['ok']}", flush=True)
-                elif en.get("last"):
-                    print(f"[voiceprint] {meeting_id} 自动追加模版跳过：{en['last']}", flush=True)
+                record_vp_matches(meeting_id, owner_uid, auto)
             except Exception as e:  # noqa: BLE001
-                print(f"[voiceprint] {meeting_id} 自动追加模版失败: {e}", flush=True)
+                print(f"[voiceprint] {meeting_id} 匹配流水写入失败: {e}", flush=True)
     except Exception as e:  # noqa: BLE001
         print(f"[process_meeting] {meeting_id} failed: {e}", flush=True)
         traceback.print_exc()
@@ -2540,6 +2622,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._admin_meetings(query)
             if path == "/api/admin/speakers":
                 return self._admin_speakers(query)
+            if path == "/api/admin/speakers/trace":
+                return self._admin_speaker_trace(query)
             if path == "/api/admin/ai-stats":
                 return self._admin_ai_stats(query)
             if path == "/api/admin/ai-calls":
@@ -2861,6 +2945,8 @@ class Handler(BaseHTTPRequestHandler):
                 owner_names[r["owner_uid"] or ""] = r["nm"] or ""
 
         usage = speaker_usage()
+        # 每份模版最后一次被自动命中的会议 + 当时相似度（1.9.0 起才有流水）
+        tlast = template_last_meetings()
         groups: dict[tuple, dict] = {}
         for r in rows:
             key = (r["owner_uid"] or "", r["name"])
@@ -2882,11 +2968,14 @@ class Handler(BaseHTTPRequestHandler):
                 g["enrolled_project"] = r["project"]
             if str(r["group_id"] or "").startswith("g_"):
                 g["legacy"] = True
+            vpid = str(r["voiceprint_id"] or "")
             g["items"].append({
-                "id": r["id"], "voiceprint_id": r["voiceprint_id"],
+                "id": r["id"], "voiceprint_id": vpid,
                 "project": r["project"], "meeting_id": r["meeting_id"],
                 "seconds": r["seconds"], "group_id": r["group_id"],
                 "enrolled_at": r["enrolled_at"], "updated_at": r["updated_at"],
+                # 这份模版最近一次被哪场会命中、当时多少分（没被用过就是 null）
+                "last_meeting": tlast.get(vpid) if vpid else None,
             })
 
         for g in groups.values():
@@ -2896,6 +2985,11 @@ class Handler(BaseHTTPRequestHandler):
                             or g["enrolled_project"] or "")
             # 更新时间 = 最后使用时间与模版注册时间取较晚的，并分开回传，前端可解释
             g["updated_at"] = max(g["enrolled_at"], g["last_used_at"])
+            # 最后会议 = 最近一次在会议里用到他的那一场（点标题可看详情）
+            mid = str(u.get("last_meeting_id") or "")
+            g["last_meeting"] = ({"id": mid, "title": str(u.get("last_title") or ""),
+                                  "ts": int(u.get("last_at") or 0)}
+                                 if mid else None)
 
         items = list(groups.values())
         if owner:
@@ -2909,6 +3003,76 @@ class Handler(BaseHTTPRequestHandler):
         return self._send_json({
             "items": items,
             "owners": [{"uid": u, "name": n or "未知用户"} for u, n in owners],
+        })
+
+    def _admin_speaker_trace(self, query: dict):
+        """会议追溯：某个姓名 / 某份模版在哪些会议里被用到过，按会议时间倒序。
+
+        - 按姓名（组）：扫该账号所有会议的 speaker_map，口径与「引用次数」一致；
+          相似度取这场会里这个人自动命中的最高分，手动命名的那场没有分数（回 0，前端显示「—」）。
+        - 按模版（vp_id）：直接查 vp_matches 的 voiceprint_id，精确到「这一份模版」用过哪些会议。
+        """
+        if not self._require_admin():
+            return
+        owner = str((query.get("owner_uid") or [""])[0] or "").strip()
+        name = str((query.get("name") or [""])[0] or "").strip()
+        vp_id = str((query.get("vp_id") or [""])[0] or "").strip()
+        if not name and not vp_id:
+            return self._send_json({"detail": "缺少 name 或 vp_id"}, 400)
+
+        def pack(r, score: float, matched_at: int = 0) -> dict:
+            return {
+                "id": str(r["id"] or ""),
+                "title": str(r["title"] or ""),
+                "project": str(r["project"] or ""),
+                "level": str(r["level"] or ""),
+                "created_at": int(r["created_at"] or 0),
+                "duration": int(r["duration"] or 0),
+                "audio_file": str(r["audio_file"] or ""),
+                "source": str(r["source"] or ""),
+                "status": str(r["status"] or ""),
+                "owner_uid": str(r["owner_uid"] or ""),
+                "owner_name": str(r["owner_name"] or ""),
+                "score": round(float(score or 0), 1),
+                "matched_at": int(matched_at or 0),
+            }
+
+        items: list[dict] = []
+        with db_connect() as conn:
+            if vp_id:
+                rows = conn.execute(
+                    "SELECT m.id, m.title, m.project, m.level, m.created_at, m.duration,"
+                    " m.audio_file, m.source, m.status, m.owner_uid, m.owner_name,"
+                    " MAX(vm.score) AS score, MAX(vm.ts) AS ts"
+                    " FROM vp_matches vm JOIN meetings m ON m.id=vm.meeting_id"
+                    " WHERE vm.voiceprint_id=? GROUP BY vm.meeting_id"
+                    " ORDER BY m.created_at DESC LIMIT 500", (vp_id,)).fetchall()
+                items = [pack(r, r["score"], r["ts"]) for r in rows]
+            else:
+                scores: dict[str, float] = {}
+                for r in conn.execute(
+                        "SELECT meeting_id, MAX(score) s FROM vp_matches"
+                        " WHERE owner_uid=? AND name=? GROUP BY meeting_id", (owner, name)):
+                    scores[str(r["meeting_id"] or "")] = float(r["s"] or 0)
+                rows = conn.execute(
+                    "SELECT id, title, project, level, created_at, duration, audio_file,"
+                    " source, status, owner_uid, owner_name, speaker_map FROM meetings"
+                    " WHERE owner_uid=? ORDER BY created_at DESC LIMIT 3000", (owner,)).fetchall()
+                for r in rows:
+                    try:
+                        smap = json.loads(r["speaker_map"] or "{}") or {}
+                    except Exception:  # noqa: BLE001
+                        continue
+                    names = {str(v).strip() for v in smap.values() if str(v).strip()}
+                    if name not in names:
+                        continue
+                    items.append(pack(r, scores.get(str(r["id"] or ""), 0)))
+
+        return self._send_json({
+            "items": items,
+            "name": name,
+            "vp_id": vp_id,
+            "owner_uid": owner,
         })
 
     def _admin_vp_probe(self):
@@ -3235,15 +3399,15 @@ class Handler(BaseHTTPRequestHandler):
         with db_connect() as conn:
             if vp_id:
                 rows = conn.execute(
-                    "SELECT id, group_id, voiceprint_id, name FROM voiceprints WHERE id=?",
-                    (vp_id,)).fetchall()
+                    "SELECT id, owner_uid, group_id, voiceprint_id, name FROM voiceprints"
+                    " WHERE id=?", (vp_id,)).fetchall()
             elif owner_uid:
                 rows = conn.execute(
-                    "SELECT id, group_id, voiceprint_id, name FROM voiceprints"
+                    "SELECT id, owner_uid, group_id, voiceprint_id, name FROM voiceprints"
                     " WHERE owner_uid=? AND name=?", (owner_uid, name)).fetchall()
             else:
                 rows = conn.execute(
-                    "SELECT id, group_id, voiceprint_id, name FROM voiceprints"
+                    "SELECT id, owner_uid, group_id, voiceprint_id, name FROM voiceprints"
                     " WHERE owner_uid='' AND name=?", (name,)).fetchall()
         if not rows:
             return self._send_json({"detail": "记录不存在"}, 404)
@@ -3267,9 +3431,26 @@ class Handler(BaseHTTPRequestHandler):
 
         with db_connect() as conn:
             conn.executemany("DELETE FROM voiceprints WHERE id=?", [(r["id"],) for r in rows])
+            # 1.9.0：删掉最后一份模版后，这个组就不该再出现在列表里——顺手清掉只剩姓名、
+            # 没注册成功的占位行（1.8.0 的「仅登记」行），不然组还在、模版数却是 0。
+            # 云端 group 本身不删：里面可能还有本机没登记过的声纹，删组会连它们一起清掉。
+            gone = set()
+            for r in rows:
+                g_owner = str(r["owner_uid"] or "")
+                g_name = str(r["name"] or "")
+                left = conn.execute(
+                    "SELECT COUNT(*) c FROM voiceprints WHERE owner_uid=? AND name=?",
+                    (g_owner, g_name)).fetchone()["c"]
+                if left:
+                    continue
+                conn.execute("DELETE FROM voiceprints WHERE owner_uid=? AND name=?"
+                             " AND voiceprint_id=''", (g_owner, g_name))
+                gone.add(g_name)
         print(f"[admin] voiceprint removed: rows={len(rows)} owner={owner_uid!r} name={name!r}"
-              f" id={vp_id} cloud_error={cloud_err!r}", flush=True)
-        return self._send_json({"ok": True, "deleted": len(rows), "cloud_error": cloud_err})
+              f" id={vp_id} cloud_error={cloud_err!r} groups_removed={sorted(gone)!r}",
+              flush=True)
+        return self._send_json({"ok": True, "deleted": len(rows), "cloud_error": cloud_err,
+                                "groups_removed": sorted(gone)})
 
     def _get_config(self):
         _, _, admin = self._identity()
@@ -3306,8 +3487,6 @@ class Handler(BaseHTTPRequestHandler):
             "secretid_tail": sid[-4:] if sid else "",
             "secretkey_tail": skey[-4:] if skey else "",
             "threshold": float(CFG.get("VP_THRESHOLD", "75") or 75),
-            # 自动认出的人要不要顺手追加模版（关掉后只有手动命名才加）
-            "auto_enroll": auto_enroll_enabled(),
             # 引擎与模型
             "rt_engine": CFG.get("TC_RT_ENGINE", "bigmodel"),
             "engine": CFG.get("TC_ENGINE", "bigmodel"),
@@ -3330,8 +3509,7 @@ class Handler(BaseHTTPRequestHandler):
 
     # 管理页允许在线修改的键
     CONFIG_KEYS = ("TC_SDKAPPID", "TC_SECRETKEY", "TC_API_SECRETID", "TC_API_SECRETKEY",
-                   "VP_THRESHOLD", "VP_AUTO_ENROLL", "RT_ENABLED", "TC_RT_ENGINE",
-                   "TC_ENGINE", "TC_LANGUAGE",
+                   "VP_THRESHOLD", "RT_ENABLED", "TC_RT_ENGINE", "TC_ENGINE", "TC_LANGUAGE",
                    "LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL",
                    "AI_PRICE_ASR_HOUR", "AI_PRICE_VP_KCALL",
                    "AI_PRICE_LLM_IN", "AI_PRICE_LLM_OUT",
@@ -3370,9 +3548,6 @@ class Handler(BaseHTTPRequestHandler):
         if "RT_ENABLED" in patch:
             v = patch["RT_ENABLED"].strip().lower()
             patch["RT_ENABLED"] = "1" if v in _TRUTHY else "0"
-        if "VP_AUTO_ENROLL" in patch:
-            v = patch["VP_AUTO_ENROLL"].strip().lower()
-            patch["VP_AUTO_ENROLL"] = "1" if v in _TRUTHY else "0"
         if "LLM_BASE_URL" in patch and not patch["LLM_BASE_URL"].lower().startswith(
                 ("http://", "https://")):
             return self._send_json({"detail": "LLM 接口地址必须以 http:// 或 https:// 开头"}, 400)
@@ -3542,6 +3717,30 @@ class Handler(BaseHTTPRequestHandler):
 
         vp_enroll: dict | None = None
 
+        # 1.9.0：入库只认「人工动过」的说话人——新起一个名字（建分组）或从声纹库选（给已有分组加模版）。
+        # 前端把每个说话人的来源放进 speaker_enroll：{spk: {name, mode}}，auto 命中的行不传，
+        # 所以「都能认出来了」就不会再白占一个云端 ID 名额。
+        enroll_req: dict[str, dict] = {}
+        raw_enroll = payload.get("speaker_enroll")
+        if isinstance(raw_enroll, dict):
+            for spk_k, info in raw_enroll.items():
+                spk_k = str(spk_k)
+                if speaker_map is not None and spk_k not in speaker_map:
+                    continue
+                if isinstance(info, dict):
+                    en_name = str(info.get("name") or speaker_map.get(spk_k) or "").strip()
+                    en_mode = str(info.get("mode") or "new").strip().lower()
+                else:
+                    en_name = str(info or speaker_map.get(spk_k) or "").strip()
+                    en_mode = "new"
+                if not en_name:
+                    continue
+                enroll_req[spk_k] = {
+                    "name": en_name,
+                    # pick = 从声纹库选已有的人，只追加模版；new = 新名字，库里没有才建组
+                    "mode": "pick" if en_mode == "pick" else "new",
+                }
+
         # 说话人名字记进本人（登录账号）的声纹库，下次换项目也能直接选。
         # 1.8.0 起同名可以有多份模版，这里只在「这个名字一条都没有」时才补一条占位，
         # 否则每保存一次就会多一行空模版。占位行没有 voiceprint_id，不参与云端比对。
@@ -3562,7 +3761,11 @@ class Handler(BaseHTTPRequestHandler):
                             (owner_uid, name, project, now, owner_uid, name))
                     except Exception:
                         pass
-            vp_enroll = self._enroll_voiceprints(meeting_id, owner_uid, project, speaker_map)
+            if enroll_req:
+                vp_enroll = self._enroll_voiceprints(
+                    meeting_id, owner_uid, project,
+                    {k: v["name"] for k, v in enroll_req.items()},
+                    {k: v["mode"] for k, v in enroll_req.items()})
 
         if need_rewrite:
             regenerate_report_async(meeting_id)
@@ -3576,11 +3779,12 @@ class Handler(BaseHTTPRequestHandler):
         return self._send_json(data)
 
     def _enroll_voiceprints(self, meeting_id: str, owner_uid: str, project: str,
-                            speaker_map: dict) -> dict:
-        """把本次命名的说话人音频注册进本人声纹库。
+                            speaker_map: dict, modes: dict | None = None) -> dict:
+        """把本次人工命名 / 选择的人声注册进本人声纹库。
 
         1.8.0 起改成同步执行：用户点了保存就想知道这段声音到底有没有进库，
         每人一次注册（切音频 + 一次云端调用，通常 1 秒内），失败也不影响保存本身。
+        modes 是每个说话人的入库方式（new / pick），见 enroll_meeting_speakers。
         """
         row = self._fetch(meeting_id)
         if not row:
@@ -3596,7 +3800,8 @@ class Handler(BaseHTTPRequestHandler):
             return {"ok": 0, "skip": 0, "full": False,
                     "last": "这条会议的录音文件不在了（可能被清理），注册不了声纹"}
         return enroll_meeting_speakers(
-            meeting_id, audio_path, owner_uid, project, dict(speaker_map), transcript)
+            meeting_id, audio_path, owner_uid, project, dict(speaker_map), transcript,
+            modes or {})
 
     def _retry_voiceprint(self, meeting_id: str):
         """对已有会议重跑一次声纹检索，方便排查或补标名字。"""
@@ -3632,20 +3837,15 @@ class Handler(BaseHTTPRequestHandler):
         rewritten = speaker_map != before and row["status"] == "done"
         if rewritten:
             regenerate_report_async(meeting_id)
-        # 手动点「重新识别声纹」说明用户想把历史会议补回来：顺便把这次认出的声音
-        # 追加成模版（同样受每场一次、每人 3 份、组内 20 个 ID 的限制）
-        vp_enroll = None
-        if found and auto_enroll_enabled():
-            vp_enroll = self._enroll_voiceprints(
-                meeting_id, row["owner_uid"] or "", (row["project"] or "").strip(),
-                {k: v["name"] for k, v in found.items()})
+        # 1.9.0：重识别只补名字和匹配流水，不再顺手加模版——能认出来就说明库里的样本够用。
+        # 留痕是给后台「最后会议 / 会议追溯 / 相似度」用的。
+        if found:
+            record_vp_matches(meeting_id, row["owner_uid"] or "", found)
         updated = self._fetch(meeting_id)
         data = dict(updated)
         data["segments"] = parse_transcript_lines(updated["transcript"])
         if rewritten:
             data["rewriting"] = True
-        if vp_enroll is not None:
-            data["vp_enroll"] = vp_enroll
         return self._send_json(data)
 
     def _merge_speakers(self, meeting_id: str):

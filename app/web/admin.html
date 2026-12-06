@@ -449,15 +449,6 @@
             <input id="cThr" type="range" min="50" max="99" step="1" value="75" style="width:100%">
             <div class="hint">越高越保守：不容易认错，但可能认不出。默认 75</div>
           </div>
-          <div class="field">
-            <label>自动追加模版</label>
-            <select id="cAutoEnroll">
-              <option value="1">开启（推荐）</option>
-              <option value="0">关闭</option>
-            </select>
-            <div class="hint">会议自动认出的人，用这场会的声音再存一份模版（每场每人最多 1 份、每人最多 3 份）。
-              关掉后只有手动命名或「从声纹库选择」才会加。</div>
-          </div>
         </div>
 
         <h3>AI 纪要（OpenAI 兼容接口）</h3>
@@ -512,14 +503,15 @@
       <div class="card">
         <h2>声纹库</h2>
         <p class="note">
-          1.8.0 起一个人可以有多份<strong>模版</strong>：会议结束后「从声纹库选择」这个人，
-          就会把这一场的真实声音追加成一份新模版；1.8.3 起<strong>会议自动认出的人</strong>也会
-          自动追加（可在「参数配置」里关掉），所以模版数会随开会场次自然增长。
-          1:N 比对取最高分，换麦克风、换会议室也更稳。
-          默认每人最多 3 份（环境变量 <code>VP_MAX_TEMPLATES</code> 可调），腾讯云一个分组最多
-          20 个说话人 ID，满了要先在这里删掉不用的模版。点姓名可展开看该人的全部模版，
-          子行的「引用次数 / 最后项目」按人统计（与分组行一致），时间那一列是这份模版的注册时间；
-          删除会同时删云端声纹，之后不会再有会议被他命中。
+          一个人可以有多份<strong>模版</strong>，但只会由两个动作产生：会议详情里给新面孔
+          <strong>起一个新名字</strong>（建新分组），或者<strong>从声纹库选一个已有的人</strong>
+          （给那个分组追加模版）。会议里<strong>自动认出的名字不再重复入库</strong>——
+          都认出来了，再存一份只是白占云端名额。
+          1:N 比对取最高分，换麦克风、换会议室也更稳。默认每人最多 3 份
+          （环境变量 <code>VP_MAX_TEMPLATES</code> 可调），腾讯云一个分组最多 20 个说话人 ID，
+          满了要先在这里删掉不用的模版。点姓名可展开看该人的全部模版，子行的「引用次数 / 最后项目」
+          按人统计（与分组行一致），时间列是这份模版的注册时间，「最后会议」后面是这份模版
+          当时被认出来的相似度。删掉最后一份模版，这个分组就自动消失；删除会同时删云端声纹。
         </p>
         <div class="filters">
           <input id="spkOwner" class="grow" placeholder="按用户筛选（姓名或 uid）" list="ownerList">
@@ -533,9 +525,9 @@
           <table class="grid">
             <thead>
               <tr><th>姓名</th><th>模版数</th><th>引用次数</th>
-                <th>最后项目</th><th>更新时间</th><th>操作</th></tr>
+                <th>最后项目</th><th>最后会议</th><th>更新时间</th><th>操作</th></tr>
             </thead>
-            <tbody id="spkRows"><tr><td colspan="6" style="color:#8a9099">加载中…</td></tr></tbody>
+            <tbody id="spkRows"><tr><td colspan="7" style="color:#8a9099">加载中…</td></tr></tbody>
           </table>
         </div>
       </div>
@@ -633,6 +625,17 @@
         <button class="btn" id="mClose">关闭</button>
       </div>
       <div class="modal-body" id="mBody"></div>
+    </div>
+  </div>
+
+  <!-- 会议追溯弹窗（被某个姓名 / 某份模版命中过的会议） -->
+  <div class="modal hidden" id="traceModal">
+    <div class="modal-box" style="width:min(1040px,100%)">
+      <div class="modal-head">
+        <h3 id="trTitle">会议追溯</h3>
+        <button class="btn" id="trClose">关闭</button>
+      </div>
+      <div class="modal-body" id="trBody"></div>
     </div>
   </div>
 

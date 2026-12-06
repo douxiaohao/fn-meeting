@@ -1324,22 +1324,34 @@ $('detailBody').addEventListener('click', async (e) => {
   }
 
   if (act === 'save-spk') {
+    let orig = {};
+    try { orig = JSON.parse((st.current && st.current.speaker_map) || '{}') || {}; } catch (e) { orig = {}; }
     const map = {};
+    // 只把「人工动过」的说话人报给后端入库：新起的名字（mode=new，库里没有才建组）、
+    // 从声纹库选的人（mode=pick，给那个分组追加模版）。自动命中的行原样带过去，
+    // 后端不会给他加模版——都能认出来了，再存一份只是白占云端名额。
+    const enroll = {};
     document.querySelectorAll('#detailBody input[data-spk]').forEach((inp) => {
       const v = inp.value.trim();
-      if (v) map[inp.dataset.spk] = v;
+      const k = inp.dataset.spk;
+      if (!v) return;
+      map[k] = v;
+      if (v !== String(orig[k] || '')) enroll[k] = { name: v, mode: 'new' };
     });
     // 从声纹库挑的那一列（与输入框互斥，同一个说话人只会有一个来源）
     document.querySelectorAll('#detailBody select[data-spkpick]').forEach((sel) => {
       const v = (sel.value || '').trim();
-      if (v && !map[sel.dataset.spkpick]) map[sel.dataset.spkpick] = v;
+      const k = sel.dataset.spkpick;
+      if (!v) return;
+      map[k] = v;
+      enroll[k] = { name: v, mode: 'pick' };
     });
     btn.disabled = true;
     try {
       const m = await api(`api/meetings/${id}/update`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ speaker_map: map }),
+        body: JSON.stringify({ speaker_map: map, speaker_enroll: enroll }),
       });
       st.current = m;
       renderDetail(m);
@@ -1359,8 +1371,12 @@ $('detailBody').addEventListener('click', async (e) => {
         try { dbg = JSON.parse(m.vp_debug || '{}') || {}; } catch (e) { dbg = {}; }
         const notOpened = /UserNotRegistered|unopened|HasNoFreeAmount|no free amount/i.test(dbg.error || '')
           || (st.caps && st.caps.voiceprint_ready === false);
-        const ve = m.vp_enroll || {};
-        if (ve.full) {
+        const ve = m.vp_enroll;
+        if (!ve) {
+          // 只改了自动认出的名字，或只改了个没名字的：这次没有任何人需要入库
+          tip.textContent = '已保存。自动认出的人不会重复加模版；要给某个人补一份声音，'
+            + '清空那一行的名字，再用右侧「从声纹库选择」选他。';
+        } else if (ve.full) {
           tip.textContent = '已保存，但云端声纹分组已满（最多 20 个），这段声音没能入库：'
             + '请到后台「声纹库」删掉不用的模版后再保存一次。';
         } else if (ve.ok) {
@@ -1383,10 +1399,10 @@ $('detailBody').addEventListener('click', async (e) => {
         // 同一句话浮在屏幕底部再说一次：详情页滚到说话人区时看不见顶部提示，
         // 「到底有没有入库」正是最容易漏掉的信息
         let brief = '';
-        if (ve.full) brief = `声纹没入库：云端分组已满（${20} 个上限）`;
-        else if (ve.ok) brief = `声纹已入库：本次新增 ${ve.ok} 份模版`;
-        else if (ve.last) brief = `声纹没入库：${ve.last}`;
-        else if (ve.skip) brief = '本次未新增模版（这个人这场已经入过库）';
+        if (ve && ve.full) brief = `声纹没入库：云端分组已满（${20} 个上限）`;
+        else if (ve && ve.ok) brief = `声纹已入库：本次新增 ${ve.ok} 份模版`;
+        else if (ve && ve.last) brief = `声纹没入库：${ve.last}`;
+        else if (ve && ve.skip) brief = '本次未新增模版（这个人这场已经入过库）';
         if (brief) toast(brief);
       }
     } catch (err) {

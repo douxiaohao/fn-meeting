@@ -490,7 +490,14 @@ $('modal').addEventListener('click', (ev) => {
   if (ev.target === $('modal')) $('modal').classList.add('hidden');
 });
 document.addEventListener('keydown', (ev) => {
-  if (ev.key === 'Escape') $('modal').classList.add('hidden');
+  if (ev.key !== 'Escape') return;
+  // 追溯弹窗盖在详情上面，Esc 先关它
+  const tr = $('traceModal');
+  if (tr && !tr.classList.contains('hidden')) {
+    tr.classList.add('hidden');
+    return;
+  }
+  $('modal').classList.add('hidden');
 });
 
 /* ---------- 参数配置 ---------- */
@@ -540,7 +547,6 @@ async function loadCfg() {
 
   $('cThr').value = String(Math.round(c.threshold || 75));
   $('thrVal').textContent = $('cThr').value;
-  $('cAutoEnroll').value = c.auto_enroll === false ? '0' : '1';
 
   $('cLlmUrl').value = c.llm_base_url || '';
   $('cLlmModel').value = c.llm_model || '';
@@ -577,7 +583,6 @@ $('saveCfg').onclick = async () => {
   put('LLM_MODEL', $('cLlmModel').value.trim());
   put('LLM_API_KEY', $('cLlmKey').value.trim());
   body.VP_THRESHOLD = $('cThr').value;
-  body.VP_AUTO_ENROLL = $('cAutoEnroll').value;
   put('AI_PRICE_ASR_HOUR', $('cPriceAsr').value.trim());
   put('AI_PRICE_VP_KCALL', $('cPriceVp').value.trim());
   put('AI_PRICE_LLM_IN', $('cPriceIn').value.trim());
@@ -611,15 +616,33 @@ $('reloadCfg').onclick = loadCfg;
 
 const vpOpen = new Set();   // 展开着的分组（owner_uid + 姓名）
 
+// 「最后会议」单元格：标题可点开详情；模版行后面再挂一个相似度徽标
+function vpMeetCell(m, withScore) {
+  if (!m || !m.id) {
+    return '<span style="color:#8a9099" title="还没有记录：这份模版没被会议自动命中过，'
+      + '或者用到他的会议都在 1.9.0 之前（那时还没有匹配留痕）">—</span>';
+  }
+  const label = m.title || '未命名会议';
+  const extra = [
+    withScore ? `相似度：${m.score != null ? m.score : '—'}` : '',
+    m.ts ? '时间：' + fmtTime(m.ts) : '',
+  ].filter(Boolean).join(' · ');
+  const score = withScore && m.score
+    ? ` <span class="badge" style="background:#e8f3ff;color:#1668dc;padding:1px 6px">${m.score}</span>`
+    : '';
+  return `<span style="cursor:pointer;color:var(--primary)" data-go="${esc(m.id)}"`
+    + ` title="${esc(label + (extra ? '（' + extra + '）' : ''))}">${esc(label)}</span>${score}`;
+}
+
 async function loadSpeakers() {
   const tbody = $('spkRows');
-  tbody.innerHTML = '<tr><td colspan="6" style="color:#8a9099">加载中…</td></tr>';
+  tbody.innerHTML = '<tr><td colspan="7" style="color:#8a9099">加载中…</td></tr>';
   const owner = $('spkOwner').value.trim();
   let d;
   try {
     d = await api('api/admin/speakers' + (owner ? '?owner=' + encodeURIComponent(owner) : ''));
   } catch (e) {
-    tbody.innerHTML = `<tr><td colspan="6" style="color:#e34d59">加载失败：${e.message}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="7" style="color:#e34d59">加载失败：${e.message}</td></tr>`;
     return;
   }
   const groups = (d && d.items) || [];
@@ -628,7 +651,7 @@ async function loadSpeakers() {
     `<option value="${esc((o.name || '未知用户') + (o.uid ? ' · ' + String(o.uid).slice(-6) : ''))}"></option>`
   ).join('');
   if (!groups.length) {
-    tbody.innerHTML = '<tr><td colspan="6" style="color:#8a9099">还没有登记任何说话人</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="7" style="color:#8a9099">还没有登记任何说话人</td></tr>';
     return;
   }
   tbody.innerHTML = groups.map((g) => {
@@ -652,9 +675,10 @@ async function loadSpeakers() {
       <td title="${esc(g.templates)} 份模版参与一起比对">${g.templates}</td>
       <td title="在 ${g.uses || 0} 场会议里被用到（自动认出 + 人工命名都算）">${g.uses || 0}</td>
       <td title="${esc(projTip)}">${esc(g.project || '未分类')}</td>
+      <td>${vpMeetCell(g.last_meeting, false)}</td>
       <td title="${esc(timeTip)}">${fmtTime(g.updated_at)}</td>
-      <td><button class="btn-xs danger" data-spk-uid="${esc(g.owner_uid || '')}"
-        data-spk-name="${esc(g.name)}">删除整组</button></td>
+      <td><button class="btn-xs" data-trace-uid="${esc(g.owner_uid || '')}"
+        data-trace-name="${esc(g.name)}">会议追溯</button></td>
     </tr>`;
     if (!open) return head;
     // 子行是「一份模版」，不是「一个人」：引用次数、最后项目这类按人统计的列一律跟分组行一致，
@@ -672,8 +696,11 @@ async function loadSpeakers() {
         <td>1</td>
         <td>—</td>
         <td style="color:#8a9099" title="${esc(kidProjTip)}">${esc(kidProj)}</td>
+        <td>${vpMeetCell(it.last_meeting, true)}</td>
         <td title="这份模版的注册时间（分组行显示最后使用与注册中较晚的一个）">${fmtTime(it.enrolled_at || it.updated_at)}</td>
-        <td><button class="btn-xs danger" data-vp-id="${it.id}">删除模版</button></td>
+        <td style="white-space:nowrap">${
+          vpid ? `<button class="btn-xs" data-trace-vp="${esc(vpid)}" data-trace-name="${esc(g.name)}">会议追溯</button> ` : ''
+        }<button class="btn-xs danger" data-vp-id="${it.id}">删除模版</button></td>
       </tr>`;
     }).join('');
     return head + kids;
@@ -681,32 +708,27 @@ async function loadSpeakers() {
 }
 
 $('spkRows').addEventListener('click', async (ev) => {
-  const delGroup = ev.target.closest('button[data-spk-name]');
-  if (delGroup) {
-    const owner_uid = delGroup.dataset.spkUid;
-    const name = delGroup.dataset.spkName;
-    if (!confirm(`删除「${name}」的全部模版（连同云端声纹）？之后不会再自动认出他。`)) return;
-    delGroup.disabled = true;
-    try {
-      const r = await api('api/admin/speakers/delete', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ owner_uid, name }),
-      });
-      toast(r && r.cloud_error ? '本地已删，云端删除失败：' + r.cloud_error : '已删除');
-      loadSpeakers();
-      loadOverview();
-    } catch (e) {
-      toast('删除失败：' + e.message);
-      delGroup.disabled = false;
-    }
+  const go = ev.target.closest('[data-go]');
+  if (go) {
+    openDetail(go.dataset.go);
+    return;
+  }
+
+  const traceGroup = ev.target.closest('button[data-trace-name]');
+  if (traceGroup) {
+    ev.stopPropagation();
+    openTrace({
+      owner_uid: traceGroup.dataset.traceUid || '',
+      name: traceGroup.dataset.traceName || '',
+      vp_id: traceGroup.dataset.traceVp || '',
+    });
     return;
   }
 
   const delOne = ev.target.closest('button[data-vp-id]');
   if (delOne) {
     const id = delOne.dataset.vpId;
-    if (!confirm('删除这份模版？（同一姓名其他模版不受影响）')) return;
+    if (!confirm('删除这份模版？（同一姓名其他模版不受影响；删掉最后一份时整个分组会一起消失）')) return;
     delOne.disabled = true;
     try {
       const r = await api('api/admin/speakers/delete', {
@@ -714,7 +736,9 @@ $('spkRows').addEventListener('click', async (ev) => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id: Number(id) }),
       });
-      toast(r && r.cloud_error ? '本地已删，云端删除失败：' + r.cloud_error : '已删除这份模版');
+      const removed = (r && r.groups_removed && r.groups_removed.length)
+        ? `，分组「${r.groups_removed.join('、')}」已清空并移除` : '';
+      toast((r && r.cloud_error ? '本地已删，云端删除失败：' + r.cloud_error : '已删除这份模版') + removed);
       loadSpeakers();
       loadOverview();
     } catch (e) {
@@ -729,6 +753,72 @@ $('spkRows').addEventListener('click', async (ev) => {
     const key = row.dataset.vpKey;
     if (vpOpen.has(key)) vpOpen.delete(key); else vpOpen.add(key);
     loadSpeakers();
+  }
+});
+
+/* ---------- 会议追溯弹窗 ---------- */
+
+async function openTrace(opts) {
+  const q = new URLSearchParams();
+  if (opts.vp_id) q.set('vp_id', opts.vp_id);
+  else {
+    q.set('owner_uid', opts.owner_uid || '');
+    q.set('name', opts.name || '');
+  }
+  $('trTitle').textContent = opts.vp_id
+    ? `会议追溯 · ${opts.name} 的这份模版`
+    : `会议追溯 · ${opts.name}`;
+  $('trBody').innerHTML = '<div style="color:#8a9099">加载中…</div>';
+  $('traceModal').classList.remove('hidden');
+  let d;
+  try {
+    d = await api('api/admin/speakers/trace?' + q.toString());
+  } catch (e) {
+    $('trBody').innerHTML = `<div style="color:#e34d59">加载失败：${esc(e.message)}</div>`;
+    return;
+  }
+  const items = (d && d.items) || [];
+  if (!items.length) {
+    $('trBody').innerHTML = `<div style="color:#8a9099">${
+      opts.vp_id ? '这份模版还没有被任何会议自动命中过' : '没有找到用到他的会议'
+    }</div>`;
+    return;
+  }
+  $('trBody').innerHTML = `
+    <div class="note" style="margin-bottom:10px">共 ${items.length} 场，按会议时间倒序。
+      相似度是这场会里${opts.vp_id ? '这份模版' : '他'}自动命中时的分数，手动命名的会议没有分数。</div>
+    <div class="tablewrap">
+      <table class="grid">
+        <thead><tr><th>时间</th><th>标题</th><th>项目</th><th>来源</th><th>状态</th>
+          <th>时长</th><th>相似度</th><th>操作</th></tr></thead>
+        <tbody>${items.map((it) => `
+          <tr>
+            <td>${fmtTime(it.created_at)}</td>
+            <td class="title" title="${esc(it.title)}">${esc(it.title || '未命名会议')}</td>
+            <td>${esc(it.project || '—')}</td>
+            <td>${srcBadge(it)}</td>
+            <td><span class="badge ${esc(it.status)}">${esc(STATUS[it.status] || it.status)}</span></td>
+            <td>${it.duration ? fmtDur(it.duration) : '—'}</td>
+            <td>${it.score ? `<span class="badge" style="background:#e8f3ff;color:#1668dc">${it.score}</span>` : '<span style="color:#8a9099">—</span>'}</td>
+            <td style="white-space:nowrap">
+              <button class="btn-xs" data-go="${esc(it.id)}">查看</button>
+              ${it.audio_file ? `<a class="btn-xs" href="${BASE}media/${encodeURIComponent(it.audio_file)}?download=1">录音</a>` : '<span style="color:#8a9099;font-size:11px">无录音</span>'}
+            </td>
+          </tr>`).join('')}</tbody>
+      </table>
+    </div>`;
+}
+
+$('trClose').onclick = () => $('traceModal').classList.add('hidden');
+$('traceModal').addEventListener('click', (ev) => {
+  if (ev.target === $('traceModal')) {
+    $('traceModal').classList.add('hidden');
+    return;
+  }
+  const go = ev.target.closest('[data-go]');
+  if (go) {
+    $('traceModal').classList.add('hidden');
+    openDetail(go.dataset.go);
   }
 });
 
