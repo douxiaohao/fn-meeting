@@ -40,7 +40,7 @@ from urllib.error import HTTPError, URLError
 
 # ---------------- 路径与配置 ----------------
 
-VERSION = "1.8.1"
+VERSION = "1.8.2"
 
 APP_PORT = int(os.environ.get("APP_PORT", "12770"))
 WEBROOT = Path(os.environ.get("WEBROOT", "./web")).resolve()
@@ -1610,16 +1610,19 @@ def vp_template_count(owner_uid: str, name: str) -> int:
     return int((row["c"] if row else 0) or 0)
 
 
-def speaker_use_counts() -> dict[tuple, int]:
-    """每个 (账号, 姓名) 在多少场会议里被引用过（自动命中、人工命名都算）。
+def speaker_usage() -> dict[tuple, dict]:
+    """每个 (账号, 姓名) 的引用情况：多少场会议用到、最后一次是什么时候、那场会属于哪个项目。
 
     直接扫会议表的 speaker_map，比 SQL LIKE 准：不会把「李」算进「李四」。
+    会议按 created_at 倒序扫，所以第一次遇到某个人时的那一行就是「最后一次使用」——
+    「最后项目」要的是「最近一次拿他开会时的项目」，不是「最后注册模版时的项目」，
+    这两个值在自动命中（不注册新模版）或没音频无法注册时会差很远。
     """
-    cnt: dict[tuple, int] = {}
+    out: dict[tuple, dict] = {}
     with db_connect() as conn:
         rows = conn.execute(
-            "SELECT owner_uid, speaker_map FROM meetings WHERE speaker_map<>''"
-            " ORDER BY created_at DESC LIMIT 5000").fetchall()
+            "SELECT owner_uid, project, created_at, speaker_map FROM meetings"
+            " WHERE speaker_map<>'' ORDER BY created_at DESC LIMIT 5000").fetchall()
     for r in rows:
         try:
             smap = json.loads(r["speaker_map"] or "{}") or {}
@@ -1632,8 +1635,21 @@ def speaker_use_counts() -> dict[tuple, int]:
                 continue
             seen.add(n)
             k = (r["owner_uid"] or "", n)
-            cnt[k] = cnt.get(k, 0) + 1
-    return cnt
+            cur = out.get(k)
+            if cur is None:
+                out[k] = {
+                    "meetings": 1,
+                    "last_at": int(r["created_at"] or 0),
+                    "last_project": str(r["project"] or "").strip(),
+                }
+            else:
+                cur["meetings"] += 1
+    return out
+
+
+def speaker_use_counts() -> dict[tuple, int]:
+    """老接口：只要「用了多少场会议」这个数。"""
+    return {k: v["meetings"] for k, v in speaker_usage().items()}
 
 
 def voiceprint_delete(group: str, voiceprint_id: str) -> None:
@@ -1677,6 +1693,10 @@ def enroll_meeting_speakers(meeting_id: str, audio_path: Path, owner_uid: str, p
                 continue
             spans = speaker_spans(segments, spk_i)
             if not spans:
+                out["skip"] += 1
+                out["last"] = (f"说话人{spk_i + 1}（{name}）在这份逐字稿里没有可用片段，"
+                               "没切到音频就无法注册")
+                print(f"[voiceprint] {name!r} spk={spk_i} 无可用片段，跳过", flush=True)
                 continue
 
             # 这场会议这个人已经加过模版：直接跳过（保存两次不会重复注册）
@@ -1687,6 +1707,8 @@ def enroll_meeting_speakers(meeting_id: str, audio_path: Path, owner_uid: str, p
                     (owner_uid, name, meeting_id)).fetchone()
             if dup and dup["c"]:
                 out["skip"] += 1
+                if not out["last"]:
+                    out["last"] = f"「{name}」这场会议的声音已经入过库，没有重复注册"
                 continue
             if vp_template_count(owner_uid, name) >= MAX_VP_TEMPLATES:
                 out["skip"] += 1
@@ -1709,6 +1731,10 @@ def enroll_meeting_speakers(meeting_id: str, audio_path: Path, owner_uid: str, p
                     picked = (start, end)
                     break
             if not picked:
+                out["skip"] += 1
+                out["last"] = (f"「{name}」的声音切不出来（录音缺失、损坏，或这段说话太短），"
+                               "本次没有入库")
+                print(f"[voiceprint] {name!r} cut_wav 失败，跳过", flush=True)
                 continue
             sec = round(min(picked[1] - picked[0], 20.0), 1)
             try:
@@ -2809,22 +2835,26 @@ class Handler(BaseHTTPRequestHandler):
                     "SELECT owner_uid, MAX(owner_name) nm FROM meetings GROUP BY owner_uid"):
                 owner_names[r["owner_uid"] or ""] = r["nm"] or ""
 
-        uses = speaker_use_counts()
+        usage = speaker_usage()
         groups: dict[tuple, dict] = {}
         for r in rows:
             key = (r["owner_uid"] or "", r["name"])
+            u = usage.get(key) or {}
             g = groups.get(key)
             if g is None:
                 g = groups[key] = {
                     "owner_uid": key[0], "owner_name": owner_names.get(key[0], ""),
-                    "name": r["name"], "templates": 0, "uses": uses.get(key, 0),
-                    "project": "", "updated_at": 0, "legacy": False, "items": [],
+                    "name": r["name"], "templates": 0, "uses": int(u.get("meetings") or 0),
+                    "project": "", "enrolled_project": "",
+                    "updated_at": 0, "enrolled_at": 0, "last_used_at": int(u.get("last_at") or 0),
+                    "legacy": False, "items": [],
                 }
             if r["voiceprint_id"]:
                 g["templates"] += 1
-            g["updated_at"] = max(g["updated_at"], r["updated_at"] or 0)
-            if not g["project"] and (r["project"] or ""):
-                g["project"] = r["project"]
+            g["enrolled_at"] = max(g["enrolled_at"], r["updated_at"] or 0)
+            # 注册时记的项目只用来兜底：真正要展示的是「最近一次拿他开会」的项目
+            if not g["enrolled_project"] and (r["project"] or ""):
+                g["enrolled_project"] = r["project"]
             if str(r["group_id"] or "").startswith("g_"):
                 g["legacy"] = True
             g["items"].append({
@@ -2833,6 +2863,14 @@ class Handler(BaseHTTPRequestHandler):
                 "seconds": r["seconds"], "group_id": r["group_id"],
                 "enrolled_at": r["enrolled_at"], "updated_at": r["updated_at"],
             })
+
+        for g in groups.values():
+            u = usage.get((g["owner_uid"], g["name"])) or {}
+            # 最后项目 = 最近一次在会议里用到他时，那场会所属的项目（没填就是「未分类」）
+            g["project"] = (str(u.get("last_project") or "").strip()
+                            or g["enrolled_project"] or "")
+            # 更新时间 = 最后使用时间与模版注册时间取较晚的，并分开回传，前端可解释
+            g["updated_at"] = max(g["enrolled_at"], g["last_used_at"])
 
         items = list(groups.values())
         if owner:
@@ -3519,10 +3557,13 @@ class Handler(BaseHTTPRequestHandler):
         audio_name = row["audio_file"] or ""
         transcript = row["transcript"] or ""
         if not audio_name or not transcript.strip():
-            return {"ok": 0, "skip": 0, "full": False, "last": ""}
+            return {"ok": 0, "skip": 0, "full": False,
+                    "last": "这条会议没有录音或逐字稿（文本导入 / 腾讯会议导入没有音频），"
+                            "只能记名字，注册不了声纹"}
         audio_path = UPLOAD_DIR / audio_name
         if not audio_path.is_file():
-            return {"ok": 0, "skip": 0, "full": False, "last": ""}
+            return {"ok": 0, "skip": 0, "full": False,
+                    "last": "这条会议的录音文件不在了（可能被清理），注册不了声纹"}
         return enroll_meeting_speakers(
             meeting_id, audio_path, owner_uid, project, dict(speaker_map), transcript)
 

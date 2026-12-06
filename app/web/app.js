@@ -828,6 +828,21 @@ function friendlyError(err) {
   return err.message || '未知错误';
 }
 
+/* 浮在底部的短提示：详情页很长，声纹入库结果写在页面顶部会被滚走看不见 */
+function toast(msg, ms = 6500) {
+  let box = document.getElementById('toastBox');
+  if (!box) {
+    box = document.createElement('div');
+    box.id = 'toastBox';
+    document.body.appendChild(box);
+  }
+  const el = document.createElement('div');
+  el.className = 'toast-item';
+  el.textContent = msg;
+  box.appendChild(el);
+  setTimeout(() => el.remove(), ms);
+}
+
 /* ---------- 列表 ---------- */
 
 async function loadList() {
@@ -1365,6 +1380,14 @@ $('detailBody').addEventListener('click', async (e) => {
           body.prepend(tip);
           setTimeout(() => tip.remove(), 8000);
         }
+        // 同一句话浮在屏幕底部再说一次：详情页滚到说话人区时看不见顶部提示，
+        // 「到底有没有入库」正是最容易漏掉的信息
+        let brief = '';
+        if (ve.full) brief = `声纹没入库：云端分组已满（${20} 个上限）`;
+        else if (ve.ok) brief = `声纹已入库：本次新增 ${ve.ok} 份模版`;
+        else if (ve.last) brief = `声纹没入库：${ve.last}`;
+        else if (ve.skip) brief = '本次未新增模版（这个人这场已经入过库）';
+        if (brief) toast(brief);
       }
     } catch (err) {
       alert('保存失败：' + err.message);

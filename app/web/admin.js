@@ -635,13 +635,22 @@ async function loadSpeakers() {
     const who = `${esc(g.name)}`
       + (g.legacy ? ' <span style="font-size:11px;color:#d48806">旧项目组</span>' : '')
       + (g.templates === 0 ? ' <span style="font-size:11px;color:#8a9099">仅登记</span>' : '');
+    // 最后项目取「最近一次用到他的会议」，与注册时记的项目可能不是同一个——
+    // 自动命中（没注册新模版）时注册项目永远是老的，所以把两者都放进悬停说明里
+    const projTip = g.enrolled_project && g.enrolled_project !== g.project
+      ? `最近一次使用：${g.project || '未分类'}；注册模版时的项目：${g.enrolled_project}`
+      : '最近一次在会议里用到他时，那场会所属的项目';
+    const timeTip = [
+      g.last_used_at ? '最后使用：' + fmtTime(g.last_used_at) : '最后使用：—',
+      g.enrolled_at ? '模版最后注册：' + fmtTime(g.enrolled_at) : '模版最后注册：—',
+    ].join(' / ');
     const head = `
     <tr class="vp-g" data-vp-key="${esc(key)}" style="cursor:pointer">
       <td><span style="display:inline-block;width:14px;color:#8a9099">${open ? '▾' : '▸'}</span>${who}</td>
-      <td>${g.templates}</td>
-      <td>${g.uses || 0}</td>
-      <td>${esc(g.project || '未分类')}</td>
-      <td>${fmtTime(g.updated_at)}</td>
+      <td title="${esc(g.templates)} 份模版参与一起比对">${g.templates}</td>
+      <td title="在 ${g.uses || 0} 场会议里被用到（自动认出 + 人工命名都算）">${g.uses || 0}</td>
+      <td title="${esc(projTip)}">${esc(g.project || '未分类')}</td>
+      <td title="${esc(timeTip)}">${fmtTime(g.updated_at)}</td>
       <td><button class="btn-xs danger" data-spk-uid="${esc(g.owner_uid || '')}"
         data-spk-name="${esc(g.name)}">删除整组</button></td>
     </tr>`;

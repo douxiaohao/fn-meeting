@@ -415,6 +415,14 @@ access token 6 小时、refresh token 30 天，**每次调用自动续期**，�
   「引用次数」由 `speaker_use_counts()` 扫会议 `speaker_map` 统计（不是 SQL LIKE，避免「李」算进「李四」）。
   页面隐藏用户列，点姓名展开模版行；删除支持 `{id}` 删单份、`{owner_uid,name}` 删整组，
   都会先调 `VoicePrintDelete` 删云端（失败不阻断本地删除，但会在提示里说明）。
+- 声纹「最后项目」口径修正（1.8.2）：`speaker_usage()` 扫 `meetings.speaker_map`（按 `created_at` 倒序）
+  得到每个 `(owner_uid,name)` 的 `meetings / last_at / last_project`；后台分组的
+  `project` = 最近一次使用那场会的项目（没有则退回注册时记的项目），
+  `updated_at` = max(最后使用, 模版最后注册)，并额外回传 `enrolled_project / enrolled_at / last_used_at` 供悬停说明。
+  旧口径只看 `voiceprints.project/updated_at`（= 最后注册模版时），自动命中或没有音频无法注册时永远停在旧值。
+- 声纹入库结果可见性（1.8.2）：`enroll_meeting_speakers` 的每条 `continue` 都补了 `out["last"]`
+  （无音频/无逐字稿、逐字稿里没这个人的片段、切不出声音、这场已入过库、每人 3 份、组内 20 个），
+  保存说话人后底部浮层 `toast()` 再提示一次——详情页很长，写在顶部的提示会被滚走。
 - 调用明细时间段筛选（1.8.1）：`/api/admin/ai-calls` 支持 `ts_from` / `ts_to`（Unix 秒，闭合区间，
   顺序传反会自动对调，非数字或空值忽略）。前端给的是两个 `input[type=datetime-local][step=60]`
   （精确到分钟，结束时间 `+59` 秒，选中 20:15 即含 20:15:00~20:15:59），快捷区间

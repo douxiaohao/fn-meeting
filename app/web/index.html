@@ -132,6 +132,12 @@
       margin-bottom: 8px; font-size: 12px; }
     .spk-hint { font-size: 11px; color: var(--ok); }
     .spk-hint.warn { color: var(--muted); }
+    #toastBox { position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom, 0px));
+      transform: translateX(-50%); z-index: 9999; display: flex; flex-direction: column;
+      gap: 8px; align-items: center; pointer-events: none; max-width: 86vw; }
+    #toastBox .toast-item { background: rgba(24, 27, 33, .94); color: #fff; font-size: 13px;
+      line-height: 1.5; padding: 10px 16px; border-radius: 10px; max-width: 86vw;
+      box-shadow: 0 6px 20px rgba(0, 0, 0, .28); word-break: break-word; }
     @keyframes blink { 0%,100%{opacity:1} 50%{opacity:.25} }
     audio { width: 100%; margin: 4px 0 6px; }
     .seg { display: flex; gap: 10px; padding: 8px 0; border-bottom: 1px dashed #f0f1f3; }
