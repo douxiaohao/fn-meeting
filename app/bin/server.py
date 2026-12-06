@@ -40,7 +40,7 @@ from urllib.error import HTTPError, URLError
 
 # ---------------- 路径与配置 ----------------
 
-VERSION = "1.7.3"
+VERSION = "1.7.4"
 
 APP_PORT = int(os.environ.get("APP_PORT", "12770"))
 WEBROOT = Path(os.environ.get("WEBROOT", "./web")).resolve()
@@ -74,8 +74,8 @@ SUMMARY_PROMPT = (
     "不要编造内容。"
     "逐字稿每行以 [起始秒,结束秒,spk:xxx] 开头，标出这一句是谁说的："
     "xxx 是人名（如 spk:张三）时，正文一律用该姓名指代发言人，待办事项的负责人优先写姓名；"
-    "xxx 是数字（如 spk:0、spk:1）时，说明该发言人尚未命名，请统一写成「说话人0」「说话人1」，"
-    "不要把数字当成姓名，也不要臆测谁是谁。"
+    "xxx 是「说话人1」「说话人2」这类占位称呼时，正文沿用该称呼，"
+    "不要把编号当成姓名，也不要臆测谁是谁。"
 )
 
 # 文本导入的是「别处已经整理过的原文/聊天记录/速记」，没有 spk 时间轴，
@@ -1647,15 +1647,22 @@ def migrate_voiceprint_owners(force: bool = False) -> dict:
 
 
 def apply_speaker_names(transcript: str, speaker_map: dict) -> str:
-    if not speaker_map:
-        return transcript
+    """把逐字稿里的 spk:N 换成发言人称呼，编号口径与界面一致（spk:0 → 「说话人1」）。
+
+    即便一个名字都还没登记，也要把裸编号换成「说话人N」：以前这里在 speaker_map
+    为空时直接返回原文，模型拿到 spk:0 就照着提示词写成「说话人0」，
+    而界面（逐字稿 / 说话人编辑）显示的是 spk+1，于是纪要 0~7、界面 1~8 对不上。
+    """
+    sm = speaker_map or {}
 
     def _name(num: str) -> str:
-        # 兜底名和界面保持一致：编号 0 显示为「说话人1」
-        return speaker_map.get(str(num), f"说话人{int(num) + 1}")
+        return sm.get(str(num), f"说话人{int(num) + 1}")
 
     text = re.sub(r"spk:(\d+)", lambda m: "spk:" + _name(m.group(1)), transcript)
-    return re.sub(r"Speaker\s+(\d+)", lambda m: _name(m.group(1)), text)
+    if sm:
+        # 「Speaker N」只在有人工/声纹命名时才替换，避免把原文里 1 起算的编号再 +1
+        text = re.sub(r"Speaker\s+(\d+)", lambda m: _name(m.group(1)), text)
+    return text
 
 
 def regenerate_report(meeting_id: str) -> bool:
