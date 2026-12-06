@@ -377,10 +377,17 @@ access token 6 小时、refresh token 30 天，**每次调用自动续期**，�
   是 `NOT NULL` 却没有 `DEFAULT`，当初这条插入只写了后三列，于是报
   `NOT NULL constraint failed: meetings.audio_file`。现在四个基础列全部显式赋值（空音频写空串），
   不管库是哪一版建的都能写入。
-- 全程无声的录音不再送识别（省识别费）：`process_meeting` 在调 ASR 之前先用
-  `ffmpeg -af volumedetect` 量整段最大音量（`audio_peak_db`），低于 `SILENT_PEAK_DB = -50dB`
-  直接置 `failed` 并提示「全程没有检测到人声」，识别与 LLM 都不产生费用。
-  探测失败（无 ffmpeg / 文件损坏）返回 `None`，此时不拦截，按正常流程走。
+- 全程无声的录音不产生识别费（1.7.6 收口）：`audio_levels` 用一条 ffmpeg 命令
+  （`silencedetect=noise=-35dB:d=0.2,volumedetect`，只解码一遍）同时拿到峰值、均值与有声时长，
+  `is_silent` 三条判据命中任一即算静音：峰值 ≤ -45dB、有声时长 < 0.6 秒、均值 ≤ -55dB。
+  这道闸现在同时在两个地方拦：`process_meeting` 的整段识别之前，以及 `_add_chunk` 的**每个 15 秒分片**之前
+  （只累加时长、不调接口，响应里带 `silent: true`，前端提示「这一段没检测到人声」）。
+  1.7.5 及以前只有整段识别那道闸，录音过程中的分片识别照样按时长计费，所以一次全程无声的测试
+  仍然被扣了一次「分片识别」。探测失败（无 ffmpeg / 文件损坏）一律按「有声音」处理，不误伤真实录音。
+- 实时覆盖的分片不重复识别（1.7.6）：以前 `noasr` 取的是**上传那一刻**的 `rt.on`，
+  而 `stopRecording` 先 `await rtStop()` 再等剩余分片上传，最后一段基本必然被判定成「没有实时结果」，
+  再送去分片识别一次。现在 `MediaRecorder` 开段时记下 `rtAtStart`，`onstop` 时据此判定，
+  中途实时连接断掉（`rt.failedAt` 晚于本段开始）才回退到分片识别。
 - 录音音量指示：首页录音区在「开始录音」后出现 20 段电平条（绿→黄→红），
   由独立的 `AnalyserNode` 驱动，只做可视化、不参与录音，也不依赖实时识别开没开；
   低于 -50dB 视为底噪直接算 0（手机麦克风静音时读数也在 -54 左右，否则最前几格会常亮），

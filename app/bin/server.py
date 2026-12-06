@@ -40,7 +40,7 @@ from urllib.error import HTTPError, URLError
 
 # ---------------- 路径与配置 ----------------
 
-VERSION = "1.7.5"
+VERSION = "1.7.6"
 
 APP_PORT = int(os.environ.get("APP_PORT", "12770"))
 WEBROOT = Path(os.environ.get("WEBROOT", "./web")).resolve()
@@ -956,15 +956,21 @@ def log_ai_call(kind: str, action: str, *, model: str = "", provider: str = "",
         print(f"[ai-log] skip {kind}/{action}: {e}", flush=True)
 
 
-SILENT_PEAK_DB = -50.0
+# ---- 静音检测 ----
+# 只靠「峰值」判断不可靠：手机麦即使没人说话，底噪峰值也常在 -40 dB 上下，
+# 一律放行就会为一整段无声录音付识别费。下面三条判据同时用上。
+SILENT_PEAK_DB = -45.0        # 峰值低于此值：基本只有数字静音
+SILENT_MEAN_DB = -55.0        # 平均能量低于此值：人声到不了这么低
+SILENT_NOISE_DB = -35.0       # silencedetect 的「有声」门限
+SILENT_MIN_VOICED_MS = 600.0  # 有声时长不足 0.6 秒：只剩零星爆音/按键声
 
 
-def audio_peak_db(path: Path) -> float | None:
-    """整段音频的最大音量（dBFS）。
+def audio_levels(path: Path) -> dict | None:
+    """一次解码拿到峰值、均值、有声时长（包内只有 ffmpeg，没有 ffprobe）。
 
-    包内只有 ffmpeg 没有 ffprobe，所以用 volumedetect 滤镜解析 stderr。
-    读不出来（没有 ffmpeg、文件损坏、超时）就返回 None —— 调用方此时不拦截，
-    按正常流程送去识别，避免因为探测失败而误伤真实录音。
+    silencedetect 先标出低于噪声门限的时段，volumedetect 再统计整体电平，
+    两个滤镜串在一个 -af 里只解码一遍，长会议也不额外耗时。
+    读不出来（没有 ffmpeg、文件损坏、超时）返回 None —— 调用方按「有声音」处理。
     """
     ff = find_ffmpeg()
     if not ff:
@@ -972,17 +978,82 @@ def audio_peak_db(path: Path) -> float | None:
     try:
         r = subprocess.run(
             [ff, "-hide_banner", "-nostats", "-i", str(path),
-             "-vn", "-sn", "-af", "volumedetect", "-f", "null", "-"],
-            capture_output=True, text=True, timeout=300)
+             "-vn", "-sn",
+             "-af", f"silencedetect=noise={SILENT_NOISE_DB}dB:d=0.2,volumedetect",
+             "-f", "null", "-"],
+            capture_output=True, text=True, timeout=600)
     except Exception:  # noqa: BLE001
         return None
-    m = re.search(r"max_volume:\s*(-?\d+(?:\.\d+)?)\s*dB", r.stderr or "")
-    if not m:
+    err = r.stderr or ""
+    m_max = re.search(r"max_volume:\s*(-?\d+(?:\.\d+)?)\s*dB", err)
+    if not m_max:
         return None
+    m_mean = re.search(r"mean_volume:\s*(-?\d+(?:\.\d+)?)\s*dB", err)
+    total = 0.0
+    m_dur = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", err)
+    if m_dur:
+        total = int(m_dur.group(1)) * 3600 + int(m_dur.group(2)) * 60 + float(m_dur.group(3))
+
+    # 累计静音时长；结尾一直静音时没有 silence_end，用总时长补齐
+    silent_sec = 0.0
+    open_at: float | None = None
+    for line in err.splitlines():
+        if "silence_start:" in line:
+            try:
+                open_at = float(line.split("silence_start:", 1)[1].strip().split()[0])
+            except (ValueError, IndexError):
+                open_at = None
+        elif "silence_end:" in line:
+            try:
+                end = float(line.split("silence_end:", 1)[1].split("|")[0].strip())
+            except (ValueError, IndexError):
+                continue
+            if open_at is not None:
+                silent_sec += max(0.0, end - open_at)
+            open_at = None
+    if open_at is not None and total > open_at:
+        silent_sec += total - open_at
+    voiced_ms = max(0.0, (total - silent_sec) * 1000.0) if total > 0 else 0.0
     try:
-        return float(m.group(1))
+        return {
+            "max_db": float(m_max.group(1)),
+            "mean_db": float(m_mean.group(1)) if m_mean else None,
+            "total_sec": round(total, 2),
+            "voiced_ms": round(voiced_ms, 1),
+        }
     except ValueError:
         return None
+
+
+def is_silent(lv: dict | None) -> bool:
+    """这段音频是不是「全程没人说话」。命中任一判据即算静音。
+
+    判据：峰值 ≤ −45 dB（数字静音/极静房间）／有声时长不足 0.6 秒（只剩零星爆音）／
+    平均能量 ≤ −55 dB（人声到不了这么低）。
+    探测失败（lv 为 None）一律当作有声音：宁可多识别一次，也不误伤真实录音。
+    """
+    if not lv:
+        return False
+    peak = lv.get("max_db")
+    if peak is None:
+        return False
+    if peak <= SILENT_PEAK_DB:
+        return True
+    if lv.get("voiced_ms", 0) < SILENT_MIN_VOICED_MS:
+        return True
+    mean = lv.get("mean_db")
+    if mean is not None and mean <= SILENT_MEAN_DB:
+        return True
+    return False
+
+
+def level_text(lv: dict) -> str:
+    """给用户看的电平说明。"""
+    mean = lv.get("mean_db")
+    return "峰值 %.1f dB / 均值 %s / 有声 %.1f 秒" % (
+        lv.get("max_db", 0.0),
+        "?" if mean is None else "%.1f dB" % mean,
+        lv.get("voiced_ms", 0.0) / 1000.0)
 
 def audio_seconds(path: Path) -> float:
     """用 ffmpeg 读时长（包内只有 ffmpeg，没有 ffprobe，只能解析 stderr）。"""
@@ -2013,12 +2084,12 @@ def process_meeting(meeting_id: str, audio_path: Path) -> None:
     try:
         set_status("UPDATE meetings SET status='transcribing' WHERE id=?", (meeting_id,))
         # 全程没人出声就不送去识别了：识别按音频时长计费，静音一样收钱
-        peak = audio_peak_db(audio_path)
-        if peak is not None and peak < SILENT_PEAK_DB:
+        lv = audio_levels(audio_path)
+        if is_silent(lv):
             raise RuntimeError(
-                "这段录音全程没有检测到人声（最大音量 %.1f dB，低于 %.0f dB），"
-                "已跳过语音识别，不产生识别费用。请确认麦克风没有被静音、说话时离设备近一些，"
-                "重新录制后再生成纪要。" % (peak, SILENT_PEAK_DB))
+                "这段录音全程没有检测到人声（%s，低于静音阈值），已跳过语音识别，"
+                "不产生识别费用。请确认麦克风没有被静音、说话时离设备近一些，"
+                "重新录制后再生成纪要。" % level_text(lv))
         transcript = transcribe_file(audio_path, meeting_id=meeting_id)
         plain = re.sub(r"\[[^\]]*\]", "", transcript or "").strip()
         if len(plain) < 2:
@@ -3442,6 +3513,17 @@ class Handler(BaseHTTPRequestHandler):
                     conn.execute("UPDATE meetings SET duration=duration+? WHERE id=?",
                                  (int(chunk_sec), meeting_id))
             return self._send_json({"seq": seq, "text": "", "skipped": True})
+
+        # 分片也要先判静音：按时长计费，没人说话的那一段不送识别
+        lv = audio_levels(part_path)
+        if is_silent(lv):
+            if chunk_sec > 0:
+                with db_connect() as conn:
+                    conn.execute("UPDATE meetings SET duration=duration+? WHERE id=?",
+                                 (int(chunk_sec), meeting_id))
+            print(f"[chunk] {meeting_id} seq={seq} 静音跳过 ({level_text(lv)})", flush=True)
+            return self._send_json({"seq": seq, "text": "", "skipped": True,
+                                    "silent": True, "levels": lv})
 
         try:
             _t0 = time.time()

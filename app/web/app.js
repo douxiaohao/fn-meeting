@@ -47,6 +47,7 @@ const rt = {
   partial: '',
   lastSend: 0,
   dropped: 0,
+  failedAt: 0,
 };
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -468,6 +469,7 @@ async function startRecording() {
     body: JSON.stringify(payload),
   });
   st.sessionId = created.id;
+  st.silentTip = false;
 
   st.recording = true;
   $('recBtn').textContent = '结束录音并生成纪要';
@@ -697,6 +699,7 @@ function renderRt() {
 function rtFail(msg) {
   if (!rt.on) return;
   rt.on = false;
+  rt.failedAt = Date.now();
   rtStopCapture();
   if (st.recording) {
     $('liveBox').insertAdjacentHTML('afterbegin', `<div class="rt-note">${esc(msg)}，后续改回分段识别</div>`);
@@ -718,11 +721,16 @@ async function rtStop() {
 function beginSegment() {
   const mr = new MediaRecorder(st.stream, st.mime ? { mimeType: st.mime } : undefined);
   st.mr = mr;
+  // 这段录音开始时实时转写是否在跑：结束时 rt.on 可能已经被关掉，
+  // 但这一段其实是被实时识别覆盖过的，不能再送去分段识别（避免重复计费）。
+  mr.rtAtStart = !!rt.on;
+  mr.startedAt = Date.now();
   const chunks = [];
   mr.ondataavailable = (e) => { if (e.data && e.data.size > 0) chunks.push(e.data); };
   mr.onstop = () => {
     const blob = new Blob(chunks, { type: st.mime });
     if (blob.size > 400) {
+      blob.noasr = mr.rtAtStart && !(rt.failedAt && rt.failedAt >= mr.startedAt);
       st.queue.push(blob);
       pump();
     }
@@ -747,11 +755,16 @@ async function pump() {
       fd.append('file', blob, `part.${st.ext}`);
       fd.append('seq', String(st.seq++));
       fd.append('dur', String(SEG_MS / 1000));
-      // 实时转写已经在跑时，这段只留音频，不再重复调一次识别接口
-      fd.append('noasr', rt.on ? '1' : '0');
+      // 这段音频是被实时转写覆盖过的，就只留音频、不再重复调一次识别接口
+      fd.append('noasr', blob.noasr ? '1' : '0');
       try {
         const d = await api(`api/meetings/${st.sessionId}/chunk`, { method: 'POST', body: fd });
         if (d && typeof d.live_text === 'string') renderLive(d.live_text);
+        if (d && d.silent && !rt.on && !st.liveText && !st.silentTip) {
+          st.silentTip = true;
+          $('liveBox').innerHTML = '<span class="live-dot"></span>' +
+            '<span class="ph">这一段没检测到人声，已跳过识别（确认麦克风没被静音）</span>';
+        }
       } catch (e) {
         $('status').innerHTML = `<span class="timer">${mmss(st.seconds)}</span> · 录音中（有一段识别失败，不影响整体）`;
       }
