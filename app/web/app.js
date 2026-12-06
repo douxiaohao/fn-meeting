@@ -59,6 +59,99 @@ function esc(s) {
   ));
 }
 
+/* ---------- 纪要渲染 ---------- */
+/* 只覆盖纪要会用到的语法（标题/列表/粗体/行内代码）。
+   先把内容整体转义、再做标签替换，模型输出再怎么野也带不进 HTML。 */
+
+function mdInline(s) {
+  return esc(s)
+    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+    .replace(/`([^`]+)`/g, '<code>$1</code>');
+}
+
+function mdRender(src) {
+  const lines = String(src || '').replace(/\r\n?/g, '\n').split('\n');
+  const out = [];
+  let para = [];
+  let list = null;
+  let ptNo = 0;
+
+  const flushPara = () => {
+    if (!para.length) return;
+    out.push('<p>' + para.map(mdInline).join('<br>') + '</p>');
+    para = [];
+  };
+  const flushList = () => {
+    if (!list) return;
+    const hasCard = list.some((x) => x.card);
+    out.push('<ul class="md-list' + (hasCard ? ' pt-list' : '') + '">'
+      + list.map((x) => x.html).join('') + '</ul>');
+    list = null;
+    ptNo = 0;
+  };
+  const flushAll = () => { flushPara(); flushList(); };
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = String(lines[i]).replace(/\s+$/, '');
+    if (!line.trim()) { flushAll(); continue; }
+
+    const h = line.match(/^(#{1,6})\s+(.+)$/);
+    if (h) {
+      flushAll();
+      const lv = Math.min(h[1].length, 5);
+      const txt = h[2].trim();
+      /* 文档自带的一级标题与页面标题重复，不重复渲染 */
+      if (lv === 1 && /^(会议纪要|会议记录|会议摘要|纪要)$/.test(txt)) continue;
+      out.push('<div class="md-h lv' + lv + '">' + mdInline(txt) + '</div>');
+      continue;
+    }
+
+    const li = line.match(/^\s*[-*+]\s+(.+)$/);
+    if (li) {
+      flushPara();
+      if (!list) { list = []; ptNo = 0; }
+      const body = li[1];
+      const card = body.match(/^\*\*(.+?)\*\*\s*[：:]\s*([\s\S]*)$/);
+      if (card) {
+        ptNo += 1;
+        /* 长要点常把好几位发言人的话串成一大段：按句读拆开，一句一行 */
+        const txt = String(card[2]).trim();
+        let segs = [txt];
+        if (txt.length > 60) {
+          segs = [];
+          let buf = '';
+          for (const ch of txt) {
+            buf += ch;
+            if (ch === '。' || ch === '；' || ch === ';') { segs.push(buf); buf = ''; }
+          }
+          if (buf.trim()) segs.push(buf);
+          segs = segs.map((x) => x.trim().replace(/[；;]$/, '')).filter(Boolean);
+        }
+        const inner = segs
+          .map((x) => '<p>' + mdInline(x)
+            .replace(/^(说话人\s*\d+)/, '<span class="who">$1</span>') + '</p>')
+          .join('');
+        list.push({
+          card: true,
+          html: '<li class="pt"><div class="pt-h">'
+            + '<span class="pt-n">' + String(ptNo).padStart(2, '0') + '</span>'
+            + '<span class="pt-t">' + mdInline(card[1]) + '</span></div>'
+            + '<div class="pt-b">' + inner + '</div></li>',
+        });
+      } else {
+        list.push({ card: false, html: '<li>' + mdInline(body) + '</li>' });
+      }
+      continue;
+    }
+
+    /* 普通行：连续几行并成一段 */
+    flushList();
+    para.push(line.trim());
+  }
+  flushAll();
+  return out.join('');
+}
+
 function mmss(sec) {
   if (sec == null) return '';
   const m = Math.floor(sec / 60);
@@ -784,7 +877,7 @@ function renderDetail(m) {
   if (m.report) {
     html += `<div class="divider"></div>
       <h2 style="font-size:15px;margin:0 0 10px">会议纪要</h2>
-      <div class="report">${esc(m.report)}</div>`;
+      <div class="report">${mdRender(m.report)}</div>`;
   }
 
   /* 没有录音的记录（文本导入 / 腾讯会议）操作区单独给一份 */

@@ -111,7 +111,31 @@
     .modal-body { padding: 18px 20px; overflow-y: auto; }
     .kv { display: flex; flex-wrap: wrap; gap: 8px 18px; font-size: 12px; color: var(--muted);
       margin-bottom: 14px; }
-    .report { white-space: pre-wrap; line-height: 1.8; font-size: 13px; }
+    .report { line-height: 1.75; font-size: 13px; color: #2c3a4d; }
+    .report p { margin: 0 0 6px; }
+    .report p:last-child { margin-bottom: 0; }
+    .report strong { color: #17223a; font-weight: 600; }
+    .report code { background: #f2f4f7; border-radius: 4px; padding: 1px 4px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+    .report .md-h { font-weight: 700; color: var(--text); margin: 18px 0 9px; }
+    .report .md-h:first-child { margin-top: 0; }
+    .report .md-h.lv1, .report .md-h.lv2 { font-size: 14px; }
+    .report .md-h.lv3 { font-size: 13.5px; }
+    .report .md-h.lv4, .report .md-h.lv5 { font-size: 13px; color: #41546e; }
+    .report .md-list { margin: 0 0 9px; padding-left: 18px; }
+    .report .md-list > li { margin: 0 0 5px; }
+    .report .md-list > li::marker { color: #9bb0cc; }
+    .report .pt-list { list-style: none; padding: 0; margin: 2px 0 12px; }
+    .report .pt-list > li.pt { background: #f7f9fc; border: 1px solid #e8eef7;
+      border-left: 3px solid #b9cfe9; border-radius: 8px; padding: 10px 12px 8px; margin: 0 0 9px; }
+    .report .pt-h { display: flex; align-items: center; gap: 7px; margin-bottom: 6px;
+      font-weight: 700; font-size: 13px; color: #1b2b41; }
+    .report .pt-n { flex: none; font-size: 11px; font-weight: 700; color: var(--primary);
+      background: #e6f0fe; border-radius: 4px; padding: 1px 5px;
+      font-variant-numeric: tabular-nums; }
+    .report .pt-b p { margin: 0 0 4px; font-size: 12.5px; line-height: 1.7; color: #3d4d63; }
+    .report .pt-b .who { color: #5b7aa0; font-weight: 600; }
+    .report .pt-b p:last-child { margin-bottom: 0; }
     .seg { display: flex; gap: 10px; padding: 6px 0; border-bottom: 1px dashed #f0f1f3; font-size: 13px; }
     .seg .who { flex: 0 0 96px; color: var(--primary); font-size: 12px; font-weight: 600; }
     .seg .tm { color: var(--muted); font-size: 11px; }

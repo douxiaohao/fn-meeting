@@ -71,7 +71,34 @@
     .import-row > button { flex: 1; padding: 11px 0; text-align: center; }
     .hint { font-size: 12px; color: var(--muted); line-height: 1.6; margin: 8px 0 0; }
     textarea { resize: vertical; line-height: 1.6; }
-    .report { white-space: pre-wrap; font-size: 14px; line-height: 1.75; word-break: break-word; }
+    /* 纪要：结构化排版（标题 / 列表 / 要点卡片） */
+    .report { font-size: 14px; line-height: 1.72; word-break: break-word; color: #2c3a4d; }
+    .report p { margin: 0 0 7px; }
+    .report p:last-child { margin-bottom: 0; }
+    .report strong { color: #17223a; font-weight: 600; }
+    .report code { background: #f2f4f7; border-radius: 4px; padding: 1px 4px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; }
+    .report .md-h { font-weight: 700; color: var(--text); margin: 20px 0 10px; }
+    .report .md-h:first-child { margin-top: 0; }
+    .report .md-h.lv1, .report .md-h.lv2 { font-size: 15px; }
+    .report .md-h.lv3 { font-size: 14px; }
+    .report .md-h.lv4, .report .md-h.lv5 { font-size: 13px; color: #41546e; letter-spacing: .2px; }
+    .report .md-list { margin: 0 0 10px; padding-left: 18px; }
+    .report .md-list > li { margin: 0 0 6px; }
+    .report .md-list > li::marker { color: #9bb0cc; }
+    /* 「讨论要点」每条一张卡片：编号 + 名称一行，发言一句一行 */
+    .report .pt-list { list-style: none; padding: 0; margin: 2px 0 14px; }
+    .report .pt-list > li.pt { background: #f7f9fc; border: 1px solid #e8eef7;
+      border-left: 3px solid #b9cfe9; border-radius: 10px;
+      padding: 11px 13px 10px; margin: 0 0 10px; }
+    .report .pt-h { display: flex; align-items: center; gap: 7px; margin-bottom: 7px;
+      font-weight: 700; font-size: 14px; color: #1b2b41; line-height: 1.45; }
+    .report .pt-n { flex: none; font-size: 11px; font-weight: 700; color: var(--primary);
+      background: #e6f0fe; border-radius: 5px; padding: 1px 5px;
+      font-variant-numeric: tabular-nums; }
+    .report .pt-b p { margin: 0 0 5px; font-size: 13.5px; line-height: 1.7; color: #3d4d63; }
+    .report .pt-b .who { color: #5b7aa0; font-weight: 600; }
+    .report .pt-b p:last-child { margin-bottom: 0; }
     .hidden { display: none !important; }
     .btn-sm { padding: 8px 14px; font-size: 13px; border: 1px solid var(--border);
       border-radius: 8px; background: #fff; color: var(--text); cursor: pointer; font-family: inherit; }
