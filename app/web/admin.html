@@ -48,6 +48,8 @@
       font-size: 13px; background: #fff; color: var(--text); font-family: inherit; }
     input:focus, select:focus { outline: none; border-color: var(--primary); }
     input[type=date] { padding: 7px 8px; }
+    input[type=datetime-local] { padding: 7px 8px; min-width: 168px; }
+    .filters .tilde { align-self: center; color: #8a9099; }
     .grow { flex: 1; min-width: 180px; }
     button { cursor: pointer; font-family: inherit; }
     .btn { padding: 8px 14px; border-radius: 8px; border: 1px solid var(--border);
@@ -329,6 +331,19 @@
             <option value="1">成功</option>
             <option value="0">失败</option>
           </select>
+          <select id="aiFRange" title="快捷选择时间段">
+            <option value="">自定义时间</option>
+            <option value="today">今天</option>
+            <option value="yesterday">昨天</option>
+            <option value="24h">近 24 小时</option>
+            <option value="7d">近 7 天</option>
+            <option value="30d">近 30 天</option>
+            <option value="month">本月</option>
+          </select>
+          <input id="aiFFrom" type="datetime-local" step="60" title="开始时间（精确到分钟）">
+          <span class="tilde">~</span>
+          <input id="aiFTo" type="datetime-local" step="60" title="结束时间（精确到分钟，含该分钟）">
+          <button class="btn" id="aiFClear" title="清空时间段">清空</button>
           <select id="aiFTitle" style="max-width:260px">
             <option value="">全部会议</option>
           </select>

@@ -40,7 +40,7 @@ from urllib.error import HTTPError, URLError
 
 # ---------------- 路径与配置 ----------------
 
-VERSION = "1.8.0"
+VERSION = "1.8.1"
 
 APP_PORT = int(os.environ.get("APP_PORT", "12770"))
 WEBROOT = Path(os.environ.get("WEBROOT", "./web")).resolve()
@@ -3059,6 +3059,30 @@ class Handler(BaseHTTPRequestHandler):
         if days > 0:
             conds.append("a.ts>=?")
             args.append(int(time.time()) - days * 86400)
+
+        # 时间段（精确到分钟）：前端按浏览器本地时区换算成时间戳再传上来，
+        # 服务端只做数值比较 —— 免得 NAS 与手机/电脑时区不同时差出几个小时。
+        def ts_arg(key: str) -> int | None:
+            raw = one(key)
+            if not raw:
+                return None
+            try:
+                v = int(float(raw))
+            except ValueError:
+                return None
+            return v if v > 0 else None
+
+        ts_from = ts_arg("ts_from")
+        ts_to = ts_arg("ts_to")
+        if ts_from is not None and ts_to is not None and ts_from > ts_to:
+            ts_from, ts_to = ts_to, ts_from
+        if ts_from is not None:
+            conds.append("a.ts>=?")
+            args.append(ts_from)
+        if ts_to is not None:
+            conds.append("a.ts<=?")
+            args.append(ts_to)
+
         kw = one("q")
         if kw:
             like = f"%{kw}%"
@@ -3102,6 +3126,8 @@ class Handler(BaseHTTPRequestHandler):
             "size": size,
             "pages": max(1, (total + size - 1) // size),
             "cost": round(float(agg["cost"] or 0), 6),
+            "ts_from": ts_from,
+            "ts_to": ts_to,
             "kind_labels": self.AI_KIND_LABEL,
             "items": [dict(r) for r in rows],
         })

@@ -919,6 +919,29 @@ async function loadAiTitles() {
   sel.value = keep;
 }
 
+/* 时间段（精确到分钟）：浏览器里按本地时区换算成时间戳传给后端，
+   NAS 与手机/电脑时区不一致也不会差几个小时。datetime-local 的值形如 2026-12-06T20:15。 */
+function aiPad2(n) { return String(n).padStart(2, '0'); }
+
+function aiInputOf(ts) {
+  const d = new Date(ts * 1000);
+  return `${d.getFullYear()}-${aiPad2(d.getMonth() + 1)}-${aiPad2(d.getDate())}`
+    + `T${aiPad2(d.getHours())}:${aiPad2(d.getMinutes())}`;
+}
+
+function aiRangeParams() {
+  const f = $('aiFFrom') ? $('aiFFrom').value : '';
+  const t = $('aiFTo') ? $('aiFTo').value : '';
+  let from = f ? Math.floor(new Date(f).getTime() / 1000) : null;
+  let to = t ? Math.floor(new Date(t).getTime() / 1000) : null;
+  if (from !== null && isNaN(from)) from = null;
+  if (to !== null && isNaN(to)) to = null;
+  // 选到某一分钟就把整分钟算进去（20:15 ~ 20:15 也能查到 20:15:30 的记录）
+  if (to !== null) to += 59;
+  if (from !== null && to !== null && from > to) { const x = from; from = to; to = x; }
+  return { from, to };
+}
+
 async function loadAiCalls() {
   const tbody = $('aiRows');
   tbody.innerHTML = '<tr><td colspan="9" style="color:#8a9099">加载中…</td></tr>';
@@ -931,6 +954,9 @@ async function loadAiCalls() {
   if (okv) q.set('ok', okv);
   if (mid) q.set('meeting_id', mid);
   if (kw) q.set('q', kw);
+  const rg = aiRangeParams();
+  if (rg.from !== null) q.set('ts_from', String(rg.from));
+  if (rg.to !== null) q.set('ts_to', String(rg.to));
   q.set('page', String(ai.page));
   q.set('size', String(ai.size));
   let d;
@@ -967,7 +993,7 @@ async function loadAiCalls() {
   }
   $('aiPagerInfo').textContent = d.total
     ? `共 ${d.total} 条 · 第 ${d.page}/${d.pages} 页 · 合计 ${fmtMoney(d.cost)}`
-    : '共 0 条';
+    : (rg.from !== null || rg.to !== null ? '该时间段内没有调用记录' : '共 0 条');
   $('aiPrev').disabled = d.page <= 1;
   $('aiNext').disabled = d.page >= d.pages;
 }
@@ -981,6 +1007,42 @@ $('aiFTitle').onchange = () => { ai.page = 1; loadAiCalls(); };
 $('aiFq').addEventListener('keydown', (ev) => {
   if (ev.key === 'Enter') { ai.page = 1; loadAiCalls(); }
 });
+
+/* 快捷时间段：填进两个输入框（用户能直接看见、也能再改），查询仍走同一套参数 */
+$('aiFRange').onchange = () => {
+  const v = $('aiFRange').value;
+  if (!v) return;
+  const now = Math.floor(Date.now() / 1000);
+  const d0 = new Date(); d0.setHours(0, 0, 0, 0);
+  const mid0 = Math.floor(d0.getTime() / 1000);
+  let from = mid0;
+  let to = now;
+  if (v === 'yesterday') { from = mid0 - 86400; to = mid0 - 1; }
+  else if (v === '24h') { from = now - 86400; }
+  else if (v === '7d') { from = now - 7 * 86400; }
+  else if (v === '30d') { from = now - 30 * 86400; }
+  else if (v === 'month') {
+    from = Math.floor(new Date(d0.getFullYear(), d0.getMonth(), 1).getTime() / 1000);
+  }
+  $('aiFFrom').value = aiInputOf(from);
+  $('aiFTo').value = aiInputOf(to);
+  ai.page = 1;
+  loadAiCalls();
+};
+
+$('aiFFrom').onchange = $('aiFTo').onchange = () => {
+  $('aiFRange').value = '';   // 手工改过就不再是快捷区间了
+  ai.page = 1;
+  loadAiCalls();
+};
+
+$('aiFClear').onclick = () => {
+  $('aiFFrom').value = '';
+  $('aiFTo').value = '';
+  $('aiFRange').value = '';
+  ai.page = 1;
+  loadAiCalls();
+};
 $('aiPageSize').onchange = () => {
   ai.size = Number($('aiPageSize').value) || 20;
   ai.page = 1;
