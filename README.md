@@ -415,6 +415,15 @@ access token 6 小时、refresh token 30 天，**每次调用自动续期**，�
   「引用次数」由 `speaker_use_counts()` 扫会议 `speaker_map` 统计（不是 SQL LIKE，避免「李」算进「李四」）。
   页面隐藏用户列，点姓名展开模版行；删除支持 `{id}` 删单份、`{owner_uid,name}` 删整组，
   都会先调 `VoicePrintDelete` 删云端（失败不阻断本地删除，但会在提示里说明）。
+- 纪要 / 逐字稿人工校对（1.10.0）：`POST /api/meetings/<id>/update` 现在也接受
+  `report`（整篇替换）与 `transcript_edits: [{i, text} | {i, del: true}]`；`i` 是
+  `parse_transcript_lines()` 的口径（去掉空行后的行号），`apply_transcript_edits()` 只替换
+  方括号前缀之后的正文，时间戳一律保留——声纹切样本、录音定位都靠它。也兼容直接传
+  `transcript` 全文。新增两列 `report_edited_at` / `transcript_edited_at`（界面上标「已人工修改」），
+  AI 重新生成纪要时会把 `report_edited_at` 归零，避免把机器版说成人工改过。
+  状态守卫：`pending/transcribing/summarizing` 拒绝改纪要或逐字稿（后台线程会覆盖），
+  `recording` 只拒绝改逐字稿（分片还在往末尾追加，按行号改会错位）。
+  前端 `renderDetail` 只在 `done/failed` 时给编辑入口；编辑态用 `st.editing` 挡住 4 秒轮询的重绘。
 - 声纹入库只认人工动作（1.9.0）：`process_meeting` 识别完只 `record_vp_matches()`，不再调
   `enroll_meeting_speakers`；`_retry_voiceprint` 同样只补名字和流水。保存说话人时前端多传一个
   `speaker_enroll: {spk: {name, mode}}`（`new` = 名字框里新起的名，`pick` = 从声纹库下拉选的），

@@ -154,6 +154,27 @@
     .spk-row input[type="checkbox"] { flex: 0 0 auto; width: 16px; height: 16px;
       padding: 0; margin: 0; accent-color: var(--primary); }
     .btn-sm:disabled, .btn:disabled { opacity: .45; cursor: not-allowed; }
+    /* 纪要 / 逐字稿的人工校对 */
+    .sec-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+    .sec-head h2 { font-size: 15px; margin: 0; }
+    .edited-tag { font-size: 11px; color: #a86400; background: #fff7e6; border: 1px solid #ffe3b3;
+      border-radius: 10px; padding: 1px 8px; white-space: nowrap; }
+    .sec-head .edited-tag, summary .edited-tag { margin-left: auto; }
+    summary .edited-tag { margin-left: 6px; }
+    .btn-xs { padding: 3px 9px; font-size: 12px; border: 1px solid var(--border);
+      border-radius: 6px; background: #fff; color: var(--text); cursor: pointer; }
+    .btn-xs.danger { color: var(--danger); border-color: #f5c2c7; }
+    .btn-xs:disabled { opacity: .45; cursor: not-allowed; }
+    #reportText { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 13px; line-height: 1.7; background: #fbfcfe; }
+    .seg-edit { border-bottom: 1px dashed #eceff3; padding: 8px 0; }
+    .seg-edit.del { opacity: .55; background: #fff7f7; }
+    .seg-edit.del textarea { text-decoration: line-through; }
+    .seg-edit .se-head { display: flex; align-items: center; gap: 8px; margin-bottom: 5px; }
+    .seg-edit .se-who { font-size: 12px; color: var(--primary); font-weight: 600; }
+    .seg-edit .se-tm { font-size: 11px; color: var(--muted); }
+    .seg-edit .se-del { margin-left: auto; }
+    .seg-edit textarea { font-size: 13px; line-height: 1.65; padding: 8px 10px; min-height: 40px; }
     .divider { height: 1px; background: var(--border); margin: 16px 0; }
     details > summary { font-size: 13px; color: var(--muted); cursor: pointer; }
   </style>

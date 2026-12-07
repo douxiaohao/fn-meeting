@@ -153,6 +153,15 @@ function mdRender(src) {
   return out.join('');
 }
 
+/* 编辑留痕的时间：12-07 11:32 */
+function fmtWhen(ts) {
+  if (!ts) return '';
+  const d = new Date(Number(ts) * 1000);
+  if (isNaN(d.getTime())) return '';
+  const p = (n) => String(n).padStart(2, '0');
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
 function mmss(sec) {
   if (sec == null) return '';
   const m = Math.floor(sec / 60);
@@ -911,7 +920,8 @@ async function refreshDetail() {
     st.current.spk_auto !== m.spk_auto ||
     st.current.transcript !== m.transcript;
   st.current = m;
-  if (changed) renderDetail(m);
+  // 正在手工编辑纪要 / 逐字稿时不要重绘，否则轮询会把用户还没保存的内容冲掉
+  if (changed && !st.editing) renderDetail(m);
 }
 
 async function pollDetail() {
@@ -949,6 +959,9 @@ function renderDetail(m) {
   try { sm = JSON.parse(m.speaker_map || '{}') || {}; } catch (e) { sm = {}; }
   const segs = groupSegments(m.segments || []);
   const spks = [...new Set((m.segments || []).filter((s) => s.spk != null).map((s) => s.spk))].sort((a, b) => a - b);
+
+  // 只有处理结束（或失败）的记录才允许人工校对：识别/生成中会被后台覆盖，边录边传还会错位
+  const editable = m.status === 'done' || m.status === 'failed';
 
   const statusText = {
     recording: '这段录音还没结束（可能中途关掉了页面）。可以点下方「结束并生成纪要」继续处理。',
@@ -1024,11 +1037,23 @@ function renderDetail(m) {
       </div>`;
   }
 
-  /* 纪要 */
+  /* 纪要（可人工校对：改错别字、删多余段落） */
   if (m.report) {
     html += `<div class="divider"></div>
-      <h2 style="font-size:15px;margin:0 0 10px">会议纪要</h2>
-      <div class="report">${mdRender(m.report)}</div>`;
+      <div class="sec-head">
+        <h2>会议纪要</h2>
+        ${editable ? '<button class="btn-sm" data-act="edit-report">编辑纪要</button>' : ''}
+        ${m.report_edited_at ? `<span class="edited-tag" title="AI 生成后又被人工修改过">已人工修改 ${fmtWhen(m.report_edited_at)}</span>` : ''}
+      </div>
+      <div class="report" id="reportView">${mdRender(m.report)}</div>
+      <div id="reportEdit" class="hidden">
+        <textarea id="reportText" rows="18" spellcheck="false" placeholder="按 Markdown 写，# 是标题，- 是列表"></textarea>
+        <div class="row wrap" style="margin-top:8px">
+          <button class="btn-sm primary" data-act="save-report">保存纪要</button>
+          <button class="btn-sm" data-act="cancel-edit">取消</button>
+          <span style="font-size:12px;color:var(--muted)">支持 Markdown：# 标题、- 列表、**粗体**；清空一行再删掉就是删除该段。</span>
+        </div>
+      </div>`;
   }
 
   /* 没有录音的记录（文本导入 / 腾讯会议）操作区单独给一份 */
@@ -1125,21 +1150,31 @@ function renderDetail(m) {
       ${spks.length > 1 ? '<div class="spk-hint" style="margin-top:6px">同一个人被拆成两个时，勾选这两行再点「合并选中」，编号会自动重排并从「说话人1」开始。</div>' : ''}`;
   }
 
-  /* 逐字稿 / 导入原文 */
+  /* 逐字稿 / 导入原文（可人工校对：逐段改错别字、删掉不需要的段落） */
   if (segs.length) {
     const isText = src === 'text';
+    const rows = segs.map((s) => {
+      if (s.kind === 'note') {
+        return `<div class="seg"><div class="who"></div>`
+          + `<div class="txt" style="color:var(--muted)">${esc(s.text)}</div></div>`;
+      }
+      return `<div class="seg">
+        <div class="who">${esc(speakerName(sm, s.spk))}<div class="tm">${mmss(s.start)}</div></div>
+        <div class="txt">${esc(s.text)}</div>
+      </div>`;
+    }).join('');
     html += `<div class="divider"></div>
-      <details ${m.report ? '' : 'open'}>
-        <summary>${isText ? '查看导入原文' : '查看逐字稿'}（${segs.length} ${isText ? '行' : '段'}）</summary>
-        <div style="margin-top:10px">
-          ${segs.map((s) => {
-            if (s.kind === 'note') return `<div class="seg"><div class="who"></div><div class="txt" style="color:var(--muted)">${esc(s.text)}</div></div>`;
-            return `<div class="seg">
-              <div class="who">${esc(speakerName(sm, s.spk))}<div class="tm">${mmss(s.start)}</div></div>
-              <div class="txt">${esc(s.text)}</div>
-            </div>`;
-          }).join('')}
-        </div>
+      <details ${m.report ? '' : 'open'} id="segBox">
+        <summary>${isText ? '查看导入原文' : '查看逐字稿'}（${segs.length} ${isText ? '行' : '段'}）${
+          m.transcript_edited_at
+            ? ` <span class="edited-tag" title="这份内容被人工修改过 ${esc(fmtWhen(m.transcript_edited_at))}">已人工修改</span>`
+            : ''}</summary>
+        ${editable ? `<div class="row wrap" id="segTool" style="margin:10px 0 0">
+          <button class="btn-sm" data-act="edit-transcript">编辑${isText ? '原文' : '逐字稿'}</button>
+          <span style="font-size:12px;color:var(--muted)">可以逐段改错别字、删掉不需要的段落；录音与说话人不受影响。</span>
+        </div>` : ''}
+        <div id="segView" style="margin-top:8px">${rows}</div>
+        <div id="segEdit" class="hidden"></div>
       </details>`;
   }
 
@@ -1164,6 +1199,75 @@ function renderDetail(m) {
 
   // 载入本人声纹库里的人名，供输入框联想（1.5.0 起按登录账号存，不分项目）
   loadSpeakerOptions();
+}
+
+/* 详情页临时提示（几秒后自己消失） */
+function flashNote(text, ms) {
+  const body = $('detailBody');
+  if (!body) return;
+  const tip = document.createElement('div');
+  tip.className = 'rt-note';
+  tip.textContent = text;
+  body.prepend(tip);
+  setTimeout(() => tip.remove(), ms || 6000);
+}
+
+/* 逐字稿编辑：按「识别行」逐段给文本框，可改字、可整段删除。
+   行的下标和后端 parse_transcript_lines 一致，保存只发改动过的那几行。 */
+function openSegEditor() {
+  const m = st.current;
+  const box = $('segEdit');
+  const view = $('segView');
+  if (!m || !box || !view) return;
+  const segs = m.segments || [];
+  const sm = parseMap(m);
+  const segBox = $('segBox');
+  if (segBox) segBox.open = true;
+
+  box.innerHTML = segs.map((s, i) => {
+    const who = s.spk == null ? '非发言行' : speakerName(sm, s.spk);
+    const tm = s.start == null ? '' : mmss(s.start);
+    return `<div class="seg-edit" data-i="${i}">
+      <div class="se-head">
+        <span class="se-who">${esc(who)}</span>
+        ${tm ? `<span class="se-tm">${tm}</span>` : ''}
+        <button class="btn-xs danger se-del">删除这段</button>
+      </div>
+      <textarea rows="2" spellcheck="false"></textarea>
+    </div>`;
+  }).join('');
+
+  box.querySelectorAll('.seg-edit').forEach((row) => {
+    const i = Number(row.dataset.i);
+    const ta = row.querySelector('textarea');
+    const text = String((segs[i] || {}).text || '');
+    ta.value = text;
+    // 先按字数给个大致高度，长段落不用每条都拖
+    const lines = Math.min(9, Math.max(2, Math.ceil(text.length / 40)));
+    ta.rows = lines;
+    const del = row.querySelector('.se-del');
+    del.addEventListener('click', () => {
+      const on = row.classList.toggle('del');
+      del.textContent = on ? '撤销删除' : '删除这段';
+      ta.disabled = on;
+    });
+  });
+
+  box.insertAdjacentHTML('beforeend', `
+    <div class="row wrap" style="margin-top:10px">
+      <button class="btn-sm primary" data-act="save-transcript">保存逐字稿</button>
+      <button class="btn-sm" data-act="cancel-edit">取消</button>
+      <span style="font-size:12px;color:var(--muted)">
+        按识别行展开（平时显示时，同一人连续说的话会合并成一段）。点「删除这段」整段去掉，
+        再点一次撤销；把文字清空也等于删除。时间戳与说话人保留，录音回放和声纹都不受影响。
+      </span>
+    </div>`);
+
+  view.classList.add('hidden');
+  box.classList.remove('hidden');
+  const tool = $('segTool');
+  if (tool) tool.classList.add('hidden');   // 编辑中不再显示「编辑」按钮，免得点第二次丢掉改动
+  st.editing = 'transcript';
 }
 
 async function loadSpeakerOptions() {
@@ -1233,6 +1337,108 @@ $('detailBody').addEventListener('click', async (e) => {
     } finally {
       btn.disabled = false;
     }
+    return;
+  }
+
+  if (act === 'edit-report') {
+    const view = $('reportView');
+    const box = $('reportEdit');
+    const ta = $('reportText');
+    if (!view || !box || !ta) return;
+    ta.value = st.current.report || '';
+    view.classList.add('hidden');
+    box.classList.remove('hidden');
+    st.editing = 'report';
+    // 长纪要给个够用的高度，省得一开始就在小框里滚
+    ta.style.height = 'auto';
+    ta.style.height = `${Math.min(560, Math.max(240, ta.scrollHeight + 10))}px`;
+    ta.focus();
+    return;
+  }
+
+  if (act === 'save-report') {
+    const ta = $('reportText');
+    if (!ta) return;
+    const text = (ta.value || '').trim();
+    if (!text) {
+      alert('纪要不能存成空的；如果不想要这份纪要，先点「取消」。');
+      return;
+    }
+    btn.disabled = true;
+    btn.textContent = '保存中…';
+    try {
+      const m = await api(`api/meetings/${id}/update`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ report: text }),
+      });
+      st.editing = '';
+      st.current = m;
+      renderDetail(m);
+      flashNote('纪要已保存（人工修改）。下载会议纪要拿到的也是这一版。');
+    } catch (err) {
+      alert('保存失败：' + err.message);
+      btn.disabled = false;
+      btn.textContent = '保存纪要';
+    }
+    return;
+  }
+
+  if (act === 'edit-transcript') {
+    openSegEditor();
+    return;
+  }
+
+  if (act === 'save-transcript') {
+    const rows = [...document.querySelectorAll('#segEdit .seg-edit')];
+    const segs = st.current.segments || [];
+    const edits = [];
+    rows.forEach((row) => {
+      const i = Number(row.dataset.i);
+      const ta = row.querySelector('textarea');
+      const orig = String((segs[i] || {}).text || '').trim();
+      const text = ((ta && ta.value) || '').trim();
+      if (row.classList.contains('del') || !text) {
+        if (orig) edits.push({ i, del: true });
+        return;
+      }
+      if (text !== orig) edits.push({ i, text });
+    });
+    if (!edits.length) {
+      flashNote('没有改动，不用保存。');
+      return;
+    }
+    if (rows.length && edits.filter((e) => e.del).length === rows.length) {
+      if (!confirm('这样会把整份逐字稿清空（纪要还在，但之后无法按原文重新生成）。确定？')) return;
+    }
+    const gone = edits.filter((e) => e.del).length;
+    const kept = edits.length - gone;
+    btn.disabled = true;
+    btn.textContent = '保存中…';
+    try {
+      const m = await api(`api/meetings/${id}/update`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ transcript_edits: edits }),
+      });
+      st.editing = '';
+      st.current = m;
+      renderDetail(m);
+      flashNote(`逐字稿已保存：改 ${kept} 段、删 ${gone} 段。`
+        + (m.report && (kept + gone)
+          ? ' 纪要是按修改前的内容生成的，需要的话点上面「重新生成纪要」按新逐字稿重写一遍。' : ''),
+      10000);
+    } catch (err) {
+      alert('保存失败：' + err.message);
+      btn.disabled = false;
+      btn.textContent = '保存逐字稿';
+    }
+    return;
+  }
+
+  if (act === 'cancel-edit') {
+    st.editing = '';
+    renderDetail(st.current);
     return;
   }
 

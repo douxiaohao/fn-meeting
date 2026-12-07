@@ -40,7 +40,7 @@ from urllib.error import HTTPError, URLError
 
 # ---------------- 路径与配置 ----------------
 
-VERSION = "1.9.0"
+VERSION = "1.10.0"
 
 APP_PORT = int(os.environ.get("APP_PORT", "12770"))
 WEBROOT = Path(os.environ.get("WEBROOT", "./web")).resolve()
@@ -755,6 +755,10 @@ def init_db() -> None:
             ("source_ref", "TEXT NOT NULL DEFAULT ''"),
             ("todos", "TEXT NOT NULL DEFAULT '[]'"),
             ("parties", "TEXT NOT NULL DEFAULT ''"),
+            # 1.10.0：人工校对留痕。纪要 / 逐字稿被改过之后打个时间戳，
+            # 界面上标「已人工修改」，也能看出这份纪要不是 AI 原样产出的。
+            ("report_edited_at", "INTEGER NOT NULL DEFAULT 0"),
+            ("transcript_edited_at", "INTEGER NOT NULL DEFAULT 0"),
         ):
             if col not in cols:
                 conn.execute(f"ALTER TABLE meetings ADD COLUMN {col} {ddl}")
@@ -2029,8 +2033,9 @@ def regenerate_report(meeting_id: str) -> bool:
         sm = {}
     report = summarize(apply_speaker_names(transcript, sm), action="重写纪要")
     with db_connect() as conn:
-        conn.execute("UPDATE meetings SET report=?, status='done', error='' WHERE id=?",
-                     (report, meeting_id))
+        # AI 重写完就是「机器版」了，人工修改标记要清掉
+        conn.execute("UPDATE meetings SET report=?, report_edited_at=0, status='done',"
+                     " error='' WHERE id=?", (report, meeting_id))
     return True
 
 
@@ -2362,7 +2367,8 @@ def process_meeting(meeting_id: str, audio_path: Path) -> None:
                        (json.dumps(vp_debug, ensure_ascii=False), meeting_id))
 
         report = summarize(apply_speaker_names(transcript, speaker_map))
-        set_status("UPDATE meetings SET report=?, status='done' WHERE id=?", (report, meeting_id))
+        set_status("UPDATE meetings SET report=?, report_edited_at=0, status='done'"
+                   " WHERE id=?", (report, meeting_id))
 
         # 1.9.0：自动命中只留痕（供后台「最后会议 / 会议追溯 / 相似度」），不再追加模版。
         # 都能认出来了，再存一份只是白占云端名额；模版只由人工命名 / 从声纹库选择产生。
@@ -2447,6 +2453,46 @@ def parse_multipart(body: bytes, content_type: str):
 
 MEETING_RE = re.compile(r"/api/meetings/([0-9a-f\-]{36})")
 MEETING_ACTION_RE = re.compile(r"/api/meetings/([0-9a-f\-]{36})/(update|resummarize|chunk|finish|live|vp-retry|merge-speakers)")
+
+
+def apply_transcript_edits(transcript: str, edits: list) -> str:
+    """按「第几行」改写逐字稿，用于会议详情里的人工校对（改错别字、删掉废话）。
+
+    下标口径与 parse_transcript_lines 完全一致：都是「去掉空行后」的行序号，
+    所以前端拿到的 segments 下标可以直接用。edits: [{"i": 3, "text": "新文字"}]
+    或 [{"i": 5, "del": true}]；text 为空等同于删除。
+
+    只替换方括号前缀（时间/说话人）之后的正文，时间轴一律保留 —— 声纹取音频
+    样本、录音回放定位都靠这些时间戳，改字不该把它们弄丢。
+    """
+    raw_lines = [ln for ln in (transcript or "").splitlines() if ln.strip()]
+    if not isinstance(edits, list):
+        return transcript or ""
+    plan: dict[int, dict] = {}
+    for e in edits:
+        if not isinstance(e, dict):
+            continue
+        try:
+            i = int(e.get("i"))
+        except (TypeError, ValueError):
+            continue
+        if 0 <= i < len(raw_lines):
+            plan[i] = e
+
+    out: list[str] = []
+    for i, raw in enumerate(raw_lines):
+        e = plan.get(i)
+        if e is None:
+            out.append(raw)
+            continue
+        if e.get("del"):
+            continue
+        text = str(e.get("text") or "").strip()
+        if not text:
+            continue
+        m = re.match(r"^(\[[^\]]*\]\s*)(.*)$", raw.strip())
+        out.append((m.group(1) + text) if m else text)
+    return "\n".join(out)
 
 
 def parse_transcript_lines(transcript: str):
@@ -3711,6 +3757,42 @@ class Handler(BaseHTTPRequestHandler):
             sets.append("speaker_map=?")
             args.append(json.dumps(clean, ensure_ascii=False))
 
+        # 1.10.0：人工校对。纪要整篇替换；逐字稿支持两种写法——
+        # transcript 直接给全文，或 transcript_edits 只给「第几行改成什么/删掉」，
+        # 后者更省流量，也不会因为前端重新拼装而丢时间戳。
+        if "report" in payload and payload["report"] is not None:
+            if row["status"] in ("pending", "transcribing", "summarizing"):
+                return self._send_json(
+                    {"detail": "正在识别/生成纪要，等它跑完再改，不然会被覆盖"}, 409)
+            report_text = str(payload["report"]).replace("\r\n", "\n")
+            if len(report_text) > 200_000:
+                return self._send_json({"detail": "纪要太长（上限 20 万字），请分批修改"}, 400)
+            sets.append("report=?")
+            args.append(report_text.strip())
+            sets.append("report_edited_at=?")
+            args.append(int(time.time()))
+
+        transcript_new: str | None = None
+        if "transcript" in payload and payload["transcript"] is not None:
+            transcript_new = str(payload["transcript"]).replace("\r\n", "\n")
+        elif isinstance(payload.get("transcript_edits"), list):
+            transcript_new = apply_transcript_edits(
+                row["transcript"] or "", payload.get("transcript_edits") or [])
+        if transcript_new is not None:
+            if len(transcript_new) > 4_000_000:
+                return self._send_json({"detail": "逐字稿太长，无法保存"}, 400)
+            if row["status"] in ("pending", "transcribing", "summarizing"):
+                return self._send_json(
+                    {"detail": "这条记录正在识别/生成纪要，处理完再改逐字稿，否则会被覆盖"}, 409)
+            if row["status"] == "recording":
+                # 边录边传的分片还在往逐字稿末尾追加，按行号改会错位
+                return self._send_json(
+                    {"detail": "这段录音还没结束，分片仍在追加；先「结束并生成纪要」再改逐字稿"}, 409)
+            sets.append("transcript=?")
+            args.append(transcript_new)
+            sets.append("transcript_edited_at=?")
+            args.append(int(time.time()))
+
         if not sets:
             return self._send_json({"detail": "没有要修改的字段"}, 400)
 
@@ -3983,8 +4065,8 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 report = summarize_by_source(text, source, action="重新生成纪要")
                 with db_connect() as conn:
-                    conn.execute("UPDATE meetings SET report=?, status='done' WHERE id=?",
-                                 (report, meeting_id))
+                    conn.execute("UPDATE meetings SET report=?, report_edited_at=0,"
+                                 " status='done' WHERE id=?", (report, meeting_id))
             except Exception as e:  # noqa: BLE001
                 with db_connect() as conn:
                     conn.execute("UPDATE meetings SET status='failed', error=? WHERE id=?",
@@ -4250,8 +4332,9 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 report = summarize_by_source(text, source, action="文本导入生成纪要")
                 with db_connect() as conn:
-                    conn.execute("UPDATE meetings SET report=?, status='done', error='' "
-                                 "WHERE id=?", (report, meeting_id))
+                    conn.execute("UPDATE meetings SET report=?, report_edited_at=0,"
+                                 " status='done', error='' WHERE id=?",
+                                 (report, meeting_id))
             except Exception as e:  # noqa: BLE001
                 print(f"[import_text] {meeting_id} failed: {e}", flush=True)
                 traceback.print_exc()
