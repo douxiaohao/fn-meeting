@@ -138,6 +138,40 @@
     .report .pt-b p { margin: 0 0 4px; font-size: 12.5px; line-height: 1.7; color: #3d4d63; }
     .report .pt-b .who { color: #5b7aa0; font-weight: 600; }
     .report .pt-b p:last-child { margin-bottom: 0; }
+    /* 腾讯会议同步的长文：还原成 分节 / 分条 / 要点 三层 */
+    .report .rep-ol { margin: 2px 0 2px; }
+    .report .rep-sec { display: flex; align-items: baseline; gap: 8px;
+      margin: 17px 0 9px; padding-bottom: 6px; border-bottom: 1px solid #eef2f8;
+      font-size: 14px; font-weight: 700; color: #17223a; line-height: 1.5; }
+    .report .rep-sec:first-child { margin-top: 4px; }
+    .report .rep-sec-n { flex: none; font-size: 10.5px; font-weight: 700; color: #fff;
+      background: var(--primary); border-radius: 4px; padding: 0 5px; line-height: 1.65;
+      position: relative; top: -1px; }
+    .report .rep-sec-t { flex: 1 1 auto; min-width: 0; }
+    .report .rep-sec-t:empty { display: none; }
+    .report .rep-sub { display: flex; align-items: baseline; gap: 7px;
+      margin: 11px 0 5px; font-size: 13px; font-weight: 600; color: #2f4763; }
+    .report .rep-sub-n { flex: none; font-size: 11px; font-weight: 700; color: var(--primary);
+      background: #e8f0fe; border-radius: 4px; padding: 0 5px;
+      font-variant-numeric: tabular-nums; }
+    .report .rep-sub-t { flex: 1 1 auto; min-width: 0; }
+    .report .rep-items { list-style: none; margin: 0 0 7px; padding: 0; }
+    .report .rep-items > li { position: relative; padding-left: 13px; margin: 0 0 6px;
+      font-size: 12.5px; line-height: 1.75; color: #3d4d63; }
+    .report .rep-items > li:last-child { margin-bottom: 4px; }
+    .report .rep-items > li::before { content: ""; position: absolute; left: 3px; top: .66em;
+      width: 4px; height: 4px; border-radius: 50%; background: #b9cfe9; }
+    .report .rep-k { color: #1b2b41; font-weight: 600; }
+    .report .rep-v { color: #3d4d63; }
+    .report .rep-p { margin: 0 0 6px; font-size: 12.5px; line-height: 1.75; color: #3d4d63; }
+    /* 会议概览：一行一段的小表 */
+    .report .rep-meta { margin: 0 0 9px; padding: 9px 11px; background: #f7f9fc;
+      border: 1px solid #e8eef7; border-radius: 9px; }
+    .report .rep-row { display: flex; gap: 10px; align-items: baseline;
+      font-size: 12.5px; line-height: 1.7; margin: 0 0 4px; }
+    .report .rep-row:last-child { margin-bottom: 0; }
+    .report .rep-rk { flex: none; width: 4.6em; color: #7b8ca3; }
+    .report .rep-rv { flex: 1 1 auto; min-width: 0; color: #2c3a4d; }
     .seg { display: flex; gap: 10px; padding: 6px 0; border-bottom: 1px dashed #f0f1f3; font-size: 13px; }
     .seg .who { flex: 0 0 96px; color: var(--primary); font-size: 12px; font-weight: 600; }
     .seg .tm { color: var(--muted); font-size: 11px; }
@@ -646,13 +680,18 @@
       var p = location.pathname;
       var i = p.indexOf('/app/fn-meeting');
       var base = i === 0 ? '/app/fn-meeting/' : (p.replace(/[^/]*$/, '') || '/');
-      var s = document.createElement('script');
-      s.src = base + 'admin.js';
-      s.onerror = function () {
-        document.body.insertAdjacentHTML('afterbegin',
-          '<div style="padding:16px;color:#e34d59">admin.js 加载失败，请刷新重试</div>');
-      };
-      document.head.appendChild(s);
+      /* 纪要渲染在 report-md.js 里，首页与后台共用，必须先加载 */
+      function load(src, next) {
+        var s = document.createElement('script');
+        s.src = base + src;
+        s.onerror = function () {
+          document.body.insertAdjacentHTML('afterbegin',
+            '<div style="padding:16px;color:#e34d59">' + src + ' 加载失败，请刷新重试</div>');
+        };
+        if (next) s.onload = next;
+        document.head.appendChild(s);
+      }
+      load('report-md.js', function () { load('admin.js'); });
     })();
   </script>
 </body>

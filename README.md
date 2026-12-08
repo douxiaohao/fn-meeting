@@ -34,6 +34,7 @@ fn-meeting/
 │   ├── bin/ffmpeg           # 静态 ffmpeg（x86_64，用于长录音压缩/切片）
 │   ├── bin/FFMPEG-GPLv3.txt
 │   ├── web/                 # 前端（相对路径，适配网关子路径）
+│   │   ├── report-md.js             # 纪要渲染（首页与后台共用一份）
 │   │   ├── index.html/app.js        # 会议首页：录音、实时上屏、历史、详情
 │   │   └── admin.html/admin.js      # 管理后台：概览、全量检索、参数、声纹库
 │   └── ui/config            # gatewayPrefix + gatewaySocket 入口
@@ -415,6 +416,16 @@ access token 6 小时、refresh token 30 天，**每次调用自动续期**，�
   「引用次数」由 `speaker_use_counts()` 扫会议 `speaker_map` 统计（不是 SQL LIKE，避免「李」算进「李四」）。
   页面隐藏用户列，点姓名展开模版行；删除支持 `{id}` 删单份、`{owner_uid,name}` 删整组，
   都会先调 `VoicePrintDelete` 删云端（失败不阻断本地删除，但会在提示里说明）。
+- 纪要排版还原（1.10.1）：腾讯会议同步过来的「主要内容」是元宝纪要的原样文本，
+  `一、` 分节、`1.` 分条、`标签：说明` 成句全挤在一行里，没有任何换行，渲染出来就是一大坨。
+  `report-md.js` 的 `repIsBlob()` 认出这种长文（>80 字、含中文序号或「数字.」且带句读），
+  `repOutlineHtml()` 再按 `[一二三四五六七八九十]、` 切节、按 `\d.` 切条、
+  条内按 `。；` 切句并把「标签：说明」转成要点，渲染成 分节标题 + 分条标题 + 要点列表 三层；
+  `一、` / `1.` 只在句读、空白之后才切，`150万`、`3.5亿` 这类数字里的点不会被当成分隔符。
+  会议概览里「主题 ｜ 发言人 ｜ 摘要」那种一行三段的，`repMetaHtml()` 拆成三行小表。
+  自己写的 Markdown（`#` 标题、`-` 列表）不碰，AI 生成的 pt 卡片样式不变。
+  渲染器从 `app.js` / `admin.js` 各自的副本抽成 `app/web/report-md.js` 一份，
+  两个页面共用；`admin.html` 改为先加载 `report-md.js` 再加载 `admin.js`。
 - 纪要 / 逐字稿人工校对（1.10.0）：`POST /api/meetings/<id>/update` 现在也接受
   `report`（整篇替换）与 `transcript_edits: [{i, text} | {i, del: true}]`；`i` 是
   `parse_transcript_lines()` 的口径（去掉空行后的行号），`apply_transcript_edits()` 只替换
