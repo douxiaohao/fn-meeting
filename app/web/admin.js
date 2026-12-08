@@ -1109,6 +1109,14 @@ async function loadTmeet() {
       s.last_auto ? '自动同步 ' + s.last_auto : ''));
     cards.push(tmStat('自动同步',
       s.auto_sync ? `每天 ${s.sync_hour}:00` : '已关闭', `范围 ${s.sync_days} 天`));
+    const b = s.backfill || {};
+    if (b.state) {
+      const label = { running: '回溯中', quota: '等明天', done: '已完成', error: '中断' }[b.state] || b.state;
+      const sub = b.state === 'done'
+        ? `累计新增 ${b.created || 0} 条`
+        : (b.cursor ? `已到 ${b.cursor}` : `起点 ${b.to || '—'}`);
+      cards.push(tmStat('历史回溯', label, sub, b.state === 'quota' || b.state === 'error'));
+    }
   }
   $('tmStats').innerHTML = cards.join('');
   if (s.sync_hour != null) $('tmHour').value = s.sync_hour;
@@ -1178,26 +1186,64 @@ $('tmCopy').onclick = async () => {
   }
 };
 
+/* 今年全部：走后台回溯（腾讯会议读纪要有 20 篇/天/人的额度，撞到上限会停住，次日自动接着来） */
+function tmBfText(b) {
+  const st = (b && b.state) || '';
+  if (st === 'done') return `今年全部已同步完成：累计扫描 ${b.scanned} 场，新增 ${b.created} 条`;
+  if (st === 'quota') {
+    return `今日腾讯会议读取额度（20 篇/天）已用完，已停在 ${b.cursor || '—'}，`
+      + '明天会自动接着往回同步，不用再点';
+  }
+  if (st === 'error') return '回溯中断了，请稍后再点一次';
+  if (st === 'running') {
+    return `正在回溯：已到 ${b.cursor || '—'}，累计扫描 ${b.scanned || 0} 场、新增 ${b.created || 0} 条…`;
+  }
+  return '';
+}
+
+function tmResultLine(r) {
+  return `扫描 ${r.scanned} 场：新增 ${r.created}，更新 ${r.updated}，`
+    + `已同步跳过 ${r.skipped}，无纪要 ${r.no_minute}，失败 ${r.failed}`;
+}
+
 $('tmSync').onclick = async () => {
   const btn = $('tmSync');
   const out = $('tmOut');
-  const days = Number($('tmDays').value) || 7;
+  const sel = $('tmDays').value;
   btn.disabled = true;
   out.style.display = 'block';
   out.textContent = '正在拉取腾讯会议纪要，会议多时会慢一点…';
   try {
-    const r = await api('api/tmeet/sync', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ days }),
-    });
-    const lines = [
-      `扫描 ${r.scanned} 场：新增 ${r.created}，更新 ${r.updated}，`
-      + `已同步跳过 ${r.skipped}，无纪要 ${r.no_minute}，失败 ${r.failed}`,
-      `拉取范围 ${String(r.start).replace('T', ' ')} ~ ${String(r.end).replace('T', ' ')}`,
-    ];
-    if (r.errors && r.errors.length) lines.push('失败详情：' + r.errors.slice(0, 3).join('；'));
-    out.innerHTML = lines.map((t) => `<div>${esc(t)}</div>`).join('');
+    if (sel === 'year') {
+      const y = new Date().getFullYear();
+      await api('api/tmeet/backfill', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ start: `${y}-01-01` }),
+      });
+      /* 前 30 秒盯一下进度，之后交给后台（每 5 分钟推进一段） */
+      for (let i = 0; i < 10; i += 1) {
+        const s = await api('api/tmeet/status');
+        const b = s.backfill || {};
+        out.innerHTML = `<div>${esc(tmBfText(b) || '正在排队…')}</div>`
+          + `<div style="color:#8a9099">额度有限，整年按段回溯；撞到上限会停住，第二天自动继续</div>`;
+        if (b.state === 'done' || b.state === 'quota' || b.state === 'error') break;
+        await new Promise((r) => setTimeout(r, 3000));
+      }
+    } else {
+      const days = Number(sel) || 7;
+      const r = await api('api/tmeet/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ days }),
+      });
+      const lines = [
+        tmResultLine(r),
+        `拉取范围 ${String(r.start).replace('T', ' ')} ~ ${String(r.end).replace('T', ' ')}`,
+      ];
+      if (r.errors && r.errors.length) lines.push('失败详情：' + r.errors.slice(0, 3).join('；'));
+      out.innerHTML = lines.map((t) => `<div>${esc(t)}</div>`).join('');
+    }
     loadTmeet();
     loadTmeetItems();
     loadOverview();

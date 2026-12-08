@@ -416,6 +416,17 @@ access token 6 小时、refresh token 30 天，**每次调用自动续期**，�
   「引用次数」由 `speaker_use_counts()` 扫会议 `speaker_map` 统计（不是 SQL LIKE，避免「李」算进「李四」）。
   页面隐藏用户列，点姓名展开模版行；删除支持 `{id}` 删单份、`{owner_uid,name}` 删整组，
   都会先调 `VoicePrintDelete` 删云端（失败不阻断本地删除，但会在提示里说明）。
+- 整年回溯同步（1.10.2）：腾讯会议读纪要的额度是 **20 篇 / 天 / 人，按自然日重置**，
+  一次把整年拉完必然撞 `500246 使用次数已达上限`。所以回溯做成游标式：
+  `POST /api/tmeet/backfill {start:'2026-01-01'}` 起一个后台线程，从今天往回按 **30 天一段**
+  调 `tmeet_sync(start_day, end_day)`，每段成功就把 `tmeet_backfill_cursor` 往前挪；
+  撞到额度就把状态记成 `quota` + 当天日期，**第二天调度器自动从断点接着走**，直到够到起点置 `done`。
+  `tmeet_sync()` 多了 `start_day` / `end_day` 两个参数，`days` 上限从 90 提到 400；
+  列表查询 `_tmeet_list()` 按窗口切片并跟随 `next_page_token` 翻页，长区间不会因为
+  「跨度限制 / 单页条数」漏会议，边界重复的同一场按会议号去重。
+  后台「立即同步」下拉新增「今年全部」，点了之后每 3 秒回显进度（回溯中 / 等明天 / 已完成），
+  统计卡片也多一张「历史回溯」。`/api/tmeet/status` 的 `backfill` 字段带
+  `state / to / cursor / attempt / scanned / created`。
 - 纪要排版还原（1.10.1）：腾讯会议同步过来的「主要内容」是元宝纪要的原样文本，
   `一、` 分节、`1.` 分条、`标签：说明` 成句全挤在一行里，没有任何换行，渲染出来就是一大坨。
   `report-md.js` 的 `repIsBlob()` 认出这种长文（>80 字、含中文序号或「数字.」且带句读），

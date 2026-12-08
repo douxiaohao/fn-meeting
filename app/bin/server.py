@@ -32,6 +32,7 @@ import time
 import traceback
 import uuid
 import zlib
+from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit, parse_qs
@@ -40,7 +41,7 @@ from urllib.error import HTTPError, URLError
 
 # ---------------- 路径与配置 ----------------
 
-VERSION = "1.10.1"
+VERSION = "1.10.2"
 
 APP_PORT = int(os.environ.get("APP_PORT", "12770"))
 WEBROOT = Path(os.environ.get("WEBROOT", "./web")).resolve()
@@ -191,6 +192,7 @@ TMEET_LOGIN_TIMEOUT = int(os.environ.get("TMEET_LOGIN_TIMEOUT", "240"))
 _TMEET_LOGIN_LOCK = threading.Lock()
 _TMEET_LOGIN = {"state": "idle", "url": "", "msg": "", "started": 0, "done_at": 0}
 _TMEET_SYNC_LOCK = threading.Lock()
+_TMEET_BACKFILL_LOCK = threading.Lock()
 
 
 def tmeet_ready() -> bool:
@@ -263,6 +265,14 @@ def tmeet_status() -> dict:
         "sync_days": int(CFG.get("TMEET_SYNC_DAYS", "7") or 7),
         "last_sync": kv_get("tmeet_last_sync", ""),
         "last_auto": kv_get("tmeet_last_auto", ""),
+        "backfill": {
+            "state": kv_get("tmeet_backfill_state", ""),
+            "to": kv_get("tmeet_backfill_to", ""),
+            "cursor": kv_get("tmeet_backfill_cursor", ""),
+            "attempt": kv_get("tmeet_backfill_attempt", ""),
+            "scanned": int(kv_get("tmeet_backfill_scanned", "0") or 0),
+            "created": int(kv_get("tmeet_backfill_created", "0") or 0),
+        },
         "error": "",
     }
     if not info["installed"]:
@@ -462,6 +472,84 @@ def _tmeet_report(overview: str, points: str, todos: list) -> str:
     return "\n\n".join(parts).strip()
 
 
+# ---------------- 历史回溯（按天配额续跑） ----------------
+# 腾讯会议 CLI 读纪要的额度是「20 篇 / 天 / 人」，按自然日重置；一次把整年拉完必然撞上限。
+# 所以回溯做成游标式：每天额度恢复后，从上次停的地方接着往回走，直到够到起点。
+
+BACKFILL_QUOTA_HINT = ("使用次数", "500246", "已达上限")
+
+
+def _backfill_is_quota(errors) -> bool:
+    for e in errors or []:
+        if any(k in str(e) for k in BACKFILL_QUOTA_HINT):
+            return True
+    return False
+
+
+def tmeet_backfill_start(to_day: str = "") -> dict:
+    """从今天往回按 30 天一段补历史，直到 to_day（默认今年 1 月 1 日）。"""
+    to = (to_day or "").strip()[:10] or (time.strftime("%Y") + "-01-01")
+    try:
+        datetime.strptime(to, "%Y-%m-%d")
+    except ValueError:
+        raise RuntimeError("回溯起点格式应为 YYYY-MM-DD")
+    if to >= time.strftime("%Y-%m-%d"):
+        raise RuntimeError("回溯起点必须早于今天")
+    kv_set("tmeet_backfill_to", to)
+    kv_set("tmeet_backfill_cursor", time.strftime("%Y-%m-%d"))
+    kv_set("tmeet_backfill_state", "running")
+    kv_set("tmeet_backfill_attempt", "")
+    kv_set("tmeet_backfill_scanned", "0")
+    kv_set("tmeet_backfill_created", "0")
+    threading.Thread(target=_tmeet_backfill_worker, daemon=True).start()
+    return tmeet_status().get("backfill") or {}
+
+
+def _tmeet_backfill_worker(max_windows: int = 4) -> None:
+    """往回一段段拉；撞到每日额度就停，游标留着等明天。"""
+    if not _TMEET_BACKFILL_LOCK.acquire(blocking=False):
+        return
+    try:
+        to = kv_get("tmeet_backfill_to", "") or (time.strftime("%Y") + "-01-01")
+        cursor = kv_get("tmeet_backfill_cursor", "") or time.strftime("%Y-%m-%d")
+        scanned = int(kv_get("tmeet_backfill_scanned", "0") or 0)
+        created = int(kv_get("tmeet_backfill_created", "0") or 0)
+        to_date = datetime.strptime(to, "%Y-%m-%d").date()
+        kv_set("tmeet_backfill_state", "running")
+        for _ in range(max(1, max_windows)):
+            try:
+                d1 = datetime.strptime(cursor, "%Y-%m-%d").date()
+            except ValueError:
+                break
+            d0 = max(d1 - timedelta(days=29), to_date)
+            try:
+                res = tmeet_sync(start_day=d0.isoformat(), end_day=d1.isoformat(),
+                                 trigger="backfill")
+            except Exception as e:  # noqa: BLE001
+                kv_set("tmeet_backfill_state", "error")
+                print(f"[tmeet] 回溯失败 {d0}~{d1}: {e}", flush=True)
+                return
+            scanned += int(res.get("scanned") or 0)
+            created += int(res.get("created") or 0)
+            kv_set("tmeet_backfill_scanned", str(scanned))
+            kv_set("tmeet_backfill_created", str(created))
+            if _backfill_is_quota(res.get("errors") or []):
+                kv_set("tmeet_backfill_state", "quota")
+                kv_set("tmeet_backfill_cursor", d1.isoformat())
+                kv_set("tmeet_backfill_attempt", time.strftime("%Y-%m-%d"))
+                print(f"[tmeet] 回溯停在 {d0}~{d1}：今日额度用完，明天接着来", flush=True)
+                return
+            if d0 <= to_date:
+                kv_set("tmeet_backfill_cursor", "")
+                kv_set("tmeet_backfill_state", "done")
+                print(f"[tmeet] 回溯完成，累计新增 {created} 条", flush=True)
+                return
+            cursor = (d0 - timedelta(days=1)).isoformat()
+            kv_set("tmeet_backfill_cursor", cursor)
+    finally:
+        _TMEET_BACKFILL_LOCK.release()
+
+
 def tmeet_owner(uid: str = "", name: str = "") -> tuple[str, str]:
     """腾讯会议导入的记录一律归给「这个腾讯会议账号绑定的飞牛用户」。
 
@@ -523,44 +611,125 @@ def tmeet_backfill_owner() -> int:
     return fixed
 
 
-def tmeet_sync(days: int = 7, trigger: str = "manual", uid: str = "", name: str = "") -> dict:
-    """拉取最近 N 天的腾讯会议元宝纪要，按「会议号 + 纪要 ID」去重入库。"""
+def tmeet_sync(days: int = 7, trigger: str = "manual", uid: str = "", name: str = "",
+               start_day: str = "", end_day: str = "") -> dict:
+    """拉取腾讯会议元宝纪要，按「会议号 + 纪要 ID」去重入库。
+
+    days：最近 N 天；start_day / end_day（YYYY-MM-DD）：指定区间（同步整年用，
+    前端按月分段调用，单次请求不会太长）。
+    """
     if not _TMEET_SYNC_LOCK.acquire(timeout=90):
         raise RuntimeError("已有同步任务在跑，请稍后")
     try:
-        return _tmeet_sync_impl(days, trigger, uid, name)
+        return _tmeet_sync_impl(days, trigger, uid, name, start_day, end_day)
     finally:
         _TMEET_SYNC_LOCK.release()
 
 
-def _tmeet_sync_impl(days: int, trigger: str, uid: str, name: str) -> dict:
+def _tmeet_list(start: str, end: str) -> list[dict]:
+    """拉一段时间的已结束会议。列表接口分页时自动翻页，避免长区间只拿到第一页。"""
+    items: list[dict] = []
+    token = ""
+    for _ in range(30):
+        args = ["meeting", "list-ended", "--start", start, "--end", end, "--compact"]
+        if token:
+            args += ["--page-token", token]
+        rc, out, err = tmeet_run(args, 180)
+        if rc != 0:
+            raise RuntimeError(_tmeet_tidy_error(err or out))
+        try:
+            payload = json.loads(out)
+        except json.JSONDecodeError:
+            raise RuntimeError("会议列表返回的不是合法 JSON：" + out[:200])
+        data = payload.get("data") or {}
+        batch = data.get("meeting_info_list") or []
+        items.extend(batch)
+        token = str(data.get("next_page_token") or "").strip()
+        if not token or not batch:
+            break
+    return items
+
+
+def _tmeet_windows(start_day: str, end_day: str, step: int = 30) -> list[tuple[str, str]]:
+    """把 [start_day, end_day] 切成不超过 step 天的小窗口。
+
+    列表接口对时间跨度有上限、单页也有条数上限，整年一次查容易漏，
+    拆成一段一段查最稳；每段内部还会跟 next_page_token 翻页。
+    段数不宜过多：腾讯会议读纪要的额度是 20 篇/天/人，列表调用本身也会占用。
+    """
+    d0 = datetime.strptime(start_day, "%Y-%m-%d").date()
+    d1 = datetime.strptime(end_day, "%Y-%m-%d").date()
+    out: list[tuple[str, str]] = []
+    cur = d0
+    while cur <= d1:
+        nxt = min(cur + timedelta(days=max(1, step) - 1), d1)
+        out.append((cur.isoformat(), nxt.isoformat()))
+        cur = nxt + timedelta(days=1)
+    return out
+
+
+def _tmeet_sync_impl(days: int, trigger: str, uid: str, name: str,
+                     start_day: str = "", end_day: str = "") -> dict:
     st = tmeet_status()
     if not st.get("logged_in"):
         raise RuntimeError("还没有连接腾讯会议，请先点「连接腾讯会议」")
     try:
-        days = max(1, min(90, int(days or 7)))
+        days = max(1, min(400, int(days or 7)))
     except (TypeError, ValueError):
         days = 7
 
     now = time.time()
-    start = time.strftime("%Y-%m-%dT00:00+08:00", time.localtime(now - days * 86400))
-    end = time.strftime("%Y-%m-%dT%H:%M+08:00", time.localtime(now))
-    rc, out, err = tmeet_run(["meeting", "list-ended", "--start", start,
-                              "--end", end, "--compact"], 180)
-    if rc != 0:
-        raise RuntimeError(_tmeet_tidy_error(err or out))
-    try:
-        payload = json.loads(out)
-    except json.JSONDecodeError:
-        raise RuntimeError("会议列表返回的不是合法 JSON：" + out[:200])
+    today = datetime.fromtimestamp(now).date()
+    if start_day:
+        try:
+            d0 = datetime.strptime(str(start_day)[:10], "%Y-%m-%d").date()
+        except ValueError:
+            raise RuntimeError("起始日期格式应为 YYYY-MM-DD")
+    else:
+        d0 = datetime.fromtimestamp(now - days * 86400).date()
+    if end_day:
+        try:
+            d1 = datetime.strptime(str(end_day)[:10], "%Y-%m-%d").date()
+        except ValueError:
+            raise RuntimeError("结束日期格式应为 YYYY-MM-DD")
+    else:
+        d1 = today
+    d1 = min(d1, today)
+    if d0 > d1:
+        raise RuntimeError("起始日期晚于结束日期")
 
-    meetings = ((payload.get("data") or {}).get("meeting_info_list") or [])
+    start = d0.isoformat() + "T00:00+08:00"
+    end = d1.isoformat() + "T23:59+08:00"
+    if d1 == today:
+        end = time.strftime("%Y-%m-%dT%H:%M+08:00", time.localtime(now))
+
+    windows = _tmeet_windows(d0.isoformat(), d1.isoformat())
+    meetings: list[dict] = []
+    list_errors: list[str] = []
+    for ws, we in windows:
+        try:
+            meetings.extend(_tmeet_list(ws + "T00:00+08:00", we + "T23:59+08:00"))
+        except RuntimeError as e:  # noqa: PERF203
+            list_errors.append(f"{ws}~{we}: {e}")
+
+    # 窗口边界可能重复列出同一场，按会议号去重
+    seen: set[str] = set()
+    uniq: list[dict] = []
+    for m in meetings:
+        code = str(m.get("meeting_code") or "").strip()
+        if code:
+            if code in seen:
+                continue
+            seen.add(code)
+        uniq.append(m)
+    meetings = uniq
+
     # 手动/自动统一口径：都用腾讯会议账号绑定的那个飞牛用户
     owner_uid, owner_name = tmeet_owner(uid, name)
 
     result = {"scanned": len(meetings), "created": 0, "updated": 0,
-              "skipped": 0, "no_minute": 0, "failed": 0, "errors": [],
-              "start": start, "end": end}
+              "skipped": 0, "no_minute": 0, "failed": 0, "errors": list_errors,
+              "start": start, "end": end, "windows": len(windows)}
 
     for m in meetings:
         code = str(m.get("meeting_code") or "").strip()
@@ -708,6 +877,16 @@ def tmeet_scheduler() -> None:
                     tmeet_sync(days=days, trigger="auto")
                 else:
                     print("[tmeet] 自动同步跳过：未登录", flush=True)
+
+            # 历史回溯：额度按自然日重置，撞过上限的隔天自动接着往回走
+            bf = kv_get("tmeet_backfill_state", "")
+            if bf in ("quota", "running"):
+                if bf == "quota" and kv_get("tmeet_backfill_attempt", "") == today:
+                    pass
+                else:
+                    if bf == "quota":
+                        kv_set("tmeet_backfill_attempt", today)
+                    _tmeet_backfill_worker()
         except Exception as e:  # noqa: BLE001
             print(f"[tmeet] 自动同步失败: {e}", flush=True)
         time.sleep(300)
@@ -2734,6 +2913,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._tmeet_login()
             if path == "/api/tmeet/sync":
                 return self._tmeet_sync()
+            if path == "/api/tmeet/backfill":
+                return self._tmeet_backfill()
             if path == "/api/tmeet/logout":
                 return self._tmeet_logout()
             m = MEETING_ACTION_RE.fullmatch(path)
@@ -3215,13 +3396,32 @@ class Handler(BaseHTTPRequestHandler):
             days = int(payload.get("days") or CFG.get("TMEET_SYNC_DAYS", "7") or 7)
         except (TypeError, ValueError):
             days = 7
+        start_day = str(payload.get("start") or "").strip()
+        end_day = str(payload.get("end") or "").strip()
         try:
             res = tmeet_sync(days=days, trigger=str(payload.get("trigger") or "manual"),
-                             uid=uid, name=name)
+                             uid=uid, name=name, start_day=start_day, end_day=end_day)
         except Exception as e:  # noqa: BLE001
             traceback.print_exc()
             return self._send_json({"detail": str(e)}, 400)
         return self._send_json(res)
+
+    def _tmeet_backfill(self):
+        uid, name, admin = self._identity()
+        if not admin:
+            return self._send_json({"detail": "仅管理员可同步腾讯会议"}, 403)
+        payload: dict = {}
+        if "application/json" in self.headers.get("Content-Type", ""):
+            try:
+                payload = json.loads(self._read_body() or b"{}")
+            except Exception:
+                payload = {}
+        try:
+            res = tmeet_backfill_start(str(payload.get("start") or ""))
+        except Exception as e:  # noqa: BLE001
+            traceback.print_exc()
+            return self._send_json({"detail": str(e)}, 400)
+        return self._send_json({"ok": True, "backfill": res})
 
     def _tmeet_items(self, query: dict):
         if not self._require_admin():
