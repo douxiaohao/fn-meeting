@@ -1,6 +1,12 @@
 # 打包产物（由 pack.sh 生成，不入库）
 *.fpk
 
+# 开发者签名材料，绝不入库
+*.key
+*.crt
+*.csr
+*.pem
+
 # Python 缓存
 __pycache__/
 *.py[cod]
