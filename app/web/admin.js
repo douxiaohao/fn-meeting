@@ -1038,7 +1038,9 @@ async function loadAiCalls() {
         <td>${fmtTime(it.ts)}</td>
         <td>${esc(AI_KIND[it.kind] || it.kind)}</td>
         <td>${esc(it.action)}</td>
-        <td title="${esc(it.model)}">${esc(it.model || '—')}</td>
+        <td title="${esc(it.model)}${it.provider === 'local' ? '（本地模型）' : ''}">${
+          it.provider === 'local' ? '<span class="badge local">本地</span>' : ''}${
+          esc(it.model || '—')}</td>
         <td class="title" title="${esc(it.title || it.meeting_id)}">${
           it.meeting_id
             ? `<span style="cursor:pointer;color:var(--primary)" data-go="${esc(it.meeting_id)}">${esc(it.title || it.meeting_id.slice(0, 8))}</span>`
