@@ -419,6 +419,111 @@ function setHint(id, text, cls) {
   el.className = 'hint' + (cls ? ' ' + cls : '');
 }
 
+/* ---------- 参数配置：提供方联动 ----------
+   选「本地」就把腾讯云那半边灰掉，反之亦然。
+   腾讯云凭证由实时 + 整段共用，只有两边都走本地，整列才算没用上。 */
+
+function cfgProviders() {
+  const rtOn = $('cRtEnabled').checked;
+  const rt = $('cRtProvider').value === 'local' ? 'local' : 'tencent';
+  const off = $('cOffProvider').value === 'local' ? 'local' : 'tencent';
+  return { rtOn, rt, off, tcRt: rtOn && rt === 'tencent', tcOff: off === 'tencent' };
+}
+
+function cfgRefresh() {
+  const p = cfgProviders();
+  const tc = p.tcRt || p.tcOff;
+  const lo = (p.rtOn && p.rt === 'local') || p.off === 'local';
+  const need = { tc: tc, rt: p.tcRt, off: p.tcOff, lo: lo };
+
+  // 字段级：data-need 声明这一项归谁用（tc 凭证/语言、rt 实时引擎、off 整段引擎、lo 本地）
+  document.querySelectorAll('#tab-config .cfg-field[data-need]').forEach((f) => {
+    const on = !!need[f.dataset.need];
+    f.classList.toggle('off', !on);
+    f.querySelectorAll('input,select,button').forEach((el) => {
+      el.disabled = el.dataset.ro !== undefined ? true : !on;
+    });
+  });
+
+  // 分段选择器：实时关掉时整条禁用，不能还让人选来源
+  [['segRt', p.rtOn ? p.rt : null], ['segOff', p.off]].forEach((pair) => {
+    const seg = $(pair[0]);
+    if (!seg) return;
+    const v = pair[1];
+    seg.classList.toggle('off', v === null);
+    seg.querySelectorAll('button').forEach((b) => {
+      b.classList.toggle('on', b.dataset.v === v);
+      b.disabled = (v === null);
+    });
+  });
+
+  // 列级：整列都没被用到时虚化 + 说明
+  const colTc = $('cfgColTc');
+  const colLo = $('cfgColLocal');
+  if (colTc) colTc.classList.toggle('off', !tc);
+  if (colLo) colLo.classList.toggle('off', !lo);
+
+  const tagTc = $('cfgTagTc');
+  if (tagTc) {
+    tagTc.textContent = tc
+      ? (p.tcRt && p.tcOff ? '在用（实时+整段）' : (p.tcRt ? '在用（仅实时）' : '在用（仅整段）'))
+      : '未使用';
+    tagTc.className = 'tag' + (tc ? '' : ' gray');
+  }
+  const tagLo = $('cfgTagLocal');
+  if (tagLo) {
+    tagLo.textContent = lo
+      ? ((p.rtOn && p.rt === 'local' && p.off === 'local') ? '在用（实时+整段）'
+        : ((p.rtOn && p.rt === 'local') ? '在用（仅实时）' : '在用（仅整段）'))
+      : '未使用';
+    tagLo.className = 'tag' + (lo ? ' ok' : ' gray');
+  }
+  if ($('cfgLocalOff')) $('cfgLocalOff').style.display = lo ? 'none' : 'block';
+  if ($('cfgAlertSep')) $('cfgAlertSep').style.display = p.off === 'local' ? 'flex' : 'none';
+
+  // 费用按 1 小时会议粗算，只做「这么改值不值」的参考
+  const perHour = parseFloat($('cPriceAsr').value) || 1.5;
+  const cost = (p.tcOff ? perHour : 0) + (p.tcRt ? perHour : 0);
+  if ($('cfgCost')) {
+    $('cfgCost').textContent = '按 1 小时会议估算 ¥' + cost.toFixed(2)
+      + (cost ? '' : '（全本地）');
+  }
+
+  // 顶部摘要
+  const box = $('cfgChips');
+  if (box) {
+    const rows = [
+      ['实时上屏', p.rtOn ? (p.rt === 'local' ? '本地 paraformer' : '腾讯云 bigmodel') : '已关闭',
+        p.rtOn ? (p.rt === 'local' ? 'local' : '') : 'none'],
+      ['整段识别', p.off === 'local' ? '本地 paraformer' : '腾讯云 bigmodel',
+        p.off === 'local' ? 'local' : ''],
+      ['声纹', '腾讯云', ''],
+      ['纪要', ($('cLlmModel').value || '未配置') + '（云端）', ''],
+    ];
+    box.innerHTML = rows.map((r) =>
+      '<span class="cfg-chip"><i class="' + r[2] + '"></i>' + esc(r[0]) + ' · ' + esc(r[1]) + '</span>'
+    ).join('');
+  }
+}
+
+(function bindCfgUI() {
+  const bind = (segId, selId) => {
+    const seg = $(segId);
+    if (!seg) return;
+    seg.addEventListener('click', (e) => {
+      const b = e.target.closest('button');
+      if (!b || b.disabled) return;
+      $(selId).value = b.dataset.v;
+      cfgRefresh();
+    });
+  };
+  bind('segRt', 'cRtProvider');
+  bind('segOff', 'cOffProvider');
+  if ($('cRtEnabled')) $('cRtEnabled').addEventListener('change', cfgRefresh);
+  if ($('cLlmModel')) $('cLlmModel').addEventListener('input', cfgRefresh);
+  if ($('cPriceAsr')) $('cPriceAsr').addEventListener('input', cfgRefresh);
+})();
+
 async function loadCfg() {
   let c;
   try {
@@ -442,7 +547,7 @@ async function loadCfg() {
   c.sdk_secret_tail ? 'ok' : 'warn');
 
   $('cEngine').value = c.engine || 'bigmodel';
-  $('cRtEnabled').value = c.rt_enabled === false ? '0' : '1';
+  $('cRtEnabled').checked = c.rt_enabled !== false;
   $('cRtEngine').value = c.rt_engine || 'bigmodel';
   if (!['bigmodel', '16k_zh'].includes($('cEngine').value)) $('cEngine').value = 'bigmodel';
   if (!['bigmodel', '16k_zh'].includes($('cRtEngine').value)) $('cRtEngine').value = 'bigmodel';
@@ -479,6 +584,7 @@ async function loadCfg() {
 
   $('cfgMsg').textContent = c.override_keys && c.override_keys.length
     ? `已在页面覆盖：${c.override_keys.join('、')}` : '当前使用安装向导的配置';
+  cfgRefresh();
 }
 
 /* 本地识别服务状态：把 /api/health 的探测结果写成一行提示 */
@@ -512,7 +618,8 @@ $('checkLocal').onclick = async () => {
     $('hLocal').textContent = '检测失败：' + e.message;
     $('hLocal').style.color = 'var(--danger, #c33)';
   } finally {
-    btn.disabled = false;
+    /* 检测完不无条件启用：本地未启用时这个按钮本来就该是灰的 */
+    cfgRefresh();
   }
 };
 
@@ -528,7 +635,7 @@ $('saveCfg').onclick = async () => {
   put('TC_API_SECRETID', $('cSid').value.trim());
   put('TC_API_SECRETKEY', $('cSkey').value.trim());
   put('TC_ENGINE', $('cEngine').value);
-  body.RT_ENABLED = $('cRtEnabled').value;
+  body.RT_ENABLED = $('cRtEnabled').checked ? '1' : '0';
   put('TC_RT_ENGINE', $('cRtEngine').value);
   put('TC_LANGUAGE', $('cLanguage').value.trim());
   put('ASR_RT_PROVIDER', $('cRtProvider').value);

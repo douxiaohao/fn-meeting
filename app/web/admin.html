@@ -183,6 +183,96 @@
       background: #1f2329; color: #fff; font-size: 13px; padding: 10px 18px; border-radius: 9px;
       opacity: 0; pointer-events: none; transition: opacity .2s; z-index: 80; }
     .toast.show { opacity: .94; }
+
+    /* ---------- 参数配置：能力卡片 + 提供方双列 ---------- */
+    .cfg-hero { margin-bottom: 14px; }
+    .cfg-hero h2 { margin: 0 0 6px; font-size: 17px; font-weight: 600; }
+    .cfg-hero .note { margin: 0; }
+    .cfg-chips { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+    .cfg-chip { display: inline-flex; align-items: center; gap: 6px; background: #fff;
+      border: 1px solid var(--border); border-radius: 20px; padding: 5px 12px;
+      font-size: 12px; color: #4a5563; }
+    .cfg-chip i { width: 7px; height: 7px; border-radius: 50%; background: var(--primary); flex: none; }
+    .cfg-chip i.local { background: var(--ok); }
+    .cfg-chip i.none { background: #c9ced6; }
+    .cfg-ch { display: flex; align-items: baseline; gap: 10px; margin-bottom: 14px; flex-wrap: wrap; }
+    .cfg-ch h3 { margin: 0; font-size: 15px; font-weight: 600; color: var(--text); }
+    .cfg-ch .desc { font-size: 12px; color: var(--muted); }
+    .cfg-ch .right { margin-left: auto; font-size: 12px; color: var(--muted); }
+    .cfg-pick { display: flex; flex-wrap: wrap; gap: 10px 26px; align-items: center;
+      background: #fafbfc; border: 1px solid var(--border); border-radius: 10px;
+      padding: 12px 14px; margin-bottom: 16px; }
+    .cfg-pk { display: flex; align-items: center; gap: 10px; }
+    .cfg-pk .k { font-size: 12px; color: #5b6472; }
+    .cfg-pk-note { margin-left: auto; font-size: 11.5px; color: #9aa1ab; }
+    .cfg-seg { display: inline-flex; background: #eef1f5; border-radius: 8px; padding: 2px; }
+    .cfg-seg button { border: 0; background: transparent; font: inherit; font-size: 12px;
+      color: #5b6472; padding: 6px 13px; border-radius: 6px; cursor: pointer; transition: .15s; }
+    .cfg-seg button.on { background: #fff; color: var(--primary); font-weight: 600;
+      box-shadow: 0 1px 3px rgba(20,30,50,.12); }
+    .cfg-seg.off button { color: #b6bcc5; cursor: not-allowed; }
+    .cfg-hidden { position: absolute; width: 1px; height: 1px; opacity: 0;
+      pointer-events: none; overflow: hidden; }
+    .cfg-sw { display: inline-flex; align-items: center; cursor: pointer; user-select: none; }
+    .cfg-sw input { display: none; }
+    .cfg-sw .track { width: 38px; height: 21px; border-radius: 11px; background: #ccd2da;
+      position: relative; transition: .2s; }
+    .cfg-sw .track::after { content: ""; position: absolute; top: 2px; left: 2px;
+      width: 17px; height: 17px; border-radius: 50%; background: #fff;
+      box-shadow: 0 1px 3px rgba(0,0,0,.2); transition: .2s; }
+    .cfg-sw input:checked + .track { background: var(--ok); }
+    .cfg-sw input:checked + .track::after { transform: translateX(17px); }
+    .cfg-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+    @media (max-width: 820px) { .cfg-cols { grid-template-columns: 1fr; } }
+    .cfg-col { border: 1px solid var(--border); border-radius: 10px; padding: 14px;
+      background: #fff; transition: .2s; }
+    .cfg-col.off { background: #fafbfc; border-style: dashed; }
+    .cfg-colhead { display: flex; align-items: center; gap: 8px; margin-bottom: 12px;
+      padding-bottom: 10px; border-bottom: 1px solid #f0f1f3; }
+    .cfg-colhead .nm { font-size: 13px; font-weight: 600; }
+    .cfg-colhead .en { font-size: 11px; color: var(--muted); }
+    .cfg-colhead .tag { margin-left: auto; font-size: 11px; padding: 2px 8px;
+      border-radius: 9px; background: #eef2f8; color: var(--primary); white-space: nowrap; }
+    .cfg-colhead .tag.ok { background: #e6f6ef; color: var(--ok); }
+    .cfg-colhead .tag.gray { background: #f1f2f4; color: #9aa1ab; }
+    .cfg-col.off .cfg-colbody { opacity: .72; }
+    /* 整列已灰时不再叠加字段级减淡，否则字看不清 */
+    .cfg-col.off .cfg-field.off { opacity: 1; }
+    .cfg-field { margin-bottom: 12px; }
+    .cfg-field:last-child { margin-bottom: 0; }
+    .cfg-field .lab { display: flex; align-items: center; gap: 6px; font-size: 12px;
+      color: var(--muted); margin-bottom: 5px; }
+    .cfg-field .lab .must { font-size: 10px; color: var(--danger); }
+    .cfg-field input, .cfg-field select { width: 100%; padding: 8px 10px;
+      border: 1px solid var(--border); border-radius: 7px; font-size: 13px;
+      font-family: inherit; color: var(--text); background: #fff; }
+    .cfg-field input:focus, .cfg-field select:focus { outline: none; border-color: var(--primary); }
+    .cfg-field input:disabled, .cfg-field select:disabled { background: #f4f5f7;
+      color: #a9b0b9; cursor: not-allowed; }
+    .cfg-field .hint { font-size: 11px; color: var(--muted); margin-top: 5px; line-height: 1.5; }
+    .cfg-field .hint.ok { color: var(--ok); }
+    .cfg-field .hint.warn { color: var(--warn); }
+    .cfg-field.off { opacity: .5; }
+    .cfg-field.off .lab { color: #b3b9c1; }
+    .cfg-field.off input, .cfg-field.off select { background: #f4f5f7; border-style: dashed; }
+    .cfg-field.off .hint { color: #c2c7ce; }
+    .cfg-field input[type=range] { padding: 0; }
+    .cfg-ph { font-size: 12px; color: #a2a8b1; background: #f6f7f9;
+      border: 1px dashed #dde1e6; border-radius: 8px; padding: 12px; line-height: 1.7; }
+    .cfg-ph b { color: #7d858f; font-weight: 600; }
+    .cfg-ph ul { margin: 6px 0 0; padding-left: 16px; }
+    .cfg-ph li { margin: 2px 0; }
+    .cfg-alert { display: none; gap: 8px; font-size: 12px; line-height: 1.7;
+      border-radius: 8px; padding: 10px 12px; margin-top: 12px;
+      background: #fff8ec; color: #8a5a12; border: 1px solid #f6e3c5; }
+    .cfg-grid4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+    @media (max-width: 820px) { .cfg-grid4 { grid-template-columns: 1fr 1fr; } }
+    .cfg-foot { position: sticky; bottom: 0; z-index: 5; display: flex; align-items: center;
+      gap: 12px; flex-wrap: wrap; padding: 12px 16px;
+      background: rgba(255,255,255,.95); backdrop-filter: blur(8px);
+      border: 1px solid var(--border); border-radius: 12px;
+      box-shadow: 0 -6px 20px rgba(20,30,50,.06); }
+    .cfg-foot .msg { font-size: 12px; color: var(--muted); flex: 1; min-width: 180px; }
   </style>
 </head>
 <body>
@@ -414,157 +504,242 @@
 
     <!-- 参数配置 -->
     <section id="tab-config" class="hidden">
-      <div class="card">
+      <div class="cfg-hero">
         <h2>参数配置</h2>
-        <p class="note">
-          改动即时生效，不用重启或重装。密钥输入框留空表示不修改，页面上永远不会回显明文。
-          配置会写入 <code id="ovPath" style="font-size:11px">…</code>（权限 0600）。
-        </p>
+        <p class="note">改动即时生效，不用重启或重装。密钥留空表示不修改，页面上永远不会回显明文。
+          配置会写入 <code id="ovPath" style="font-size:11px">…</code>（权限 0600）。</p>
+        <div class="cfg-chips" id="cfgChips"></div>
+      </div>
 
-        <h3>录音文件识别（腾讯云 TRTC 应用）</h3>
-        <div class="form-grid">
-          <div class="field">
-            <label>SDKAppID</label>
-            <input id="cSdkappid" placeholder="如 1600176832" inputmode="numeric">
-            <div class="hint" id="hSdk"></div>
+      <div class="card">
+        <div class="cfg-ch">
+          <h3>语音识别</h3>
+          <span class="desc">实时上屏与整段转写可以各自独立选提供方</span>
+          <span class="right" id="cfgCost"></span>
+        </div>
+
+        <div class="cfg-pick">
+          <div class="cfg-pk">
+            <span class="k">实时上屏</span>
+            <label class="cfg-sw"><input type="checkbox" id="cRtEnabled"><span class="track"></span></label>
+            <div class="cfg-seg" id="segRt">
+              <button type="button" data-v="tencent">腾讯云</button>
+              <button type="button" data-v="local">本地模型</button>
+            </div>
+            <select id="cRtProvider" class="cfg-hidden" tabindex="-1" aria-hidden="true">
+              <option value="tencent">腾讯云</option><option value="local">本地模型</option>
+            </select>
           </div>
-          <div class="field">
-            <label>SecretKey</label>
-            <input id="cSdkKey" type="password" placeholder="留空不修改" autocomplete="new-password">
-            <div class="hint" id="hSdkKey"></div>
+          <div class="cfg-pk">
+            <span class="k">整段识别</span>
+            <div class="cfg-seg" id="segOff">
+              <button type="button" data-v="tencent">腾讯云</button>
+              <button type="button" data-v="local">本地模型</button>
+            </div>
+            <select id="cOffProvider" class="cfg-hidden" tabindex="-1" aria-hidden="true">
+              <option value="tencent">腾讯云</option><option value="local">本地模型</option>
+            </select>
+          </div>
+          <div class="cfg-pk-note">实时上屏关掉后不再连流，只在结束后整段识别一次</div>
+        </div>
+
+        <div class="cfg-cols">
+          <!-- 腾讯云 -->
+          <div class="cfg-col" id="cfgColTc">
+            <div class="cfg-colhead">
+              <span class="nm">腾讯云</span><span class="en">TRTC 录音识别</span>
+              <span class="tag" id="cfgTagTc">在用</span>
+            </div>
+            <div class="cfg-colbody">
+              <div class="cfg-field" data-need="tc">
+                <div class="lab">SDKAppID <span class="must">*</span></div>
+                <input id="cSdkappid" placeholder="如 1600176832" inputmode="numeric">
+                <div class="hint" id="hSdk"></div>
+              </div>
+              <div class="cfg-field" data-need="tc">
+                <div class="lab">SecretKey <span class="must">*</span></div>
+                <input id="cSdkKey" type="password" placeholder="留空不修改" autocomplete="new-password">
+                <div class="hint" id="hSdkKey"></div>
+              </div>
+              <div class="cfg-field" data-need="off">
+                <div class="lab">整段识别引擎</div>
+                <select id="cEngine">
+                  <option value="bigmodel">bigmodel（识别 2.0）</option>
+                  <option value="16k_zh">16k_zh（旧版）</option>
+                </select>
+                <div class="hint">决定最终逐字稿与说话人分离</div>
+              </div>
+              <div class="cfg-field" data-need="rt">
+                <div class="lab">实时识别引擎</div>
+                <select id="cRtEngine">
+                  <option value="bigmodel">bigmodel（推荐）</option>
+                  <option value="16k_zh">16k_zh（旧版）</option>
+                </select>
+                <div class="hint">录音过程中边录边出字用</div>
+              </div>
+              <div class="cfg-field" data-need="tc">
+                <div class="lab">识别语言</div>
+                <input id="cLanguage" placeholder="zh">
+                <div class="hint">中文 zh，英文 en，中英混合 zh_en</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 本地模型 -->
+          <div class="cfg-col" id="cfgColLocal">
+            <div class="cfg-colhead">
+              <span class="nm">本地模型</span><span class="en">sherpa-onnx</span>
+              <span class="tag ok" id="cfgTagLocal">在用</span>
+            </div>
+            <div class="cfg-colbody">
+              <div class="cfg-field" data-need="lo">
+                <div class="lab">本地识别服务地址</div>
+                <input id="cLocalUrl" placeholder="http://127.0.0.1:8099">
+                <div class="hint">speech-lab 容器地址，点下方按钮测连通性</div>
+              </div>
+              <div class="cfg-field" data-need="lo">
+                <div class="lab">本地模型</div>
+                <input id="cLocalModel" placeholder="paraformer">
+                <div class="hint">paraformer 最准（226MB）；zh-14m 最快（24MB）</div>
+              </div>
+              <div class="cfg-field" data-need="lo">
+                <div class="lab">计费</div>
+                <input value="不计费（自有算力）" data-ro disabled>
+                <div class="hint">流水里会记 provider=local、cost=0</div>
+              </div>
+              <div class="cfg-field" data-need="lo">
+                <button class="btn" id="checkLocal" style="padding:6px 12px;font-size:12px">检测本地识别服务</button>
+                <div class="hint" id="hLocal">还没探测过</div>
+              </div>
+              <div class="cfg-ph" id="cfgLocalOff" style="display:none">
+                <b>本地模型未启用</b><br>实时与整段都走腾讯云，本地服务不参与识别。
+              </div>
+            </div>
           </div>
         </div>
 
-        <h3>识别引擎</h3>
-        <div class="form-grid">
-          <div class="field">
-            <label>整段识别引擎</label>
-            <select id="cEngine">
-              <option value="bigmodel">bigmodel（识别 2.0，推荐）</option>
-              <option value="16k_zh">16k_zh（旧版）</option>
-            </select>
-            <div class="hint">录音结束后整段识别用，决定最终逐字稿与说话人分离</div>
+        <div class="cfg-alert" id="cfgAlertSep">
+          <span>⚠</span>
+          <span>整段识别走本地时没有说话人分离能力：整篇会记为「说话人1」，也不会自动声纹认人。
+            想保留分人能力就继续用腾讯云。</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="cfg-ch">
+          <h3>声纹认人</h3>
+          <span class="desc">腾讯云账号级 API 密钥 · 1:N 比对取最高分</span>
+        </div>
+        <div class="cfg-cols">
+          <div class="cfg-col">
+            <div class="cfg-colhead"><span class="nm">腾讯云</span>
+              <span class="en">账号级密钥</span><span class="tag">在用</span></div>
+            <div class="cfg-colbody">
+              <div class="cfg-field">
+                <div class="lab">SecretId</div>
+                <input id="cSid" placeholder="AKID..." autocomplete="off">
+                <div class="hint" id="hSid"></div>
+              </div>
+              <div class="cfg-field">
+                <div class="lab">SecretKey</div>
+                <input id="cSkey" type="password" placeholder="留空不修改" autocomplete="new-password">
+                <div class="hint" id="hSkey"></div>
+              </div>
+              <div class="cfg-field">
+                <div class="lab">声纹判定阈值
+                  <span id="thrVal" style="color:var(--primary);font-weight:600">75</span></div>
+                <input id="cThr" type="range" min="50" max="99" step="1" value="75" style="width:100%">
+                <div class="hint">越高越保守：不容易认错，但可能认不出。默认 75</div>
+              </div>
+            </div>
           </div>
-          <div class="field">
-            <label>实时识别（边录边上屏）</label>
-            <select id="cRtEnabled">
-              <option value="1">开启（默认）</option>
-              <option value="0">关闭</option>
-            </select>
-            <div class="hint">关闭后录音期间不再连实时识别，只在结束后整段识别一次；
-              省一笔按分钟计的费用，代价是录制时看不到文字</div>
-          </div>
-          <div class="field">
-            <label>实时识别引擎</label>
-            <select id="cRtEngine">
-              <option value="bigmodel">bigmodel（推荐）</option>
-              <option value="16k_zh">16k_zh（旧版）</option>
-            </select>
-            <div class="hint">录音过程中边录边出字用</div>
-          </div>
-          <div class="field">
-            <label>识别语言</label>
-            <input id="cLanguage" placeholder="zh">
-            <div class="hint">中文 zh，英文 en，中英混合 zh_en</div>
+          <div class="cfg-col off">
+            <div class="cfg-colhead"><span class="nm">本地声纹</span>
+              <span class="en">wespeaker / eres2net</span><span class="tag gray">未接入</span></div>
+            <div class="cfg-colbody">
+              <div class="cfg-ph">
+                <b>模型已部署，尚未接入</b>
+                已在 speech-lab 里跑通，注册、比对、1:N 检索还没接进应用。
+                <ul>
+                  <li>wespeaker：同人最低 0.74 / 异人最高 0.33</li>
+                  <li>建议阈值 0.55（余弦相似度）</li>
+                  <li>接入后声纹费用归零，也不受 20 人分组上限限制</li>
+                </ul>
+              </div>
+            </div>
           </div>
         </div>
+      </div>
 
-        <h3>识别来源 <span style="font-weight:400;color:var(--muted);font-size:12px">（腾讯云 / NAS 本地模型，可分别切换）</span></h3>
-        <div class="form-grid">
-          <div class="field">
-            <label>实时识别（边录边上屏）来源</label>
-            <select id="cRtProvider">
-              <option value="tencent">腾讯云（浏览器直连）</option>
-              <option value="local">本地模型（sherpa-onnx）</option>
-            </select>
-            <div class="hint">本地模式：录音时每 1 秒把音频片发回本应用，再转给本地识别服务，
-              不产生腾讯云费用；首字延迟约 1 秒</div>
+      <div class="card">
+        <div class="cfg-ch">
+          <h3>AI 纪要</h3>
+          <span class="desc">OpenAI 兼容接口，与识别链路完全独立</span>
+        </div>
+        <div class="cfg-cols">
+          <div class="cfg-col">
+            <div class="cfg-colhead"><span class="nm">云端 API</span>
+              <span class="en">DeepSeek / 百炼 / 任意兼容端点</span><span class="tag">在用</span></div>
+            <div class="cfg-colbody">
+              <div class="cfg-field">
+                <div class="lab">接口地址</div>
+                <input id="cLlmUrl" placeholder="https://api.deepseek.com/v1">
+              </div>
+              <div class="cfg-field">
+                <div class="lab">模型名</div>
+                <input id="cLlmModel" placeholder="deepseek-chat">
+              </div>
+              <div class="cfg-field">
+                <div class="lab">API Key</div>
+                <input id="cLlmKey" type="password" placeholder="留空不修改" autocomplete="new-password">
+                <div class="hint" id="hLlmKey"></div>
+              </div>
+            </div>
           </div>
-          <div class="field">
-            <label>整段识别（录音结束后）来源</label>
-            <select id="cOffProvider">
-              <option value="tencent">腾讯云（含说话人分离）</option>
-              <option value="local">本地模型（无说话人分离）</option>
-            </select>
-            <div class="hint" id="hOffLocal">本地模型没有说话人分离能力，整篇会记为「说话人1」，
-              也不会自动声纹认人；想保留分人能力就继续用腾讯云</div>
-          </div>
-          <div class="field">
-            <label>本地识别服务地址</label>
-            <input id="cLocalUrl" placeholder="http://127.0.0.1:8099">
-            <div class="hint" id="hLocal">asr-lab 容器在本机 8099 端口</div>
-          </div>
-          <div class="field">
-            <label>本地模型</label>
-            <input id="cLocalModel" placeholder="paraformer">
-            <div class="hint">paraformer 最准（226MB）；zh-14m 最快（24MB）</div>
+          <div class="cfg-col off">
+            <div class="cfg-colhead"><span class="nm">本地大模型</span>
+              <span class="en">Ollama / llama.cpp</span><span class="tag gray">未部署</span></div>
+            <div class="cfg-colbody">
+              <div class="cfg-ph">
+                <b>当前 NAS 没有可用推理服务</b>
+                N150 / 16GB 跑 7B 级量化模型，纪要质量明显低于 DeepSeek，
+                只建议给「不允许外发」的会议开本地摘要。
+              </div>
+            </div>
           </div>
         </div>
+      </div>
 
-        <h3>声纹认人（腾讯云账号级 API 密钥）</h3>
-        <div class="form-grid">
-          <div class="field">
-            <label>SecretId</label>
-            <input id="cSid" placeholder="AKID..." autocomplete="off">
-            <div class="hint" id="hSid"></div>
-          </div>
-          <div class="field">
-            <label>SecretKey</label>
-            <input id="cSkey" type="password" placeholder="留空不修改" autocomplete="new-password">
-            <div class="hint" id="hSkey"></div>
-          </div>
-          <div class="field">
-            <label>声纹判定阈值 <span id="thrVal" style="color:var(--primary);font-weight:600">75</span></label>
-            <input id="cThr" type="range" min="50" max="99" step="1" value="75" style="width:100%">
-            <div class="hint">越高越保守：不容易认错，但可能认不出。默认 75</div>
-          </div>
+      <div class="card">
+        <div class="cfg-ch">
+          <h3>费用估算单价</h3>
+          <span class="desc">只影响「AI 调用」页的折算，不是账单口径；改后不重算历史流水</span>
         </div>
-
-        <h3>AI 纪要（OpenAI 兼容接口）</h3>
-        <div class="form-grid">
-          <div class="field">
-            <label>接口地址</label>
-            <input id="cLlmUrl" placeholder="https://api.deepseek.com/v1">
-          </div>
-          <div class="field">
-            <label>模型名</label>
-            <input id="cLlmModel" placeholder="deepseek-chat">
-          </div>
-          <div class="field">
-            <label>API Key</label>
-            <input id="cLlmKey" type="password" placeholder="留空不修改" autocomplete="new-password">
-            <div class="hint" id="hLlmKey"></div>
-          </div>
-        </div>
-
-        <h3>费用估算单价（只影响「AI 调用」页的折算，不是账单口径）</h3>
-        <div class="form-grid">
-          <div class="field">
-            <label>录音识别（元/小时）</label>
+        <div class="cfg-grid4">
+          <div class="cfg-field">
+            <div class="lab">录音识别（元/小时）</div>
             <input id="cPriceAsr" inputmode="decimal" placeholder="1.5">
           </div>
-          <div class="field">
-            <label>声纹比对（元/千次）</label>
+          <div class="cfg-field">
+            <div class="lab">声纹比对（元/千次）</div>
             <input id="cPriceVp" inputmode="decimal" placeholder="4.2">
-            <div class="hint">腾讯云后付费 0~299 千次/日 档约 4.2 元/千次</div>
+            <div class="hint">腾讯云后付费 0~299 千次/日 档约 4.2</div>
           </div>
-          <div class="field">
-            <label>纪要输入（元/百万 token）</label>
+          <div class="cfg-field">
+            <div class="lab">纪要输入（元/百万 token）</div>
             <input id="cPriceIn" inputmode="decimal" placeholder="2">
           </div>
-          <div class="field">
-            <label>纪要输出（元/百万 token）</label>
+          <div class="cfg-field">
+            <div class="lab">纪要输出（元/百万 token）</div>
             <input id="cPriceOut" inputmode="decimal" placeholder="8">
-            <div class="hint">改单价只影响之后的调用，已记录的流水不会重算</div>
           </div>
         </div>
+      </div>
 
-        <div style="display:flex;align-items:center;gap:12px;margin-top:20px">
-          <button class="btn primary" id="saveCfg">保存配置</button>
-          <button class="btn" id="reloadCfg">重新读取</button>
-          <button class="btn" id="checkLocal">检测本地识别服务</button>
-          <span id="cfgMsg" style="font-size:12px;color:var(--muted)"></span>
-        </div>
+      <div class="cfg-foot">
+        <button class="btn primary" id="saveCfg">保存配置</button>
+        <button class="btn" id="reloadCfg">重新读取</button>
+        <span class="msg" id="cfgMsg"></span>
       </div>
     </section>
 
