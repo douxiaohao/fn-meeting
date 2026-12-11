@@ -41,7 +41,7 @@ from urllib.error import HTTPError, URLError
 
 # ---------------- 路径与配置 ----------------
 
-VERSION = "1.10.2"
+VERSION = "1.11.0"
 
 APP_PORT = int(os.environ.get("APP_PORT", "12770"))
 WEBROOT = Path(os.environ.get("WEBROOT", "./web")).resolve()
@@ -139,6 +139,7 @@ def load_config() -> dict:
     for key in ("TC_SDKAPPID", "TC_SECRETKEY", "TC_API_SECRETID", "TC_API_SECRETKEY",
                 "LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL", "TC_ENGINE", "TC_LANGUAGE",
                 "TC_ASR_HOST", "TC_RT_ENGINE", "VP_THRESHOLD",
+                "ASR_RT_PROVIDER", "ASR_OFF_PROVIDER", "ASR_LOCAL_URL", "ASR_LOCAL_MODEL",
                 "AI_PRICE_ASR_HOUR", "AI_PRICE_VP_KCALL",
                 "TMEET_AUTO_SYNC", "TMEET_SYNC_HOUR", "TMEET_SYNC_DAYS",
                 "AI_PRICE_LLM_IN", "AI_PRICE_LLM_OUT"):
@@ -153,6 +154,11 @@ def load_config() -> dict:
     cfg.setdefault("TC_RT_ENGINE", "bigmodel")
     # 实时识别（边录边上屏）总开关，1=开 0=关；关掉后录音只走结束时整段识别，省一笔实时费用
     cfg.setdefault("RT_ENABLED", "1")
+    # 识别服务来源：tencent=腾讯云，local=NAS 上的 sherpa-onnx（asr-lab 容器）
+    cfg.setdefault("ASR_RT_PROVIDER", "tencent")
+    cfg.setdefault("ASR_OFF_PROVIDER", "tencent")
+    cfg.setdefault("ASR_LOCAL_URL", "http://127.0.0.1:8099")
+    cfg.setdefault("ASR_LOCAL_MODEL", "paraformer")
     cfg.setdefault("VP_THRESHOLD", "70")
     # 费用估算单价（只是折算用的参考价，实际以云厂商账单为准）
     for key, val in AI_PRICE_DEFAULTS.items():
@@ -168,6 +174,153 @@ _TRUTHY = {"1", "true", "on", "yes", "y"}
 def rt_enabled() -> bool:
     """实时识别（边录边上屏）是否开启，来源是「设置」里的 RT_ENABLED。"""
     return str(CFG.get("RT_ENABLED", "1")).strip().lower() in _TRUTHY
+
+
+# ---------------- 本地识别（NAS 上的 sherpa-onnx）----------------
+# 1.11.0：识别服务多了一个「本地」来源。模型跑在 asr-lab 容器里（默认
+# 127.0.0.1:8099），本进程只做转发与拼装，不引入任何第三方依赖。
+
+def asr_provider(which: str) -> str:
+    """which: rt=实时识别 / off=整段识别。返回 tencent 或 local。"""
+    key = "ASR_RT_PROVIDER" if which == "rt" else "ASR_OFF_PROVIDER"
+    v = str(CFG.get(key, "tencent")).strip().lower()
+    return "local" if v in ("local", "sherpa", "ondevice") else "tencent"
+
+
+def local_asr_base() -> str:
+    return str(CFG.get("ASR_LOCAL_URL", "http://127.0.0.1:8099")).rstrip("/")
+
+
+def local_asr_model() -> str:
+    return str(CFG.get("ASR_LOCAL_MODEL", "paraformer")).strip() or "paraformer"
+
+
+def local_asr_post(path: str, body: bytes, timeout: float = 60.0) -> dict:
+    """把一段 PCM 推给本地识别服务。body 为空就是收尾/查询类调用。"""
+    url = local_asr_base() + path
+    req = Request(url, data=body or b"", method="POST",
+                  headers={"Content-Type": "application/octet-stream"})
+    try:
+        with urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except HTTPError as e:
+        detail = e.read().decode("utf-8", "replace")[:200]
+        raise RuntimeError(f"本地识别服务 HTTP {e.code}: {detail}") from e
+    except URLError as e:
+        raise RuntimeError(f"连不上本地识别服务（{local_asr_base()}）：{e.reason}") from e
+    except Exception as e:  # noqa: BLE001
+        raise RuntimeError(f"本地识别请求失败: {e}") from e
+
+
+_LOCAL_HEALTH = {"at": 0.0, "data": {}}
+
+
+def local_asr_health(force: bool = False) -> dict:
+    """探一次本地服务（缓存 30 秒），失败也缓存，避免每次开录音都等超时。"""
+    now = time.time()
+    if not force and now - _LOCAL_HEALTH["at"] < 30:
+        return _LOCAL_HEALTH["data"]
+    out: dict = {"ok": False, "url": local_asr_base(), "models": {}, "error": ""}
+    try:
+        with urlopen(local_asr_base() + "/api/health", timeout=4) as resp:
+            d = json.loads(resp.read().decode("utf-8"))
+        out.update({
+            "ok": bool(d.get("ok")),
+            "models": {k: v.get("size_mb") for k, v in (d.get("models") or {}).items()},
+            "threads": d.get("threads"),
+            "provider": d.get("provider"),
+        })
+    except Exception as e:  # noqa: BLE001
+        out["error"] = str(getattr(e, "reason", "") or e)
+    _LOCAL_HEALTH["at"] = now
+    _LOCAL_HEALTH["data"] = out
+    return out
+
+
+def _ts_label(sec: float) -> str:
+    """秒 → 与腾讯云结果一致的 m:ss.SSS（逐字稿解析器认这个格式）。"""
+    sec = max(0.0, float(sec))
+    m = int(sec // 60)
+    return f"{m}:{sec - m * 60:06.3f}"
+
+
+def transcribe_local(audio_path: Path, meeting_id: str = "") -> str:
+    """整段识别走本地：ffmpeg 解码成 16k 单声道，分片推给 asr-lab，拼成逐字稿。
+
+    本地模型没有说话人分离能力，所以整篇都记在 spk:0（界面显示「说话人1」）。
+    """
+    ff = find_ffmpeg()
+    if not ff:
+        raise RuntimeError("系统缺少 ffmpeg，无法解码音频")
+    sid = uuid.uuid4().hex
+    slice_bytes = 16000 * 2 * 60          # 60 秒一个分片，1.9MB/次
+    lines: list = []
+    t0 = time.time()
+    err = ""
+    try:
+        proc = subprocess.Popen(
+            [ff, "-hide_banner", "-loglevel", "error", "-i", str(audio_path),
+             "-vn", "-ac", "1", "-ar", "16000", "-f", "s16le", "-"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        # ffmpeg 的 stderr 必须同时抽走，否则管道写满会把解码卡死
+        errbox: list = []
+
+        def _drain() -> None:
+            try:
+                errbox.append((proc.stderr.read() or b"")[:400])
+            except Exception:  # noqa: BLE001
+                pass
+
+        drain = threading.Thread(target=_drain, daemon=True)
+        drain.start()
+        try:
+            while True:
+                chunk = proc.stdout.read(slice_bytes)
+                if not chunk:
+                    break
+                d = local_asr_post(
+                    f"/api/live?sid={sid}&model={quote(local_asr_model())}",
+                    chunk, timeout=300)
+                lines.extend(d.get("lines") or [])
+        finally:
+            try:
+                proc.stdout.close()
+            except OSError:
+                pass
+            code = proc.wait(timeout=60)
+            drain.join(timeout=3)
+            if code != 0 and not lines:
+                msg = (errbox[0] if errbox else b"").decode("utf-8", "replace")[:200]
+                raise RuntimeError(f"音频解码失败（ffmpeg 退出码 {code}）：{msg}")
+        end = local_asr_post(f"/api/live/end?sid={sid}", b"", timeout=120)
+        lines.extend(end.get("lines") or [])
+    except Exception as e:  # noqa: BLE001
+        err = str(e)
+        raise
+    finally:
+        sec = audio_seconds(audio_path) if not err else 0.0
+        log_ai_call("asr", "录音文件识别", provider="local",
+                    model=local_asr_model(), meeting_id=meeting_id, ok=not err,
+                    ms=(time.time() - t0) * 1000, amount=sec, unit="sec",
+                    cost=0.0, detail=err or f"本地识别 {len(lines)} 句")
+    if not lines:
+        raise RuntimeError("本地识别没有返回任何文字（音频可能全程无人声）")
+    return "\n".join(f"[{_ts_label(a)},{_ts_label(b)},spk:0] {t}"
+                     for a, b, t in lines if str(t).strip())
+
+
+def rt_ready() -> tuple:
+    """实时识别能不能用，返回 (可用, 原因)。"""
+    if not rt_enabled():
+        return False, "实时识别已在设置里关闭"
+    if asr_provider("rt") == "local":
+        h = local_asr_health()
+        if not h.get("ok"):
+            return False, f"连不上本地识别服务（{h.get('url') or local_asr_base()}）"
+        return True, ""
+    if not (CFG.get("TC_SDKAPPID") or "").strip() or not (CFG.get("TC_SECRETKEY") or "").strip():
+        return False, "未配置腾讯云 SDKAppID / SecretKey"
+    return True, ""
 
 
 def find_ffmpeg() -> str | None:
@@ -1440,13 +1593,28 @@ RT_HOST = "asr.cloud-rtc.com"
 
 
 def gen_rt_ticket() -> dict:
-    """签发实时语音识别 v3 连接票据（鉴权全在首帧，URL 只带 voice_id）。
+    """签发实时识别的连接参数。
 
-    v3 用的是 sdkappid + UserSig（TRTC 那套），且签名 identifier 必须等于
-    voice_id；不再需要账号级 SecretId/SecretKey。
+    1.11.0 起有两种来源：
+      - tencent：浏览器直连腾讯云 v3（URL + 首帧鉴权）
+      - local：浏览器把 PCM 分片 POST 回本应用，后端转发给 asr-lab 容器
     """
     if not rt_enabled():
         raise RuntimeError("实时识别已在「设置」里关闭")
+    if asr_provider("rt") == "local":
+        h = local_asr_health()
+        if not h.get("ok"):
+            raise RuntimeError(f"连不上本地识别服务（{local_asr_base()}）：{h.get('error') or '未响应'}")
+        log_ai_call("asr", "实时识别建连", provider="local",
+                    model=local_asr_model(), amount=0, unit="session",
+                    cost=0.0, detail="本地分片推流")
+        return {
+            "mode": "local",
+            "url": "api/asr/live",
+            "sid": uuid.uuid4().hex,
+            "model": local_asr_model(),
+            "engine": "sherpa-onnx",
+        }
     appid = (CFG.get("TC_SDKAPPID") or "").strip()
     secret = (CFG.get("TC_SECRETKEY") or "").strip()
     if not appid or not secret:
@@ -1466,6 +1634,7 @@ def gen_rt_ticket() -> dict:
                 model=params["engine_model_type"], amount=0, unit="session",
                 cost=0.0, detail="票据签发（时长在录音结束时计量）")
     return {
+        "mode": "tencent",
         "url": f"wss://{RT_HOST}/asr/v3?voice_id={voice_id}",
         "voice_id": voice_id,
         # 前端建连后必须先发这一帧文本，再开始推音频
@@ -2357,6 +2526,8 @@ def renumber_speakers(transcript: str, base: int = 0) -> tuple:
 
 
 def transcribe_file(audio_path: Path, meeting_id: str = "") -> str:
+    if asr_provider("off") == "local":
+        return transcribe_local(audio_path, meeting_id=meeting_id)
     chunks = prepare_chunks(audio_path)
     parts = []
     offset = 0
@@ -2528,7 +2699,15 @@ def process_meeting(meeting_id: str, audio_path: Path) -> None:
         except Exception:
             speaker_map = {}
 
-        auto, vp_debug = auto_identify_speakers(meeting_id, audio_path, owner_uid, transcript)
+        auto: dict = {}
+        vp_debug: dict = {}
+        if asr_provider("off") == "local":
+            # 本地模型没有说话人分离，整篇只有一个 spk:0，拿去比对等于用「全场混音」
+            # 找一个人，只会认错。这里直接跳过认人，界面按「说话人1」展示。
+            print(f"[voiceprint] {meeting_id} 跳过：整段识别用的是本地模型（无说话人分离）",
+                  flush=True)
+        else:
+            auto, vp_debug = auto_identify_speakers(meeting_id, audio_path, owner_uid, transcript)
         # 不管有没有命中，都把检索过程写进 vp_debug，界面上能说清原因
         if vp_debug.get("error") or vp_debug.get("scores"):
             print(f"[voiceprint] {meeting_id} debug: {json.dumps(vp_debug, ensure_ascii=False)}",
@@ -2813,9 +2992,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/caps":
                 api_ok = bool((CFG.get("TC_API_SECRETID") or "").strip()
                               and (CFG.get("TC_API_SECRETKEY") or "").strip())
-                rt_ok = bool((CFG.get("TC_SDKAPPID") or "").strip()
-                             and (CFG.get("TC_SECRETKEY") or "").strip()
-                             and rt_enabled())
+                rt_ok, rt_why = rt_ready()
                 vp_ready = None
                 vp_err = ""
                 if api_ok:
@@ -2826,17 +3003,28 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json({
                     "realtime": rt_ok,
                     "rt_enabled": rt_enabled(),
+                    "rt_why": rt_why,
+                    "rt_provider": asr_provider("rt"),
+                    "off_provider": asr_provider("off"),
                     "voiceprint": api_ok,
                     "voiceprint_ready": vp_ready,
                     "voiceprint_error": vp_err,
                     "threshold": float(CFG.get("VP_THRESHOLD", "75") or 75),
-                    "rt_engine": CFG.get("TC_RT_ENGINE", "bigmodel"),
+                    "rt_engine": (local_asr_model() if asr_provider("rt") == "local"
+                                  else CFG.get("TC_RT_ENGINE", "bigmodel")),
                 })
             if path == "/api/asr/ticket":
                 try:
                     return self._send_json(gen_rt_ticket())
                 except Exception as e:  # noqa: BLE001
                     return self._send_json({"detail": str(e)}, 503)
+            if path == "/api/asr/local/check":
+                h = local_asr_health(force=True)
+                h.pop("at", None)
+                h["model_setting"] = local_asr_model()
+                h["rt_provider"] = asr_provider("rt")
+                h["off_provider"] = asr_provider("off")
+                return self._send_json(h)
             if path == "/api/config":
                 return self._get_config()
             if path in ("/admin", "/admin/", "/admin.html"):
@@ -2903,6 +3091,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._init_meeting()
             if path == "/api/config":
                 return self._save_config()
+            if path == "/api/asr/live":
+                return self._asr_live()
+            if path == "/api/asr/live/end":
+                return self._asr_live_end()
             if path == "/api/admin/speakers/delete":
                 return self._admin_delete_speaker()
             if path == "/api/admin/vp-probe":
@@ -3749,6 +3941,16 @@ class Handler(BaseHTTPRequestHandler):
             "rt_engine": CFG.get("TC_RT_ENGINE", "bigmodel"),
             "engine": CFG.get("TC_ENGINE", "bigmodel"),
             "language": CFG.get("TC_LANGUAGE", "zh"),
+            # 识别来源（1.11.0）：tencent / local
+            "rt_provider": asr_provider("rt"),
+            "off_provider": asr_provider("off"),
+            "local_url": local_asr_base(),
+            "local_model": local_asr_model(),
+            # 只有真的在用本地识别（或已经探过一次）才去探活，避免打开后台白等 4 秒
+            "local_health": ({k: v for k, v in local_asr_health().items() if k != "at"}
+                             if (_LOCAL_HEALTH["at"] or asr_provider("rt") == "local"
+                                 or asr_provider("off") == "local")
+                             else {"ok": None}),
             "llm_base_url": CFG.get("LLM_BASE_URL", ""),
             "llm_model": CFG.get("LLM_MODEL", ""),
             "llm_configured": bool(llm),
@@ -3768,6 +3970,7 @@ class Handler(BaseHTTPRequestHandler):
     # 管理页允许在线修改的键
     CONFIG_KEYS = ("TC_SDKAPPID", "TC_SECRETKEY", "TC_API_SECRETID", "TC_API_SECRETKEY",
                    "VP_THRESHOLD", "RT_ENABLED", "TC_RT_ENGINE", "TC_ENGINE", "TC_LANGUAGE",
+                   "ASR_RT_PROVIDER", "ASR_OFF_PROVIDER", "ASR_LOCAL_URL", "ASR_LOCAL_MODEL",
                    "LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL",
                    "AI_PRICE_ASR_HOUR", "AI_PRICE_VP_KCALL",
                    "AI_PRICE_LLM_IN", "AI_PRICE_LLM_OUT",
@@ -3806,6 +4009,17 @@ class Handler(BaseHTTPRequestHandler):
         if "RT_ENABLED" in patch:
             v = patch["RT_ENABLED"].strip().lower()
             patch["RT_ENABLED"] = "1" if v in _TRUTHY else "0"
+        for key in ("ASR_RT_PROVIDER", "ASR_OFF_PROVIDER"):
+            if key in patch:
+                v = patch[key].strip().lower()
+                if v not in ("tencent", "local"):
+                    return self._send_json({"detail": "识别来源只能是 tencent 或 local"}, 400)
+                patch[key] = v
+        if "ASR_LOCAL_URL" in patch and not patch["ASR_LOCAL_URL"].lower().startswith(
+                ("http://", "https://")):
+            return self._send_json({"detail": "本地识别地址必须以 http:// 或 https:// 开头"}, 400)
+        if "ASR_LOCAL_MODEL" in patch:
+            patch["ASR_LOCAL_MODEL"] = re.sub(r"[^A-Za-z0-9._-]", "", patch["ASR_LOCAL_MODEL"]) or "paraformer"
         if "LLM_BASE_URL" in patch and not patch["LLM_BASE_URL"].lower().startswith(
                 ("http://", "https://")):
             return self._send_json({"detail": "LLM 接口地址必须以 http:// 或 https:// 开头"}, 400)
@@ -3865,6 +4079,40 @@ class Handler(BaseHTTPRequestHandler):
             "api_configured": bool(sid and (CFG.get("TC_API_SECRETKEY") or "").strip()),
             "secretid_tail": sid[-4:] if sid else "",
         })
+
+    # ---- 本地实时识别：浏览器推 PCM 分片，这里转给 asr-lab ----
+
+    def _asr_live(self):
+        """POST /api/asr/live?sid=…  body=裸 PCM(s16le/16k/单声道)"""
+        _, query = self._current_path()
+        sid = (query.get("sid") or [""])[0].strip()
+        if not sid:
+            return self._send_json({"detail": "缺少 sid"}, 400)
+        if asr_provider("rt") != "local":
+            return self._send_json({"detail": "实时识别来源不是「本地」，无需推流"}, 409)
+        try:
+            body = self._read_body()
+        except ValueError as e:
+            return self._send_json({"detail": str(e)}, 413)
+        try:
+            d = local_asr_post(
+                f"/api/live?sid={quote(sid)}&model={quote(local_asr_model())}",
+                body, timeout=120)
+        except Exception as e:  # noqa: BLE001
+            return self._send_json({"detail": str(e)}, 502)
+        return self._send_json(d)
+
+    def _asr_live_end(self):
+        """POST /api/asr/live/end?sid=… 收尾，返回最后几句。"""
+        _, query = self._current_path()
+        sid = (query.get("sid") or [""])[0].strip()
+        if not sid:
+            return self._send_json({"detail": "缺少 sid"}, 400)
+        try:
+            d = local_asr_post(f"/api/live/end?sid={quote(sid)}", b"", timeout=60)
+        except Exception as e:  # noqa: BLE001
+            return self._send_json({"detail": str(e)}, 502)
+        return self._send_json(d)
 
     def _fetch(self, meeting_id: str):
         with db_connect() as conn:

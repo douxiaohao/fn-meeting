@@ -466,6 +466,38 @@
           </div>
         </div>
 
+        <h3>识别来源 <span style="font-weight:400;color:var(--muted);font-size:12px">（腾讯云 / NAS 本地模型，可分别切换）</span></h3>
+        <div class="form-grid">
+          <div class="field">
+            <label>实时识别（边录边上屏）来源</label>
+            <select id="cRtProvider">
+              <option value="tencent">腾讯云（浏览器直连）</option>
+              <option value="local">本地模型（sherpa-onnx）</option>
+            </select>
+            <div class="hint">本地模式：录音时每 1 秒把音频片发回本应用，再转给本地识别服务，
+              不产生腾讯云费用；首字延迟约 1 秒</div>
+          </div>
+          <div class="field">
+            <label>整段识别（录音结束后）来源</label>
+            <select id="cOffProvider">
+              <option value="tencent">腾讯云（含说话人分离）</option>
+              <option value="local">本地模型（无说话人分离）</option>
+            </select>
+            <div class="hint" id="hOffLocal">本地模型没有说话人分离能力，整篇会记为「说话人1」，
+              也不会自动声纹认人；想保留分人能力就继续用腾讯云</div>
+          </div>
+          <div class="field">
+            <label>本地识别服务地址</label>
+            <input id="cLocalUrl" placeholder="http://127.0.0.1:8099">
+            <div class="hint" id="hLocal">asr-lab 容器在本机 8099 端口</div>
+          </div>
+          <div class="field">
+            <label>本地模型</label>
+            <input id="cLocalModel" placeholder="paraformer">
+            <div class="hint">paraformer 最准（226MB）；zh-14m 最快（24MB）</div>
+          </div>
+        </div>
+
         <h3>声纹认人（腾讯云账号级 API 密钥）</h3>
         <div class="form-grid">
           <div class="field">
@@ -527,6 +559,7 @@
         <div style="display:flex;align-items:center;gap:12px;margin-top:20px">
           <button class="btn primary" id="saveCfg">保存配置</button>
           <button class="btn" id="reloadCfg">重新读取</button>
+          <button class="btn" id="checkLocal">检测本地识别服务</button>
           <span id="cfgMsg" style="font-size:12px;color:var(--muted)"></span>
         </div>
       </div>

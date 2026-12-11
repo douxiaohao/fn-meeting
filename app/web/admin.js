@@ -448,6 +448,12 @@ async function loadCfg() {
   if (!['bigmodel', '16k_zh'].includes($('cRtEngine').value)) $('cRtEngine').value = 'bigmodel';
   $('cLanguage').value = c.language || 'zh';
 
+  $('cRtProvider').value = c.rt_provider === 'local' ? 'local' : 'tencent';
+  $('cOffProvider').value = c.off_provider === 'local' ? 'local' : 'tencent';
+  $('cLocalUrl').value = c.local_url || '';
+  $('cLocalModel').value = c.local_model || '';
+  showLocalHealth(c.local_health);
+
   $('cSid').value = '';
   $('cSid').placeholder = '留空不修改';
   $('cSkey').value = '';
@@ -475,6 +481,41 @@ async function loadCfg() {
     ? `已在页面覆盖：${c.override_keys.join('、')}` : '当前使用安装向导的配置';
 }
 
+/* 本地识别服务状态：把 /api/health 的探测结果写成一行提示 */
+function showLocalHealth(h) {
+  const el = $('hLocal');
+  if (!el) return;
+  if (!h || h.ok === null || h.ok === undefined) {
+    el.textContent = '还没探测过，点「检测本地识别服务」试试';
+    return;
+  }
+  if (!h.ok) {
+    el.textContent = `连不上 ${h.url || ''}：${h.error || '无响应'}`;
+    el.style.color = 'var(--danger, #c33)';
+    return;
+  }
+  const ms = Object.keys(h.models || {});
+  el.textContent = `已连通（${h.url}）· 可用模型：${ms.length ? ms.join('、') : '无'}`;
+  el.style.color = 'var(--muted)';
+}
+
+$('checkLocal').onclick = async () => {
+  const btn = $('checkLocal');
+  btn.disabled = true;
+  $('hLocal').textContent = '检测中…';
+  try {
+    const h = await api('api/asr/local/check');
+    showLocalHealth(h);
+    if (h.ok) toast('本地识别服务可用');
+    else toast('连不上本地识别服务');
+  } catch (e) {
+    $('hLocal').textContent = '检测失败：' + e.message;
+    $('hLocal').style.color = 'var(--danger, #c33)';
+  } finally {
+    btn.disabled = false;
+  }
+};
+
 $('cThr').addEventListener('input', () => {
   $('thrVal').textContent = $('cThr').value;
 });
@@ -490,6 +531,10 @@ $('saveCfg').onclick = async () => {
   body.RT_ENABLED = $('cRtEnabled').value;
   put('TC_RT_ENGINE', $('cRtEngine').value);
   put('TC_LANGUAGE', $('cLanguage').value.trim());
+  put('ASR_RT_PROVIDER', $('cRtProvider').value);
+  put('ASR_OFF_PROVIDER', $('cOffProvider').value);
+  put('ASR_LOCAL_URL', $('cLocalUrl').value.trim());
+  put('ASR_LOCAL_MODEL', $('cLocalModel').value.trim());
   put('LLM_BASE_URL', $('cLlmUrl').value.trim());
   put('LLM_MODEL', $('cLlmModel').value.trim());
   put('LLM_API_KEY', $('cLlmKey').value.trim());

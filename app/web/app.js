@@ -5,6 +5,8 @@ const $ = (id) => document.getElementById(id);
 const SEG_MS = 15000;
 const RT_FRAME = 3200;   // 200ms @ 16kHz 16bit 单声道 = 6400 字节 / 3200 采样点
 const RT_RATE = 16000;
+const LOCAL_FRAME = 16000;   // 本地识别每片 1 秒，一次 HTTP 推上去
+const LOCAL_BACKLOG = 4;     // 允许积压的片数，超了就丢最旧的
 
 // 统一网关下页面可能挂在 /app/fn-meeting 或 /app/fn-meeting/，
 // 统一补成以 / 结尾，保证相对接口与媒体地址解析正确。
@@ -33,9 +35,11 @@ const st = {
   caps: { realtime: false, voiceprint: false },
 };
 
-/* 实时转写（腾讯云 WebSocket 直连，后端只发签名 URL） */
+/* 实时转写：腾讯云走 WebSocket 直连；本地模型走「分片 POST 回本应用」 */
 const rt = {
   on: false,
+  mode: 'tencent',
+  sid: '',
   ws: null,
   ctx: null,
   src: null,
@@ -44,10 +48,13 @@ const rt = {
   pending: [],
   pendingLen: 0,
   segs: new Map(),
+  segSeq: 0,
   partial: '',
   lastSend: 0,
   dropped: 0,
   failedAt: 0,
+  queue: [],        // 待推送的本地 PCM 分片（ArrayBuffer）
+  busy: false,      // 是否有一片正在 POST
 };
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -405,8 +412,8 @@ async function startRecording() {
     if (ok) {
       renderRt();
     } else {
-      const why = (st.caps && st.caps.rt_enabled === false)
-        ? '实时识别已在「设置」里关闭，改为每 15 秒出一段文字'
+      const why = (st.caps && st.caps.rt_why)
+        ? `${st.caps.rt_why}，改为每 15 秒出一段文字`
         : '实时转写未启用，改为每 15 秒出一段文字';
       $('liveBox').innerHTML = `<span class="live-dot"></span><span class="ph">${why}</span>`;
     }
@@ -424,12 +431,17 @@ async function startRecording() {
 
 function rtReset() {
   rt.on = false;
+  rt.mode = 'tencent';
+  rt.sid = '';
   rt.pending = [];
   rt.pendingLen = 0;
   rt.segs = new Map();
+  rt.segSeq = 0;
   rt.partial = '';
   rt.lastSend = 0;
   rt.dropped = 0;
+  rt.queue = [];
+  rt.busy = false;
 }
 
 function downsamplePcm(input, inRate, outRate) {
@@ -484,6 +496,74 @@ function flushRt(ws) {
   }
 }
 
+/* ---------- 本地识别：1 秒一片 POST 回本应用 ---------- */
+
+function flushLocal() {
+  while (rt.pendingLen >= LOCAL_FRAME) {
+    if (rt.queue.length >= LOCAL_BACKLOG) {   // 追不上就丢最旧的，保证「现在」能上屏
+      rt.queue.shift();
+      rt.dropped++;
+    }
+    const frame = new Int16Array(LOCAL_FRAME);
+    let off = 0;
+    while (off < LOCAL_FRAME) {
+      const c = rt.pending[0];
+      if (off + c.length <= LOCAL_FRAME) {
+        frame.set(c, off);
+        off += c.length;
+        rt.pending.shift();
+      } else {
+        frame.set(c.subarray(0, LOCAL_FRAME - off), off);
+        rt.pending[0] = c.subarray(LOCAL_FRAME - off);
+        off = LOCAL_FRAME;
+      }
+    }
+    rt.pendingLen -= LOCAL_FRAME;
+    rt.queue.push(frame.buffer);
+  }
+  pumpLocal();
+}
+
+function applyLocal(d) {
+  if (!d) return;
+  (d.lines || []).forEach((x) => {
+    const t = x && x[2] ? String(x[2]).trim() : '';
+    if (t) rt.segs.set(rt.segSeq++, t);
+  });
+  if (typeof d.text === 'string') rt.partial = d.text;
+  renderRt();
+}
+
+async function pumpLocal() {
+  if (rt.busy || !rt.queue.length) return;
+  rt.busy = true;
+  const buf = rt.queue.shift();
+  try {
+    const url = BASE + 'api/asr/live?sid=' + encodeURIComponent(rt.sid);
+    const r = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: buf,
+    });
+    const d = await r.json().catch(() => null);
+    if (!r.ok) throw new Error((d && d.detail) || ('HTTP ' + r.status));
+    applyLocal(d);
+  } catch (e) {
+    rt.busy = false;
+    rt.queue = [];
+    rtFail('本地识别中断：' + (e && e.message ? e.message : e));
+    return;
+  }
+  rt.busy = false;
+  if (rt.on) pumpLocal();
+}
+
+/* 等队列排空：停止录音时先把手里的分片发完，再收尾 */
+async function waitLocalIdle(ms) {
+  const until = Date.now() + ms;
+  while ((rt.busy || rt.queue.length) && Date.now() < until) await sleep(60);
+}
+
 function startCapture(ws) {
   const AC = window.AudioContext || window.webkitAudioContext;
   const ctx = new AC();
@@ -501,7 +581,8 @@ function startCapture(ws) {
     if (!pcm.length) return;
     rt.pending.push(pcm);
     rt.pendingLen += pcm.length;
-    flushRt(ws);
+    if (rt.mode === 'local') flushLocal();
+    else flushRt(ws);
   };
 
   src.connect(proc);
@@ -526,9 +607,13 @@ function syncRtToggle() {
   const box = $('rtToggle');
   const hint = $('rtHint');
   if (!box) return;
+  // 勾选状态只反映「用户开没开」；真不可用（比如本地服务连不上）写在提示里
+  const enabled = !st.caps || st.caps.rt_enabled !== false;
   const usable = !st.caps || st.caps.realtime === true;
-  box.checked = usable;
-  hint.textContent = usable ? '' : '未开启：结束录音后整段识别';
+  box.checked = enabled;
+  hint.textContent = !enabled
+    ? '未开启：结束录音后整段识别'
+    : (usable ? '' : (st.caps.rt_why || '实时识别当前不可用，结束录音后整段识别'));
 }
 
 async function rtStart() {
@@ -540,6 +625,22 @@ async function rtStart() {
   let ticket;
   try { ticket = await api('api/asr/ticket'); } catch (e) { return false; }
   if (!ticket || !ticket.url) return false;
+
+  // 本地模型：不开 WebSocket，改成把 PCM 分片 POST 回本应用（穿网关最稳）
+  if (ticket.mode === 'local') {
+    rt.mode = 'local';
+    rt.sid = ticket.sid || '';
+    try {
+      startCapture(null);
+    } catch (e) {
+      rt.sid = '';
+      rt.mode = 'tencent';
+      return false;
+    }
+    rt.on = true;
+    rt.used = true;
+    return true;
+  }
 
   let ws;
   try { ws = new WebSocket(ticket.url); } catch (e) { return false; }
@@ -602,7 +703,8 @@ function renderRt() {
     .sort((a, b) => a[0] - b[0])
     .map((x) => x[1])
     .filter(Boolean);
-  let html = '<span class="live-dot"></span><span class="rt-tag">实时</span>';
+  let html = `<span class="live-dot"></span><span class="rt-tag">${
+    rt.mode === 'local' ? '本地' : '实时'}</span>`;
   if (!lines.length && !rt.partial) {
     box.innerHTML = html + '<span class="ph">正在听…</span>';
     return;
@@ -628,6 +730,19 @@ function rtFail(msg) {
 async function rtStop() {
   rt.on = false;
   rtStopCapture();
+  if (rt.mode === 'local') {
+    const sid = rt.sid;
+    rt.sid = '';
+    rt.mode = 'tencent';
+    await waitLocalIdle(1500);        // 先把还没发出去的分片发完
+    if (sid) {
+      try {
+        const d = await api('api/asr/live/end?sid=' + encodeURIComponent(sid), { method: 'POST' });
+        applyLocal(d);
+      } catch (e) { /* 收尾失败不影响主流程 */ }
+    }
+    return;
+  }
   const ws = rt.ws;
   rt.ws = null;
   if (ws && ws.readyState === 1) {
