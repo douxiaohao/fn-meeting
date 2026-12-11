@@ -1,5 +1,7 @@
 /* AI 会议助手 前端逻辑
- * 录音按 15 秒切段，边录边上传识别（准实时）；结束后合并分片做整段识别 + 纪要。 */
+ * 录音按 15 秒切段只是为了持续落盘（多份小文件，断了不丢），
+ * 录音中不再单独识别；结束后合并分片，用整段音频做一次识别再生成纪要。
+ * 过程上屏交给「实时转写」：连得上边录边看，连不上就录完再出字。 */
 
 const $ = (id) => document.getElementById(id);
 const SEG_MS = 15000;
@@ -31,7 +33,6 @@ const st = {
   current: null,
   mime: 'audio/mp4',
   ext: 'm4a',
-  liveText: '',
   caps: { realtime: false, voiceprint: false },
 };
 
@@ -52,7 +53,6 @@ const rt = {
   partial: '',
   lastSend: 0,
   dropped: 0,
-  failedAt: 0,
   queue: [],        // 待推送的本地 PCM 分片（ArrayBuffer）
   busy: false,      // 是否有一片正在 POST
 };
@@ -377,7 +377,6 @@ $('txSubmit').addEventListener('click', async () => {
 });
 
 async function startRecording() {
-  st.liveText = '';
   st.queue = [];
   st.seq = 0;
   st.seconds = 0;
@@ -405,7 +404,7 @@ async function startRecording() {
 
   beginSegment();
 
-  // 实时转写是增强项：连不上就退回「每 15 秒一段」的准实时
+  // 实时转写是增强项：连不上就录完再识别，录音本身不受影响
   rtReset();
   rtStart().then((ok) => {
     if (!st.recording) return;
@@ -413,8 +412,8 @@ async function startRecording() {
       renderRt();
     } else {
       const why = (st.caps && st.caps.rt_why)
-        ? `${st.caps.rt_why}，改为每 15 秒出一段文字`
-        : '实时转写未启用，改为每 15 秒出一段文字';
+        ? `${st.caps.rt_why}，本次不做实时上屏，结束录音后统一识别`
+        : '实时转写未启用，本次不做实时上屏，结束录音后统一识别';
       $('liveBox').innerHTML = `<span class="live-dot"></span><span class="ph">${why}</span>`;
     }
   });
@@ -724,10 +723,10 @@ function renderRt() {
 function rtFail(msg) {
   if (!rt.on) return;
   rt.on = false;
-  rt.failedAt = Date.now();
   rtStopCapture();
   if (st.recording) {
-    $('liveBox').insertAdjacentHTML('afterbegin', `<div class="rt-note">${esc(msg)}，后续改回分段识别</div>`);
+    $('liveBox').insertAdjacentHTML('afterbegin',
+      `<div class="rt-note">${esc(msg)}，本次不再实时上屏，录音结束后统一识别</div>`);
   }
 }
 
@@ -759,16 +758,12 @@ async function rtStop() {
 function beginSegment() {
   const mr = new MediaRecorder(st.stream, st.mime ? { mimeType: st.mime } : undefined);
   st.mr = mr;
-  // 这段录音开始时实时转写是否在跑：结束时 rt.on 可能已经被关掉，
-  // 但这一段其实是被实时识别覆盖过的，不能再送去分段识别（避免重复计费）。
-  mr.rtAtStart = !!rt.on;
-  mr.startedAt = Date.now();
   const chunks = [];
   mr.ondataavailable = (e) => { if (e.data && e.data.size > 0) chunks.push(e.data); };
   mr.onstop = () => {
     const blob = new Blob(chunks, { type: st.mime });
+    // 分片只用于落盘成整段音频（结束时合并后统一识别），录音中不再单独调用识别。
     if (blob.size > 400) {
-      blob.noasr = mr.rtAtStart && !(rt.failedAt && rt.failedAt >= mr.startedAt);
       st.queue.push(blob);
       pump();
     }
@@ -793,35 +788,25 @@ async function pump() {
       fd.append('file', blob, `part.${st.ext}`);
       fd.append('seq', String(st.seq++));
       fd.append('dur', String(SEG_MS / 1000));
-      // 这段音频是被实时转写覆盖过的，就只留音频、不再重复调一次识别接口
-      fd.append('noasr', blob.noasr ? '1' : '0');
       try {
         const d = await api(`api/meetings/${st.sessionId}/chunk`, { method: 'POST', body: fd });
-        if (d && typeof d.live_text === 'string') renderLive(d.live_text);
-        if (d && d.silent && !rt.on && !st.liveText && !st.silentTip) {
-          st.silentTip = true;
-          $('liveBox').innerHTML = '<span class="live-dot"></span>' +
-            '<span class="ph">这一段没检测到人声，已跳过识别（确认麦克风没被静音）</span>';
+        // 人声检测（纯算法）依旧返回：实时识别在跑时也可能麦克风被静音，
+        // 这种情况实时这边不会有文字，正好用这个提示提醒一下。
+        if (d && d.silent && !st.silentTip) {
+          const hasRtText = rt.on && rt.segs.size > 0;
+          if (!hasRtText) {
+            st.silentTip = true;
+            $('liveBox').innerHTML = '<span class="live-dot"></span>' +
+              '<span class="ph">这一段没检测到人声，确认麦克风没被静音</span>';
+          }
         }
       } catch (e) {
-        $('status').innerHTML = `<span class="timer">${mmss(st.seconds)}</span> · 录音中（有一段识别失败，不影响整体）`;
+        $('status').innerHTML = `<span class="timer">${mmss(st.seconds)}</span> · 录音中（有一段上传失败，不影响整体）`;
       }
     }
   } finally {
     st.uploading = false;
   }
-}
-
-function renderLive(text) {
-  st.liveText = text || '';
-  const box = $('liveBox');
-  if (!st.liveText) {
-    box.innerHTML = '<span class="live-dot"></span><span class="ph">正在听…</span>';
-    return;
-  }
-  box.innerHTML = `<span class="live-dot"></span>` +
-    st.liveText.split('\n').filter(Boolean).map(esc).join('<br>');
-  box.scrollTop = box.scrollHeight;
 }
 
 async function stopRecording() {

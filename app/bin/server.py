@@ -41,7 +41,7 @@ from urllib.error import HTTPError, URLError
 
 # ---------------- 路径与配置 ----------------
 
-VERSION = "1.11.2"
+VERSION = "1.11.3"
 
 APP_PORT = int(os.environ.get("APP_PORT", "12770"))
 WEBROOT = Path(os.environ.get("WEBROOT", "./web")).resolve()
@@ -1613,6 +1613,19 @@ def take_rt_provider(meeting_id: str) -> str:
     with _RT_PROVIDER_LOCK:
         hit = _RT_PROVIDER_BY_MEETING.pop(meeting_id, "")
     return hit or asr_provider("rt")
+
+
+def had_rt_session(meeting_id: str) -> bool:
+    """这场会是否签发过实时识别票据（= 真的开过一次实时会话）。
+
+    1.11.3 起分片识别不再写 `live_text`，所以不能再用「有没有上屏文字」判断
+    实时识别有没有发生 —— 那会把整场都在实时识别、却因为文字只在前端内存里
+    而漏记一笔。改成看票据记录：签过票据 = 开过会话，才按会议时长计费。
+    """
+    if not meeting_id:
+        return False
+    with _RT_PROVIDER_LOCK:
+        return meeting_id in _RT_PROVIDER_BY_MEETING
 
 
 def gen_rt_ticket() -> dict:
@@ -4577,7 +4590,16 @@ class Handler(BaseHTTPRequestHandler):
         return self._send_json({"id": meeting_id, "status": "recording"})
 
     def _add_chunk(self, meeting_id: str):
-        """录音中上传一段（约 20~30 秒），立刻识别并把结果追加到 live_text。"""
+        """录音中上传一段（15 秒）：只落盘 + 算电平，不再调用识别。
+
+        1.11.3 起这里不做 AI 识别了。理由：这段文字以前只用于「边录边看」上屏，
+        而录音结束时一定会用合并后的完整音频再识别一遍（`transcribe_file`），
+        两轮结果互不复用，等于同一段音频被识别了两次。
+
+        仍然保留的两件事：
+          · 分片落盘 —— 这是录音音频的唯一来源，`merge_parts()` 靠它拼整段；
+          · 人声检测 —— 纯 ffmpeg 算法（不花钱），麦克风静音/录错设备能当场提示。
+        """
         uid, _, admin = self._identity()
         row = self._fetch(meeting_id)
         if not row:
@@ -4600,7 +4622,6 @@ class Handler(BaseHTTPRequestHandler):
         if ext not in ALLOWED_EXT:
             ext = ".m4a"
         seq = int(fields.get("seq") or 0)
-        noasr = str(fields.get("noasr") or "") in ("1", "true", "yes")
         try:
             chunk_sec = float(fields.get("dur") or 0)
         except (TypeError, ValueError):
@@ -4608,55 +4629,20 @@ class Handler(BaseHTTPRequestHandler):
         part_path = UPLOAD_DIR / f"{meeting_id}_part{seq:03d}{ext}"
         part_path.write_bytes(content)
 
-        # 实时识别已经在上屏时，这里只留音频、不重复烧识别额度
-        if noasr:
-            if chunk_sec > 0:
-                with db_connect() as conn:
-                    conn.execute("UPDATE meetings SET duration=duration+? WHERE id=?",
-                                 (int(chunk_sec), meeting_id))
-            return self._send_json({"seq": seq, "text": "", "skipped": True})
-
-        # 分片也要先判静音：按时长计费，没人说话的那一段不送识别
+        # 人声检测照旧做：纯算法，用来在录音过程中提示「这一段没人说话」
         lv = audio_levels(part_path)
-        if is_silent(lv):
-            if chunk_sec > 0:
-                with db_connect() as conn:
-                    conn.execute("UPDATE meetings SET duration=duration+? WHERE id=?",
-                                 (int(chunk_sec), meeting_id))
-            print(f"[chunk] {meeting_id} seq={seq} 静音跳过 ({level_text(lv)})", flush=True)
-            return self._send_json({"seq": seq, "text": "", "skipped": True,
-                                    "silent": True, "levels": lv})
+        silent = is_silent(lv)
 
-        try:
-            _t0 = time.time()
-            text = transcribe_inline(content, fast=True)
-        except Exception as e:  # noqa: BLE001
-            log_ai_call("asr", "分片识别", provider="tencent",
-                        model=str(CFG.get("TC_ENGINE") or "bigmodel"),
-                        meeting_id=meeting_id, ok=False,
-                        ms=(time.time() - _t0) * 1000, detail=str(e))
-            return self._send_json({"detail": f"分片识别失败: {e}", "seq": seq}, 200)
-        log_ai_call("asr", "分片识别", provider="tencent",
-                    model=str(CFG.get("TC_ENGINE") or "bigmodel"),
-                    meeting_id=meeting_id, ok=True,
-                    ms=(time.time() - _t0) * 1000, amount=chunk_sec, unit="sec",
-                    detail=f"第 {seq} 段")
-
-        plain = re.sub(r"\[[^\]]*\]", "", text or "").strip()
-        if plain:
+        # 时长先按分片累加，录音结束时前端上报的精确值会覆盖它
+        if chunk_sec > 0:
             with db_connect() as conn:
-                cur = conn.execute("SELECT live_text FROM meetings WHERE id=?", (meeting_id,)).fetchone()
-                live = (cur["live_text"] if cur else "") or ""
-                if len(live) > 20000:
-                    live = live[-16000:]
-                live = (live + "\n" + text).strip()
-                conn.execute("UPDATE meetings SET live_text=? WHERE id=?", (live, meeting_id))
                 conn.execute("UPDATE meetings SET duration=duration+? WHERE id=?",
-                             (int(chunk_sec or 30), meeting_id))
+                             (int(chunk_sec), meeting_id))
+        if silent:
+            print(f"[chunk] {meeting_id} seq={seq} 静音 ({level_text(lv)})", flush=True)
 
-        with db_connect() as conn:
-            cur = conn.execute("SELECT live_text FROM meetings WHERE id=?", (meeting_id,)).fetchone()
-        return self._send_json({"seq": seq, "text": text, "live_text": cur["live_text"] if cur else ""})
+        return self._send_json({"seq": seq, "saved": True,
+                                "silent": silent, "levels": lv})
 
     def _finish_meeting(self, meeting_id: str):
         """录音结束：合并分片（或接收完整文件），转入整段识别 + 生成纪要。"""
@@ -4703,10 +4689,11 @@ class Handler(BaseHTTPRequestHandler):
         with db_connect() as conn:
             conn.execute("UPDATE meetings SET audio_file=?, status='pending', error='' WHERE id=?",
                          (uploaded.name, meeting_id))
-        # 边录边转写用的是实时识别，和下面的整段识别是两笔开销，按会议时长单独计量一次
+        # 边录边转写用的是实时识别，和下面的整段识别是两笔开销，按会议时长单独计量一次。
+        # 判据是「这场会签发过实时票据」：没有会话就没有这笔费用。
         cur = self._fetch(meeting_id)
         live_sec = int((cur["duration"] if cur else 0) or 0)
-        if cur and (cur["live_text"] or "").strip() and live_sec > 0:
+        if live_sec > 0 and had_rt_session(meeting_id):
             rtp = take_rt_provider(meeting_id)
             if rtp == "local":
                 # 本地模型不产生腾讯云费用，但时长还是要记，方便和整段识别对账
