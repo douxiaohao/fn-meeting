@@ -10,20 +10,13 @@
         "type": "text",
         "field": "TC_SDKAPPID",
         "label": "SDKAppID",
-        "helpText": "纯数字，例如 1600176832",
-        "rules": [
-          { "required": true, "message": "请填写 SDKAppID" },
-          { "pattern": "^[0-9]+$", "message": "SDKAppID 必须是数字" }
-        ]
+        "helpText": "纯数字，例如 1600176832　可留空，稍后在管理后台「参数配置」里填。"
       },
       {
         "type": "password",
         "field": "TC_SECRETKEY",
         "label": "SecretKey",
-        "helpText": "64 位新密钥；32 位旧密钥已失效。",
-        "rules": [
-          { "required": true, "message": "请填写 SecretKey" }
-        ]
+        "helpText": "64 位新密钥；32 位旧密钥已失效。　可留空，稍后在管理后台「参数配置」里填。"
       }
     ]
   },
@@ -59,9 +52,7 @@
         "type": "password",
         "field": "LLM_API_KEY",
         "label": "API Key",
-        "rules": [
-          { "required": true, "message": "请填写 API Key" }
-        ]
+        "helpText": "可留空，稍后在管理后台填写。"
       },
       {
         "type": "text",
@@ -88,8 +79,14 @@
         "initValue": "12770",
         "helpText": "仅本机回环使用，外部访问统一走飞牛网关，无需在路由器开放。",
         "rules": [
-          { "required": true, "message": "请输入端口号" },
-          { "pattern": "^[0-9]+$", "message": "端口号必须为数字" }
+          {
+            "required": true,
+            "message": "请输入端口号"
+          },
+          {
+            "pattern": "^[0-9]+$",
+            "message": "端口号必须为数字"
+          }
         ]
       }
     ]
