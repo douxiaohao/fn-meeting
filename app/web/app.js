@@ -623,7 +623,11 @@ async function rtStart() {
   if (!st.caps || !st.caps.realtime) return false;
 
   let ticket;
-  try { ticket = await api('api/asr/ticket'); } catch (e) { return false; }
+  try {
+    // 带上会议号，服务端据此记住这场会用的是哪条通道，结束时才能记对账
+    ticket = await api('api/asr/ticket' + (st.sessionId
+      ? '?meeting=' + encodeURIComponent(st.sessionId) : ''));
+  } catch (e) { return false; }
   if (!ticket || !ticket.url) return false;
 
   // 本地模型：不开 WebSocket，改成把 PCM 分片 POST 回本应用（穿网关最稳）

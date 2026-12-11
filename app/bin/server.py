@@ -41,7 +41,7 @@ from urllib.error import HTTPError, URLError
 
 # ---------------- 路径与配置 ----------------
 
-VERSION = "1.11.0"
+VERSION = "1.11.1"
 
 APP_PORT = int(os.environ.get("APP_PORT", "12770"))
 WEBROOT = Path(os.environ.get("WEBROOT", "./web")).resolve()
@@ -1591,6 +1591,29 @@ def _tc_api_raw(action: str, payload: dict, timeout: int = 30) -> dict:
 
 RT_HOST = "asr.cloud-rtc.com"
 
+# 实时识别来源按「会议」记一笔：票据签发时写入，录音结束记账时读出来。
+# 这样录到一半去后台改了来源，也不会把这场会记成错的通道；
+# 进程重启字典会丢，那就退回读当前配置。
+_RT_PROVIDER_BY_MEETING: dict[str, str] = {}
+_RT_PROVIDER_LOCK = threading.Lock()
+
+
+def remember_rt_provider(meeting_id: str, mode: str) -> None:
+    if not meeting_id:
+        return
+    with _RT_PROVIDER_LOCK:
+        _RT_PROVIDER_BY_MEETING[meeting_id] = "local" if mode == "local" else "tencent"
+        if len(_RT_PROVIDER_BY_MEETING) > 500:
+            for k in list(_RT_PROVIDER_BY_MEETING)[:200]:
+                _RT_PROVIDER_BY_MEETING.pop(k, None)
+
+
+def take_rt_provider(meeting_id: str) -> str:
+    """取这场会用过的实时识别来源，取完即弃；没有记录就看当前配置。"""
+    with _RT_PROVIDER_LOCK:
+        hit = _RT_PROVIDER_BY_MEETING.pop(meeting_id, "")
+    return hit or asr_provider("rt")
+
 
 def gen_rt_ticket() -> dict:
     """签发实时识别的连接参数。
@@ -3015,7 +3038,12 @@ class Handler(BaseHTTPRequestHandler):
                 })
             if path == "/api/asr/ticket":
                 try:
-                    return self._send_json(gen_rt_ticket())
+                    _, tq = self._current_path()
+                    t = gen_rt_ticket()
+                    # 记下这场会实际用的通道，结束记账时按它落账（本地不该记腾讯的钱）
+                    remember_rt_provider((tq.get("meeting") or [""])[0].strip(),
+                                         t.get("mode") or "tencent")
+                    return self._send_json(t)
                 except Exception as e:  # noqa: BLE001
                     return self._send_json({"detail": str(e)}, 503)
             if path == "/api/asr/local/check":
@@ -4679,10 +4707,18 @@ class Handler(BaseHTTPRequestHandler):
         cur = self._fetch(meeting_id)
         live_sec = int((cur["duration"] if cur else 0) or 0)
         if cur and (cur["live_text"] or "").strip() and live_sec > 0:
-            log_ai_call("asr", "实时识别", provider="tencent",
-                        model=str(CFG.get("TC_RT_ENGINE") or "bigmodel"),
-                        meeting_id=meeting_id, amount=live_sec, unit="sec",
-                        detail="按会议时长计（边录边转写）")
+            rtp = take_rt_provider(meeting_id)
+            if rtp == "local":
+                # 本地模型不产生腾讯云费用，但时长还是要记，方便和整段识别对账
+                log_ai_call("asr", "实时识别", provider="local",
+                            model=local_asr_model(), meeting_id=meeting_id,
+                            amount=live_sec, unit="sec", cost=0.0,
+                            detail="本地识别，不计费（按会议时长记）")
+            else:
+                log_ai_call("asr", "实时识别", provider="tencent",
+                            model=str(CFG.get("TC_RT_ENGINE") or "bigmodel"),
+                            meeting_id=meeting_id, amount=live_sec, unit="sec",
+                            detail="按会议时长计（边录边转写）")
         threading.Thread(target=process_meeting, args=(meeting_id, uploaded), daemon=True).start()
         return self._send_json({"id": meeting_id, "status": "pending"})
 
