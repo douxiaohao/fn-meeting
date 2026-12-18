@@ -489,7 +489,7 @@ function flushRt(ws) {
       }
     }
     rt.pendingLen -= RT_FRAME;
-    if (ws.readyState !== 1) return;
+    if (!ws || ws.readyState !== 1) return;
     try { ws.send(frame.buffer); } catch (e) { return; }
     rt.lastSend = now;
   }
@@ -580,7 +580,7 @@ function startCapture(ws) {
     if (!pcm.length) return;
     rt.pending.push(pcm);
     rt.pendingLen += pcm.length;
-    if (rt.mode === 'local') flushLocal();
+    if (rt.mode === 'local' || rt.mode === 'qwen') flushLocal();
     else flushRt(ws);
   };
 
