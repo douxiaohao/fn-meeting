@@ -42,7 +42,7 @@ from urllib.error import HTTPError, URLError
 
 # ---------------- 路径与配置 ----------------
 
-VERSION = "1.11.8"
+VERSION = "1.11.9"
 
 APP_PORT = int(os.environ.get("APP_PORT", "12770"))
 WEBROOT = Path(os.environ.get("WEBROOT", "./web")).resolve()
@@ -413,7 +413,7 @@ def local_diarize(pcm_path: Path, audio_sec: float, meeting_id: str = "") -> dic
         # 1.11.6 起识别排在分离之后串行跑，分离可以用满容器 4 核（threads=0 即默认）
         timeout = max(300.0, audio_sec * 1.5 + 120.0)
         d = local_sv_post(
-            f"/api/sv/diarize?model={quote(model)}&threads=0&merge=0.65",
+            f"/api/sv/diarize?model={quote(model)}&threads=0&merge=0.5",
             body, timeout=timeout)
         if not d.get("ok"):
             raise RuntimeError(str(d.get("detail") or "分离失败"))
