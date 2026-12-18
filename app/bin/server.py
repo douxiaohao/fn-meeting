@@ -42,7 +42,7 @@ from urllib.error import HTTPError, URLError
 
 # ---------------- 路径与配置 ----------------
 
-VERSION = "1.11.7"
+VERSION = "1.11.8"
 
 APP_PORT = int(os.environ.get("APP_PORT", "12770"))
 WEBROOT = Path(os.environ.get("WEBROOT", "./web")).resolve()
@@ -161,9 +161,10 @@ def load_config() -> dict:
     cfg.setdefault("ASR_OFF_PROVIDER", "tencent")
     cfg.setdefault("ASR_LOCAL_URL", "http://127.0.0.1:8099")
     cfg.setdefault("ASR_LOCAL_MODEL", "paraformer")
-    # 本地整段识别的说话人分离（1.11.6）：1=开 0=关；campplus 聚类，失败退回全篇 spk:0
+    # 本地整段识别的说话人分离（1.11.6）：1=开 0=关；失败退回全篇 spk:0
+    # 1.11.8 起默认用 wespeaker（campplus 在远场低信噪比录音上嵌入挤在一起，容易全并成 1 人）
     cfg.setdefault("ASR_LOCAL_DIARIZE", "1")
-    cfg.setdefault("ASR_LOCAL_DIARIZE_MODEL", "campplus")
+    cfg.setdefault("ASR_LOCAL_DIARIZE_MODEL", "wespeaker")
     cfg.setdefault("VP_THRESHOLD", "70")
     # 声纹来源：tencent=腾讯云，local=本地 speech-lab（1.11.5）
     cfg.setdefault("VP_PROVIDER", "tencent")
@@ -369,7 +370,7 @@ def local_diarize_enabled() -> bool:
 
 
 def local_diarize_model() -> str:
-    return str(CFG.get("ASR_LOCAL_DIARIZE_MODEL", "campplus")).strip() or "campplus"
+    return str(CFG.get("ASR_LOCAL_DIARIZE_MODEL", "wespeaker")).strip() or "wespeaker"
 
 
 # 1.11.7：记录本次本地整段识别的分离结果（是否成功、分了几人），给后续「自动认人」
@@ -412,7 +413,7 @@ def local_diarize(pcm_path: Path, audio_sec: float, meeting_id: str = "") -> dic
         # 1.11.6 起识别排在分离之后串行跑，分离可以用满容器 4 核（threads=0 即默认）
         timeout = max(300.0, audio_sec * 1.5 + 120.0)
         d = local_sv_post(
-            f"/api/sv/diarize?model={quote(model)}&threads=0&merge=0.6",
+            f"/api/sv/diarize?model={quote(model)}&threads=0&merge=0.65",
             body, timeout=timeout)
         if not d.get("ok"):
             raise RuntimeError(str(d.get("detail") or "分离失败"))
@@ -528,7 +529,7 @@ def local_asr_offline(pcm_path: Path, audio_sec: float, turns: list | None = Non
 def transcribe_local(audio_path: Path, meeting_id: str = "") -> str:
     """整段识别走本地：ffmpeg 解码成 16k 单声道，再交给 speech-lab。
 
-    1.11.6：先做说话人分离（campplus 聚类，子进程），再把整段 PCM 连同分离结果
+    1.11.8：先做说话人分离（默认 wespeaker 聚类 + 分离前降噪，子进程），再把整段 PCM 连同分离结果
     交给离线整段接口（/api/asr/offline：Silero VAD 按停顿切句 + 离线 paraformer
     逐句解码，句级时间戳到 0.01s，并按说话人切换点再切开），最后按时间重叠把
     每句话归到说话人。speech-lab 还是旧版/离线模型没部署时回退到流式分片
@@ -4487,7 +4488,7 @@ class Handler(BaseHTTPRequestHandler):
                 "1" if patch["ASR_LOCAL_DIARIZE"].strip().lower() in _TRUTHY else "0")
         if "ASR_LOCAL_DIARIZE_MODEL" in patch:
             patch["ASR_LOCAL_DIARIZE_MODEL"] = (
-                re.sub(r"[^A-Za-z0-9._-]", "", patch["ASR_LOCAL_DIARIZE_MODEL"]) or "campplus")
+                re.sub(r"[^A-Za-z0-9._-]", "", patch["ASR_LOCAL_DIARIZE_MODEL"]) or "wespeaker")
         if "VP_THRESHOLD" in patch:
             try:
                 thr = float(patch["VP_THRESHOLD"])
