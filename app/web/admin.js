@@ -626,8 +626,6 @@ async function loadCfg() {
   $('cQwenModelOff').value = c.qwen_model_off || 'qwen-audio-3.1-asr-flash-filetrans';
   $('cQwenModelRt').value = c.qwen_model_rt || 'qwen-audio-3.1-asr-flash-streaming';
   $('cQwenDiarize').checked = c.qwen_diarize !== false;
-  const qn = String(c.qwen_speaker_count != null ? c.qwen_speaker_count : '0');
-  $('cQwenSpeakers').value = (qn === '0' || qn === '') ? '' : qn;
   $('cQwenLang').value = (c.qwen_language && c.qwen_language !== 'auto') ? c.qwen_language : '';
   $('cQwenKey').value = '';
   setHint('hQwenKey', c.qwen_configured
@@ -820,7 +818,7 @@ $('saveCfg').onclick = async () => {
   put('QWEN_MODEL_OFF', $('cQwenModelOff').value.trim());
   put('QWEN_MODEL_RT', $('cQwenModelRt').value.trim());
   body.QWEN_DIARIZE = $('cQwenDiarize').checked ? '1' : '0';
-  put('QWEN_SPEAKER_COUNT', $('cQwenSpeakers').value.trim() || '0');
+  body.QWEN_SPEAKER_COUNT = '0';
   put('QWEN_LANGUAGE', $('cQwenLang').value.trim() || 'auto');
   put('LLM_BASE_URL', $('cLlmUrl').value.trim());
   put('LLM_MODEL', $('cLlmModel').value.trim());

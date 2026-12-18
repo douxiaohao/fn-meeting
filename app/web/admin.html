@@ -664,23 +664,16 @@
               <div class="cfg-field" data-need="qw_off">
                 <div class="lab">整段识别模型</div>
                 <input id="cQwenModelOff" placeholder="qwen-audio-3.1-asr-flash-filetrans">
-                <div class="hint">异步提交 + 轮询，返回句级时间戳与 speaker_id；支持说话人分离，约 0.1 元/小时量级</div>
-              </div>
-              <div class="cfg-field" data-need="qw_rt">
-                <div class="lab">实时上屏模型</div>
-                <input id="cQwenModelRt" placeholder="qwen-audio-3.1-asr-flash-streaming">
-                <div class="hint">WebSocket 流式（服务端代理，API Key 不下发浏览器）；不支持说话人分离，约 1 元/小时量级</div>
               </div>
               <div class="cfg-field" data-need="qw_off">
                 <div class="lab">说话人分离
                   <label class="cfg-sw" style="margin-left:auto"><input type="checkbox" id="cQwenDiarize"><span class="track"></span></label>
                 </div>
-                <div class="hint">开启后整段结果每句带 speaker_id；声纹认人仍走「声纹认人」里选的来源（推荐本地 wespeaker），按 spk 分段取音频比对；关闭则全篇「说话人1」</div>
               </div>
-              <div class="cfg-field" data-need="qw_off">
-                <div class="lab">预估说话人数（可选）</div>
-                <input id="cQwenSpeakers" placeholder="0 = 自动判断" inputmode="numeric">
-                <div class="hint">2~100，仅作参考，实际人数由模型判断；留空或 0 表示自动</div>
+              <div class="cfg-field" data-need="qw_rt">
+                <div class="lab">实时上屏模型</div>
+                <input id="cQwenModelRt" placeholder="qwen-audio-3.1-asr-flash-streaming">
+                <div class="hint">WebSocket 流式（服务端代理，API Key 不下发浏览器）；不支持说话人分离，约 1 元/小时量级</div>
               </div>
               <div class="cfg-field" data-need="qw">
                 <div class="lab">识别语言</div>
