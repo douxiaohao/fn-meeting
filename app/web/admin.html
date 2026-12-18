@@ -210,6 +210,7 @@
       font-size: 12px; color: #4a5563; }
     .cfg-chip i { width: 7px; height: 7px; border-radius: 50%; background: var(--primary); flex: none; }
     .cfg-chip i.local { background: var(--ok); }
+    .cfg-chip i.qwen { background: #7c5cff; }
     .cfg-chip i.none { background: #c9ced6; }
     .cfg-ch { display: flex; align-items: baseline; gap: 10px; margin-bottom: 14px; flex-wrap: wrap; }
     .cfg-ch h3 { margin: 0; font-size: 15px; font-weight: 600; color: var(--text); }
@@ -239,6 +240,8 @@
     .cfg-sw input:checked + .track { background: var(--ok); }
     .cfg-sw input:checked + .track::after { transform: translateX(17px); }
     .cfg-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+    .cfg-cols.c3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    @media (max-width: 1100px) { .cfg-cols.c3 { grid-template-columns: 1fr; } }
     @media (max-width: 820px) { .cfg-cols { grid-template-columns: 1fr; } }
     .cfg-col { border: 1px solid var(--border); border-radius: 10px; padding: 14px;
       background: #fff; transition: .2s; }
@@ -541,9 +544,10 @@
             <div class="cfg-seg" id="segRt">
               <button type="button" data-v="tencent">腾讯云</button>
               <button type="button" data-v="local">本地模型</button>
+              <button type="button" data-v="qwen">Qwen</button>
             </div>
             <select id="cRtProvider" class="cfg-hidden" tabindex="-1" aria-hidden="true">
-              <option value="tencent">腾讯云</option><option value="local">本地模型</option>
+              <option value="tencent">腾讯云</option><option value="local">本地模型</option><option value="qwen">Qwen</option>
             </select>
           </div>
           <div class="cfg-pk">
@@ -551,15 +555,16 @@
             <div class="cfg-seg" id="segOff">
               <button type="button" data-v="tencent">腾讯云</button>
               <button type="button" data-v="local">本地模型</button>
+              <button type="button" data-v="qwen">Qwen</button>
             </div>
             <select id="cOffProvider" class="cfg-hidden" tabindex="-1" aria-hidden="true">
-              <option value="tencent">腾讯云</option><option value="local">本地模型</option>
+              <option value="tencent">腾讯云</option><option value="local">本地模型</option><option value="qwen">Qwen</option>
             </select>
           </div>
           <div class="cfg-pk-note">实时上屏关掉后不再连流，只在结束后整段识别一次</div>
         </div>
 
-        <div class="cfg-cols">
+        <div class="cfg-cols c3">
           <!-- 腾讯云 -->
           <div class="cfg-col" id="cfgColTc">
             <div class="cfg-colhead">
@@ -634,7 +639,60 @@
                 <div class="hint" id="hLocal">还没探测过</div>
               </div>
               <div class="cfg-ph" id="cfgLocalOff" style="display:none">
-                <b>本地模型未启用</b><br>实时与整段都走腾讯云，本地服务不参与识别。
+                <b>本地模型未启用</b><br>实时与整段都不走本地，speech-lab 不参与识别。
+              </div>
+            </div>
+          </div>
+
+          <!-- Qwen（阿里云百炼） -->
+          <div class="cfg-col off" id="cfgColQwen">
+            <div class="cfg-colhead">
+              <span class="nm">Qwen</span><span class="en">阿里云百炼 · Qwen-Audio-ASR</span>
+              <span class="tag gray" id="cfgTagQwen">未使用</span>
+            </div>
+            <div class="cfg-colbody">
+              <div class="cfg-field" data-need="qw">
+                <div class="lab">接口地址</div>
+                <input id="cQwenBase" placeholder="https://dashscope.aliyuncs.com">
+                <div class="hint">默认 dashscope.aliyuncs.com；若控制台给的是业务空间域名（https://{WorkspaceId}.cn-beijing.maas.aliyuncs.com）就整段填这里</div>
+              </div>
+              <div class="cfg-field" data-need="qw">
+                <div class="lab">API Key <span class="must">*</span></div>
+                <input id="cQwenKey" type="password" placeholder="sk-..." autocomplete="new-password">
+                <div class="hint" id="hQwenKey"></div>
+              </div>
+              <div class="cfg-field" data-need="qw_off">
+                <div class="lab">整段识别模型</div>
+                <input id="cQwenModelOff" placeholder="qwen-audio-3.1-asr-flash-filetrans">
+                <div class="hint">异步提交 + 轮询，返回句级时间戳与 speaker_id；支持说话人分离，约 0.1 元/小时量级</div>
+              </div>
+              <div class="cfg-field" data-need="qw_rt">
+                <div class="lab">实时上屏模型</div>
+                <input id="cQwenModelRt" placeholder="qwen-audio-3.1-asr-flash-streaming">
+                <div class="hint">WebSocket 流式（服务端代理，API Key 不下发浏览器）；不支持说话人分离，约 1 元/小时量级</div>
+              </div>
+              <div class="cfg-field" data-need="qw_off">
+                <div class="lab">说话人分离
+                  <label class="cfg-sw" style="margin-left:auto"><input type="checkbox" id="cQwenDiarize"><span class="track"></span></label>
+                </div>
+                <div class="hint">开启后整段结果每句带 speaker_id；声纹认人仍走「声纹认人」里选的来源（推荐本地 wespeaker），按 spk 分段取音频比对；关闭则全篇「说话人1」</div>
+              </div>
+              <div class="cfg-field" data-need="qw_off">
+                <div class="lab">预估说话人数（可选）</div>
+                <input id="cQwenSpeakers" placeholder="0 = 自动判断" inputmode="numeric">
+                <div class="hint">2~100，仅作参考，实际人数由模型判断；留空或 0 表示自动</div>
+              </div>
+              <div class="cfg-field" data-need="qw">
+                <div class="lab">识别语言</div>
+                <input id="cQwenLang" placeholder="zh">
+                <div class="hint">zh / en / ja 等，多个用英文逗号分隔（最多 4 个）；填 auto 自动识别</div>
+              </div>
+              <div class="cfg-field" data-need="qw">
+                <button class="btn" id="checkQwen" style="padding:6px 12px;font-size:12px">检测 Qwen 配置</button>
+                <div class="hint" id="hQwen">还没探测过</div>
+              </div>
+              <div class="cfg-ph" id="cfgQwenOff" style="display:none">
+                <b>Qwen 未启用</b><br>实时与整段都不走百炼，不产生 Qwen 费用。
               </div>
             </div>
           </div>
@@ -644,7 +702,15 @@
           <span>⚠</span>
           <span>整段识别走本地时，说话人分离由本地 wespeaker 模型聚类完成（分离前自动降噪，约 0.3 倍音频时长）：
             能分出多人，但远场/嘈杂录音里偶尔会把同一个人拆成两个或把两人并成一个，整体也比腾讯云慢一些。
-            对分人准确度要求高时建议继续用腾讯云。</span>
+            对分人准确度要求高时建议继续用腾讯云或 Qwen。</span>
+        </div>
+        <div class="cfg-alert" id="cfgAlertSepQwen" style="display:none">
+          <span>⚠</span>
+          <span>整段识别走 Qwen（qwen-audio-3.1-asr-flash-filetrans）时，说话人分离由 Qwen 完成（diarization_enabled）：
+            音频先转 16k mp3 上传到百炼临时存储（48 小时有效），再异步提交、轮询、下载结果。
+            声纹认人不受影响，仍走「声纹认人」里选的来源（推荐本地 wespeaker），已有本地声纹库不用重建；
+            语言、模型名等以「参数配置 → Qwen」为准。实时上屏走 qwen-audio-3.1-asr-flash-streaming（不支持说话人分离），
+            由本应用后端代理 WebSocket，API Key 不会下发到浏览器。</span>
         </div>
       </div>
 
@@ -795,6 +861,24 @@
           <div class="cfg-field">
             <div class="lab">纪要输出（元/百万 token）</div>
             <input id="cPriceOut" inputmode="decimal" placeholder="8">
+          </div>
+        </div>
+        <div class="cfg-grid4" style="margin-top:12px">
+          <div class="cfg-field">
+            <div class="lab">Qwen 整段输入（元/百万 token）</div>
+            <input id="cPriceQwenOffIn" inputmode="decimal" placeholder="0.8">
+          </div>
+          <div class="cfg-field">
+            <div class="lab">Qwen 整段输出（元/百万 token）</div>
+            <input id="cPriceQwenOffOut" inputmode="decimal" placeholder="2.7">
+          </div>
+          <div class="cfg-field">
+            <div class="lab">Qwen 实时输入（元/百万 token）</div>
+            <input id="cPriceQwenRtIn" inputmode="decimal" placeholder="6">
+          </div>
+          <div class="cfg-field">
+            <div class="lab">Qwen 实时输出（元/百万 token）</div>
+            <input id="cPriceQwenRtOut" inputmode="decimal" placeholder="4.5">
           </div>
         </div>
       </div>

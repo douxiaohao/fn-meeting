@@ -425,20 +425,26 @@ function setHint(id, text, cls) {
 
 function cfgProviders() {
   const rtOn = $('cRtEnabled').checked;
-  const rt = $('cRtProvider').value === 'local' ? 'local' : 'tencent';
-  const off = $('cOffProvider').value === 'local' ? 'local' : 'tencent';
+  const asr = (v) => (v === 'local' ? 'local' : (v === 'qwen' ? 'qwen' : 'tencent'));
+  const rt = asr($('cRtProvider').value);
+  const off = asr($('cOffProvider').value);
   const vp = $('cVpProvider').value === 'local' ? 'local' : 'tencent';
+  const qwRt = rtOn && rt === 'qwen';
+  const qwOff = off === 'qwen';
   return { rtOn, rt, off, tcRt: rtOn && rt === 'tencent', tcOff: off === 'tencent',
+    loRt: rtOn && rt === 'local', loOff: off === 'local',
+    qwRt, qwOff, qw: qwRt || qwOff,
     vp, vpTc: vp === 'tencent', vpLo: vp === 'local' };
 }
 
 function cfgRefresh() {
   const p = cfgProviders();
   const tc = p.tcRt || p.tcOff;
-  const lo = (p.rtOn && p.rt === 'local') || p.off === 'local';
-  const need = { tc: tc, rt: p.tcRt, off: p.tcOff, lo: lo, vp_tc: p.vpTc, vp_lo: p.vpLo };
+  const lo = p.loRt || p.loOff;
+  const need = { tc: tc, rt: p.tcRt, off: p.tcOff, lo: lo,
+    qw: p.qw, qw_rt: p.qwRt, qw_off: p.qwOff, vp_tc: p.vpTc, vp_lo: p.vpLo };
 
-  // 字段级：data-need 声明这一项归谁用（tc 凭证/语言、rt 实时引擎、off 整段引擎、lo 本地）
+  // 字段级：data-need 声明这一项归谁用（tc 凭证/语言、rt 实时引擎、off 整段引擎、lo 本地、qw Qwen）
   document.querySelectorAll('#tab-config .cfg-field[data-need]').forEach((f) => {
     const on = !!need[f.dataset.need];
     f.classList.toggle('off', !on);
@@ -462,8 +468,10 @@ function cfgRefresh() {
   // 列级：整列都没被用到时虚化 + 说明
   const colTc = $('cfgColTc');
   const colLo = $('cfgColLocal');
+  const colQw = $('cfgColQwen');
   if (colTc) colTc.classList.toggle('off', !tc);
   if (colLo) colLo.classList.toggle('off', !lo);
+  if (colQw) colQw.classList.toggle('off', !p.qw);
 
   const tagTc = $('cfgTagTc');
   if (tagTc) {
@@ -475,13 +483,23 @@ function cfgRefresh() {
   const tagLo = $('cfgTagLocal');
   if (tagLo) {
     tagLo.textContent = lo
-      ? ((p.rtOn && p.rt === 'local' && p.off === 'local') ? '在用（实时+整段）'
-        : ((p.rtOn && p.rt === 'local') ? '在用（仅实时）' : '在用（仅整段）'))
+      ? ((p.loRt && p.loOff) ? '在用（实时+整段）'
+        : (p.loRt ? '在用（仅实时）' : '在用（仅整段）'))
       : '未使用';
     tagLo.className = 'tag' + (lo ? ' ok' : ' gray');
   }
   if ($('cfgLocalOff')) $('cfgLocalOff').style.display = lo ? 'none' : 'block';
+  const tagQw = $('cfgTagQwen');
+  if (tagQw) {
+    tagQw.textContent = p.qw
+      ? ((p.qwRt && p.qwOff) ? '在用（实时+整段）'
+        : (p.qwRt ? '在用（仅实时）' : '在用（仅整段）'))
+      : '未使用';
+    tagQw.className = 'tag' + (p.qw ? ' ok' : ' gray');
+  }
+  if ($('cfgQwenOff')) $('cfgQwenOff').style.display = p.qw ? 'none' : 'block';
   if ($('cfgAlertSep')) $('cfgAlertSep').style.display = p.off === 'local' ? 'flex' : 'none';
+  if ($('cfgAlertSepQwen')) $('cfgAlertSepQwen').style.display = p.off === 'qwen' ? 'flex' : 'none';
 
   // 声纹认人：选腾讯云则本地列整列灰，反之亦然
   const colVpTc = $('cfgColVpTc');
@@ -503,20 +521,30 @@ function cfgRefresh() {
 
   // 费用按 1 小时会议粗算，只做「这么改值不值」的参考
   const perHour = parseFloat($('cPriceAsr').value) || 1.5;
-  const cost = (p.tcOff ? perHour : 0) + (p.tcRt ? perHour : 0);
+  const qwenCost = (p.qwOff ? 0.1 : 0) + (p.qwRt ? 1.0 : 0);   // 按 token 粗估
+  const cost = (p.tcOff ? perHour : 0) + (p.tcRt ? perHour : 0) + qwenCost;
   if ($('cfgCost')) {
     $('cfgCost').textContent = '按 1 小时会议估算 ¥' + cost.toFixed(2)
+      + (p.qw ? '（Qwen 按 token 粗估）' : '')
       + (cost ? '' : '（全本地）');
   }
 
   // 顶部摘要
   const box = $('cfgChips');
   if (box) {
+    const rtName = p.rt === 'local' ? '本地 paraformer'
+      : (p.rt === 'qwen'
+        ? ('Qwen ' + ($('cQwenModelRt') ? ($('cQwenModelRt').value || 'streaming') : 'streaming'))
+        : '腾讯云 bigmodel');
+    const offName = p.off === 'local' ? '本地 paraformer'
+      : (p.off === 'qwen'
+        ? ('Qwen ' + ($('cQwenModelOff') ? ($('cQwenModelOff').value || 'filetrans') : 'filetrans'))
+        : '腾讯云 bigmodel');
+    const rtCls = p.rt === 'local' ? 'local' : (p.rt === 'qwen' ? 'qwen' : '');
+    const offCls = p.off === 'local' ? 'local' : (p.off === 'qwen' ? 'qwen' : '');
     const rows = [
-      ['实时上屏', p.rtOn ? (p.rt === 'local' ? '本地 paraformer' : '腾讯云 bigmodel') : '已关闭',
-        p.rtOn ? (p.rt === 'local' ? 'local' : '') : 'none'],
-      ['整段识别', p.off === 'local' ? '本地 paraformer' : '腾讯云 bigmodel',
-        p.off === 'local' ? 'local' : ''],
+      ['实时上屏', p.rtOn ? rtName : '已关闭', p.rtOn ? rtCls : 'none'],
+      ['整段识别', offName, offCls],
       ['声纹', p.vp === 'local'
         ? ('本地 ' + ($('cVpLocalModel') ? $('cVpLocalModel').value : 'wespeaker'))
         : '腾讯云', p.vp === 'local' ? 'local' : ''],
@@ -547,6 +575,8 @@ function cfgRefresh() {
   if ($('cPriceAsr')) $('cPriceAsr').addEventListener('input', cfgRefresh);
   if ($('cVpLocalModel')) $('cVpLocalModel').addEventListener('change', cfgRefresh);
   if ($('cLocalDiarize')) $('cLocalDiarize').addEventListener('change', cfgRefresh);
+  if ($('cQwenModelOff')) $('cQwenModelOff').addEventListener('input', cfgRefresh);
+  if ($('cQwenModelRt')) $('cQwenModelRt').addEventListener('input', cfgRefresh);
   if ($('cVpThr')) {
     $('cVpThr').addEventListener('input', () => {
       $('vpThrVal').textContent = (Number($('cVpThr').value) / 100).toFixed(2);
@@ -583,12 +613,26 @@ async function loadCfg() {
   if (!['bigmodel', '16k_zh'].includes($('cRtEngine').value)) $('cRtEngine').value = 'bigmodel';
   $('cLanguage').value = c.language || 'zh';
 
-  $('cRtProvider').value = c.rt_provider === 'local' ? 'local' : 'tencent';
-  $('cOffProvider').value = c.off_provider === 'local' ? 'local' : 'tencent';
+  const asrSel = (v) => (v === 'local' ? 'local' : (v === 'qwen' ? 'qwen' : 'tencent'));
+  $('cRtProvider').value = asrSel(c.rt_provider);
+  $('cOffProvider').value = asrSel(c.off_provider);
   $('cLocalUrl').value = c.local_url || '';
   $('cLocalModel').value = c.local_model || '';
   $('cLocalDiarize').checked = c.local_diarize !== false;
   showLocalHealth(c.local_health);
+
+  // Qwen（阿里云百炼）
+  $('cQwenBase').value = c.qwen_base_url || 'https://dashscope.aliyuncs.com';
+  $('cQwenModelOff').value = c.qwen_model_off || 'qwen-audio-3.1-asr-flash-filetrans';
+  $('cQwenModelRt').value = c.qwen_model_rt || 'qwen-audio-3.1-asr-flash-streaming';
+  $('cQwenDiarize').checked = c.qwen_diarize !== false;
+  const qn = String(c.qwen_speaker_count != null ? c.qwen_speaker_count : '0');
+  $('cQwenSpeakers').value = (qn === '0' || qn === '') ? '' : qn;
+  $('cQwenLang').value = (c.qwen_language && c.qwen_language !== 'auto') ? c.qwen_language : '';
+  $('cQwenKey').value = '';
+  setHint('hQwenKey', c.qwen_configured
+    ? `已配置（尾号 ${c.qwen_key_tail || '****'}），留空不修改`
+    : '未配置：整段与实时识别都不可用', c.qwen_configured ? 'ok' : 'warn');
 
   $('cSid').value = '';
   $('cSid').placeholder = '留空不修改';
@@ -627,6 +671,10 @@ async function loadCfg() {
   $('cPriceVp').value = pr.vp_kcall != null ? pr.vp_kcall : '';
   $('cPriceIn').value = pr.llm_in != null ? pr.llm_in : '';
   $('cPriceOut').value = pr.llm_out != null ? pr.llm_out : '';
+  $('cPriceQwenOffIn').value = pr.qwen_off_in != null ? pr.qwen_off_in : '';
+  $('cPriceQwenOffOut').value = pr.qwen_off_out != null ? pr.qwen_off_out : '';
+  $('cPriceQwenRtIn').value = pr.qwen_rt_in != null ? pr.qwen_rt_in : '';
+  $('cPriceQwenRtOut').value = pr.qwen_rt_out != null ? pr.qwen_rt_out : '';
 
   $('cfgMsg').textContent = c.override_keys && c.override_keys.length
     ? `已在页面覆盖：${c.override_keys.join('、')}` : '当前使用安装向导的配置';
@@ -717,6 +765,39 @@ $('cThr').addEventListener('input', () => {
   $('thrVal').textContent = $('cThr').value;
 });
 
+$('checkQwen').onclick = async () => {
+  const btn = $('checkQwen');
+  const el = $('hQwen');
+  if ($('cQwenKey').value.trim()) {
+    el.textContent = 'API Key 还没保存：请先点页面底部「保存配置」，再点检测';
+    el.style.color = 'var(--danger, #c33)';
+    return;
+  }
+  btn.disabled = true;
+  el.textContent = '检测中…';
+  el.style.color = '';
+  try {
+    const h = await api('api/asr/qwen/check');
+    if (h.ok) {
+      el.textContent = `Qwen 可用：${h.model_off} · 上传通道 ${h.upload_host || '正常'}`
+        + ` · 实时 ${h.ws_url}`
+        + (h.diarize ? ' · 分离开' : ' · 分离关')
+        + (h.speaker_count ? ` · 预估 ${h.speaker_count} 人` : '');
+      el.style.color = 'var(--ok, #1d9b6c)';
+      toast('Qwen 配置可用');
+    } else {
+      el.textContent = '检测失败：' + (h.error || 'Qwen 不可用');
+      el.style.color = 'var(--danger, #c33)';
+    }
+  } catch (e) {
+    el.textContent = '检测失败：' + e.message;
+    el.style.color = 'var(--danger, #c33)';
+  } finally {
+    btn.disabled = false;
+    cfgRefresh();
+  }
+};
+
 $('saveCfg').onclick = async () => {
   const body = {};
   const put = (k, v) => { if (v) body[k] = v; };
@@ -733,6 +814,14 @@ $('saveCfg').onclick = async () => {
   put('ASR_LOCAL_URL', $('cLocalUrl').value.trim());
   put('ASR_LOCAL_MODEL', $('cLocalModel').value.trim());
   body.ASR_LOCAL_DIARIZE = $('cLocalDiarize').checked ? '1' : '0';
+  // Qwen（阿里云百炼）
+  put('QWEN_BASE_URL', $('cQwenBase').value.trim());
+  put('QWEN_API_KEY', $('cQwenKey').value.trim());
+  put('QWEN_MODEL_OFF', $('cQwenModelOff').value.trim());
+  put('QWEN_MODEL_RT', $('cQwenModelRt').value.trim());
+  body.QWEN_DIARIZE = $('cQwenDiarize').checked ? '1' : '0';
+  put('QWEN_SPEAKER_COUNT', $('cQwenSpeakers').value.trim() || '0');
+  put('QWEN_LANGUAGE', $('cQwenLang').value.trim() || 'auto');
   put('LLM_BASE_URL', $('cLlmUrl').value.trim());
   put('LLM_MODEL', $('cLlmModel').value.trim());
   put('LLM_API_KEY', $('cLlmKey').value.trim());
@@ -744,6 +833,10 @@ $('saveCfg').onclick = async () => {
   put('AI_PRICE_VP_KCALL', $('cPriceVp').value.trim());
   put('AI_PRICE_LLM_IN', $('cPriceIn').value.trim());
   put('AI_PRICE_LLM_OUT', $('cPriceOut').value.trim());
+  put('AI_PRICE_QWEN_OFF_IN', $('cPriceQwenOffIn').value.trim());
+  put('AI_PRICE_QWEN_OFF_OUT', $('cPriceQwenOffOut').value.trim());
+  put('AI_PRICE_QWEN_RT_IN', $('cPriceQwenRtIn').value.trim());
+  put('AI_PRICE_QWEN_RT_OUT', $('cPriceQwenRtOut').value.trim());
 
   const btn = $('saveCfg');
   btn.disabled = true;
@@ -757,6 +850,7 @@ $('saveCfg').onclick = async () => {
     $('cSdkKey').value = '';
     $('cSkey').value = '';
     $('cLlmKey').value = '';
+    $('cQwenKey').value = '';
     await loadCfg();
     $('cfgMsg').textContent = '已保存：' + (r.updated || []).join('、');
     toast('配置已生效');

@@ -550,7 +550,7 @@ async function pumpLocal() {
   } catch (e) {
     rt.busy = false;
     rt.queue = [];
-    rtFail('本地识别中断：' + (e && e.message ? e.message : e));
+    rtFail((rt.mode === 'qwen' ? 'Qwen 识别中断：' : '本地识别中断：') + (e && e.message ? e.message : e));
     return;
   }
   rt.busy = false;
@@ -629,9 +629,9 @@ async function rtStart() {
   } catch (e) { return false; }
   if (!ticket || !ticket.url) return false;
 
-  // 本地模型：不开 WebSocket，改成把 PCM 分片 POST 回本应用（穿网关最稳）
-  if (ticket.mode === 'local') {
-    rt.mode = 'local';
+  // 本地模型 / Qwen：不开 WebSocket，改成把 PCM 分片 POST 回本应用（穿网关最稳）
+  if (ticket.mode === 'local' || ticket.mode === 'qwen') {
+    rt.mode = ticket.mode;
     rt.sid = ticket.sid || '';
     try {
       startCapture(null);
@@ -707,7 +707,7 @@ function renderRt() {
     .map((x) => x[1])
     .filter(Boolean);
   let html = `<span class="live-dot"></span><span class="rt-tag">${
-    rt.mode === 'local' ? '本地' : '实时'}</span>`;
+    rt.mode === 'local' ? '本地' : (rt.mode === 'qwen' ? 'Qwen' : '实时')}</span>`;
   if (!lines.length && !rt.partial) {
     box.innerHTML = html + '<span class="ph">正在听…</span>';
     return;
@@ -733,7 +733,7 @@ function rtFail(msg) {
 async function rtStop() {
   rt.on = false;
   rtStopCapture();
-  if (rt.mode === 'local') {
+  if (rt.mode === 'local' || rt.mode === 'qwen') {
     const sid = rt.sid;
     rt.sid = '';
     rt.mode = 'tencent';
