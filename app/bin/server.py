@@ -41,7 +41,7 @@ from urllib.error import HTTPError, URLError
 
 # ---------------- 路径与配置 ----------------
 
-VERSION = "1.11.4"
+VERSION = "1.11.5"
 
 APP_PORT = int(os.environ.get("APP_PORT", "12770"))
 WEBROOT = Path(os.environ.get("WEBROOT", "./web")).resolve()
@@ -139,6 +139,7 @@ def load_config() -> dict:
     for key in ("TC_SDKAPPID", "TC_SECRETKEY", "TC_API_SECRETID", "TC_API_SECRETKEY",
                 "LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL", "TC_ENGINE", "TC_LANGUAGE",
                 "TC_ASR_HOST", "TC_RT_ENGINE", "VP_THRESHOLD",
+                "VP_PROVIDER", "VP_LOCAL_MODEL", "VP_LOCAL_THRESHOLD",
                 "ASR_RT_PROVIDER", "ASR_OFF_PROVIDER", "ASR_LOCAL_URL", "ASR_LOCAL_MODEL",
                 "AI_PRICE_ASR_HOUR", "AI_PRICE_VP_KCALL",
                 "TMEET_AUTO_SYNC", "TMEET_SYNC_HOUR", "TMEET_SYNC_DAYS",
@@ -160,6 +161,11 @@ def load_config() -> dict:
     cfg.setdefault("ASR_LOCAL_URL", "http://127.0.0.1:8099")
     cfg.setdefault("ASR_LOCAL_MODEL", "paraformer")
     cfg.setdefault("VP_THRESHOLD", "70")
+    # 声纹来源：tencent=腾讯云，local=本地 speech-lab（1.11.5）
+    cfg.setdefault("VP_PROVIDER", "tencent")
+    cfg.setdefault("VP_LOCAL_MODEL", "wespeaker")
+    # 本地阈值用 0~100 制（余弦相似度×100），55 对应 0.55
+    cfg.setdefault("VP_LOCAL_THRESHOLD", "55")
     # 费用估算单价（只是折算用的参考价，实际以云厂商账单为准）
     for key, val in AI_PRICE_DEFAULTS.items():
         cfg.setdefault("AI_PRICE_" + key, str(val))
@@ -210,6 +216,115 @@ def local_asr_post(path: str, body: bytes, timeout: float = 60.0) -> dict:
         raise RuntimeError(f"连不上本地识别服务（{local_asr_base()}）：{e.reason}") from e
     except Exception as e:  # noqa: BLE001
         raise RuntimeError(f"本地识别请求失败: {e}") from e
+
+
+# ---------------- 本地声纹（speech-lab 的 /api/sv/embed）----------------
+# 1.11.5：声纹多了一个「本地」来源。向量由 speech-lab 容器算（复用 ASR_LOCAL_URL），
+# 本进程只做转发和余弦比对，向量直接存在 voiceprints.embedding（float32 小端）。
+# 比对分统一换算成 0~100（余弦×100），和腾讯云的分数、阈值、流水口径一致。
+
+def vp_provider() -> str:
+    """声纹来源：tencent=腾讯云，local=本地 speech-lab。"""
+    v = str(CFG.get("VP_PROVIDER", "tencent")).strip().lower()
+    return "local" if v in ("local", "sherpa", "ondevice") else "tencent"
+
+
+def vp_local_model() -> str:
+    return str(CFG.get("VP_LOCAL_MODEL", "wespeaker")).strip() or "wespeaker"
+
+
+def vp_threshold() -> float:
+    """当前声纹来源的判定阈值，统一 0~100 制（本地是余弦×100）。"""
+    if vp_provider() == "local":
+        try:
+            return float(CFG.get("VP_LOCAL_THRESHOLD", "55") or 55)
+        except (TypeError, ValueError):
+            return 55.0
+    try:
+        return float(CFG.get("VP_THRESHOLD", "70") or 70)
+    except (TypeError, ValueError):
+        return 70.0
+
+
+def local_sv_post(path: str, body: bytes, timeout: float = 30.0) -> dict:
+    """把 PCM 推给本地声纹服务（与识别共用 speech-lab 地址）。"""
+    url = local_asr_base() + path
+    req = Request(url, data=body or b"", method="POST",
+                  headers={"Content-Type": "application/octet-stream"})
+    try:
+        with urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except HTTPError as e:
+        detail = e.read().decode("utf-8", "replace")[:200]
+        raise RuntimeError(f"本地声纹服务 HTTP {e.code}: {detail}") from e
+    except URLError as e:
+        raise RuntimeError(f"连不上本地声纹服务（{local_asr_base()}）：{e.reason}") from e
+    except Exception as e:  # noqa: BLE001
+        raise RuntimeError(f"本地声纹请求失败: {e}") from e
+
+
+def local_sv_embed(wav: Path) -> bytes:
+    """把一段 16k 单声道 wav 交给 speech-lab，返回归一化向量（float32 小端字节）。"""
+    import wave as _wave
+    try:
+        with _wave.open(str(wav), "rb") as w:
+            pcm = w.readframes(w.getnframes())
+    except Exception as e:  # noqa: BLE001
+        raise RuntimeError(f"读取音频失败: {e}") from e
+    d = local_sv_post(f"/api/sv/embed?model={quote(vp_local_model())}", pcm, timeout=30)
+    if not d.get("ok"):
+        raise RuntimeError(d.get("detail") or "本地声纹服务没有返回向量")
+    raw = base64.b64decode(d.get("emb") or "")
+    if len(raw) < 16:
+        raise RuntimeError("本地声纹服务返回的向量为空")
+    return raw
+
+
+def _emb_floats(blob) -> tuple:
+    import struct
+    n = len(blob) // 4
+    return struct.unpack("<%df" % n, bytes(blob[:n * 4]))
+
+
+def _cosine(a: tuple, b: tuple) -> float:
+    if not a or len(a) != len(b):
+        return 0.0
+    dot = sum(x * y for x, y in zip(a, b))
+    na = sum(x * x for x in a) ** 0.5
+    nb = sum(y * y for y in b) ** 0.5
+    return dot / (na * nb) if na > 0 and nb > 0 else 0.0
+
+
+_SV_HEALTH = {"at": 0.0, "data": {}}
+
+
+def local_sv_health(force: bool = False) -> dict:
+    """探一次本地声纹服务（缓存 30 秒），看目标模型是否已部署。"""
+    now = time.time()
+    if not force and now - _SV_HEALTH["at"] < 30:
+        return _SV_HEALTH["data"]
+    out: dict = {"ok": False, "url": local_asr_base(), "model": vp_local_model(),
+                 "models": [], "error": ""}
+    try:
+        with urlopen(local_asr_base() + "/api/sv/models", timeout=4) as resp:
+            d = json.loads(resp.read().decode("utf-8"))
+        names = list((d.get("embedding") or {}).keys())
+        out["models"] = names
+        if not d.get("ok"):
+            out["error"] = "speech-lab 没有启用声纹模块"
+        elif not names:
+            out["error"] = "speech-lab 里没有部署声纹模型"
+        else:
+            want = vp_local_model().lower()
+            if not any(want in n.lower() for n in names):
+                out["error"] = f"没有模型 {vp_local_model()}，可选 {', '.join(names)}"
+            else:
+                out["ok"] = True
+    except Exception as e:  # noqa: BLE001
+        out["error"] = str(getattr(e, "reason", "") or e)
+    _SV_HEALTH["at"] = now
+    _SV_HEALTH["data"] = out
+    return out
 
 
 _LOCAL_HEALTH = {"at": 0.0, "data": {}}
@@ -1160,9 +1275,18 @@ def init_db() -> None:
                 meeting_id     TEXT NOT NULL DEFAULT '',
                 seconds        REAL NOT NULL DEFAULT 0,
                 updated_at     INTEGER NOT NULL DEFAULT 0,
-                enrolled_at    INTEGER NOT NULL DEFAULT 0
+                enrolled_at    INTEGER NOT NULL DEFAULT 0,
+                provider       TEXT NOT NULL DEFAULT 'tencent',
+                embedding      BLOB
             )
         """)
+        # 1.11.5：声纹多一个「本地」来源。老库补 provider/embedding 两列，
+        # 已有行默认算腾讯云；本地模版的向量（float32）存 embedding。
+        _vp_cols2 = {r[1] for r in conn.execute("PRAGMA table_info(voiceprints)")}
+        if "provider" not in _vp_cols2:
+            conn.execute("ALTER TABLE voiceprints ADD COLUMN provider TEXT NOT NULL DEFAULT 'tencent'")
+        if "embedding" not in _vp_cols2:
+            conn.execute("ALTER TABLE voiceprints ADD COLUMN embedding BLOB")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_vp_name ON voiceprints(owner_uid, name)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_vp_meeting ON voiceprints(meeting_id)")
         conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_vp_vpid"
@@ -1744,8 +1868,25 @@ def cut_wav(src: Path, start: float, dur: float, out: Path, max_sec: float = 20.
     return r.returncode == 0 and out.exists() and out.stat().st_size > 32000
 
 
-def voiceprint_enroll(group: str, name: str, wav: Path) -> str:
-    """把一段音频注册进项目声纹库，返回腾讯云给的 VoicePrintId。"""
+def voiceprint_enroll(group: str, name: str, wav: Path) -> tuple[str, bytes | None]:
+    """把一段音频注册进声纹库，返回 (VoicePrintId, 本地向量或 None)。
+
+    腾讯模式返回云端给的 VoicePrintId；本地模式生成 lvp_ 前缀的本地 ID，
+    向量随行存进 voiceprints.embedding，不调腾讯云。
+    """
+    if vp_provider() == "local":
+        t0 = time.time()
+        try:
+            emb = local_sv_embed(wav)
+        except Exception as e:  # noqa: BLE001
+            log_ai_call("vp", "声纹注册", provider="local", model=vp_local_model(),
+                        ok=False, ms=(time.time() - t0) * 1000, amount=1, unit="call",
+                        cost=0.0, detail=str(e))
+            raise
+        log_ai_call("vp", "声纹注册", provider="local", model=vp_local_model(),
+                    ok=True, ms=(time.time() - t0) * 1000, amount=1, unit="call",
+                    cost=0.0, detail="本地声纹入库")
+        return "lvp_" + uuid.uuid4().hex[:16], emb
     data = base64.b64encode(wav.read_bytes()).decode()
     if len(data) > 2 * 1024 * 1024:
         raise RuntimeError("注册音频超过 2MB，换一段更短的")
@@ -1753,7 +1894,7 @@ def voiceprint_enroll(group: str, name: str, wav: Path) -> str:
         "VoiceFormat": 1, "SampleRate": 16000, "Data": data,
         "SpeakerNick": name[:32], "GroupId": group,
     })
-    return str(((resp.get("Data") or {}).get("VoicePrintId") or ""))
+    return str(((resp.get("Data") or {}).get("VoicePrintId") or "")), None
 
 
 _VP_STATE = {"ts": 0.0, "checked": False, "running": False, "ok": None, "error": ""}
@@ -1791,6 +1932,11 @@ def vp_health(force: bool = False, ttl: int = 600) -> dict:
     结果先落库：成功的 7 天内不再重复探测，失败的 10 分钟后允许重探。
     """
     now = time.time()
+    if vp_provider() == "local":
+        # 本地声纹：只探 speech-lab 有没有这个模型，不花钱、不用落库
+        h = local_sv_health(force=force)
+        return {"ts": now if h.get("ok") else 0.0, "checked": True, "running": False,
+                "ok": bool(h.get("ok")), "error": h.get("error") or ""}
     if not force and _VP_STATE["checked"] and now - _VP_STATE["ts"] < ttl:
         return dict(_VP_STATE)
     if not force:
@@ -1889,6 +2035,29 @@ def voiceprint_identify(group: str, wav: Path) -> tuple[str, float, str]:
     带上 VoicePrintId 是为了回答「这次是拿哪一份模版认出来的」——声纹库的模版行要显示
     「最后会议 + 当时相似度」，会议追溯也要按模版精确列出用过它的会议。
     """
+    if vp_provider() == "local":
+        t0 = time.time()
+        q = _emb_floats(local_sv_embed(wav))
+        with db_connect() as conn:
+            rows = conn.execute(
+                "SELECT name, voiceprint_id, embedding FROM voiceprints"
+                " WHERE group_id=? AND provider='local'"
+                "   AND embedding IS NOT NULL AND length(embedding)>0",
+                (group,)).fetchall()
+        best_name, best_score, best_vpid = "", 0.0, ""
+        for r in rows:
+            v = _emb_floats(r["embedding"])
+            if len(v) != len(q):
+                continue
+            score = round(_cosine(q, v) * 100.0, 1)
+            if score > best_score:
+                best_name = str(r["name"] or "")
+                best_vpid = str(r["voiceprint_id"] or "")
+                best_score = score
+        log_ai_call("vp", "声纹比对", provider="local", model=vp_local_model(),
+                    ok=True, ms=(time.time() - t0) * 1000, amount=1, unit="call",
+                    cost=0.0, detail=f"1:N 候选 {len(rows)} 条")
+        return best_name, best_score, best_vpid
     data = base64.b64encode(wav.read_bytes()).decode()
     if len(data) > 2 * 1024 * 1024:
         return "", 0.0, ""
@@ -1918,21 +2087,29 @@ def auto_identify_speakers(meeting_id: str, audio_path: Path, owner_uid: str,
     返回 (found, debug)。debug 里带组信息、每个说话人的最高分和错误原因，
     这样界面上能说清「为什么没认出来」，而不是静默失败。
     """
-    debug: dict = {"group": group_id_for_user(owner_uid), "pool": 0, "calls": 0,
-                   "scores": {}, "error": ""}
-    try:
-        _api_creds()
-    except RuntimeError as e:
-        debug["error"] = str(e)
-        return {}, debug
+    provider = vp_provider()
+    debug: dict = {"provider": provider, "group": group_id_for_user(owner_uid),
+                   "pool": 0, "calls": 0, "scores": {}, "error": ""}
+    if provider == "local":
+        h = local_sv_health()
+        if not h.get("ok"):
+            debug["error"] = h.get("error") or "本地声纹服务不可用"
+            return {}, debug
+    else:
+        try:
+            _api_creds()
+        except RuntimeError as e:
+            debug["error"] = str(e)
+            return {}, debug
     segments = parse_transcript_lines(transcript)
     spks = sorted({s["spk"] for s in segments if s.get("spk") is not None})
     if not spks:
         return {}, debug
 
-    threshold = float(CFG.get("VP_THRESHOLD", "70") or 70)
+    threshold = vp_threshold()
     vp_bind = ai_bind(meeting_id).push()
-    groups = vp_groups_for_owner(owner_uid)
+    groups = ([group_id_for_user(owner_uid)] if provider == "local"
+              else vp_groups_for_owner(owner_uid))
     debug["pool"] = len(groups)
     tmp_dir = UPLOAD_DIR / f"{meeting_id}_vp"
     tmp_dir.mkdir(parents=True, exist_ok=True)
@@ -1956,6 +2133,13 @@ def auto_identify_speakers(meeting_id: str, audio_path: Path, owner_uid: str,
                     except Exception as e:  # noqa: BLE001
                         err = str(e)
                         debug["calls"] = debug.get("calls", 0) + 1
+                        if provider == "local":
+                            # 本地没有腾讯那套错误码：连不上/模型异常就记下来换下一段
+                            if not debug["error"]:
+                                debug["error"] = err
+                            retry_span = True
+                            print(f"[voiceprint] local spk{spk}: {err}", flush=True)
+                            continue
                         # 分组里没有有效声纹：正常情况，换下一个组
                         if "NotExistentVoicePrintGroup" in err:
                             continue
@@ -2007,30 +2191,31 @@ VP_GROUP_CAP = 20          # 腾讯云硬限制：一个 group 最多 20 个说�
 
 
 def vp_group_used(group: str) -> int:
-    """这个组已经占了多少个云端说话人 ID（22 个额度，含所有模版）。"""
+    """这个组已经占了多少个云端说话人 ID（22 个额度，含所有模版）。本地库不限额。"""
     with db_connect() as conn:
         row = conn.execute(
-            "SELECT COUNT(*) c FROM voiceprints WHERE group_id=? AND voiceprint_id<>''",
-            (group,)).fetchone()
+            "SELECT COUNT(*) c FROM voiceprints WHERE group_id=? AND voiceprint_id<>''"
+            " AND provider='tencent'", (group,)).fetchone()
     return int((row["c"] if row else 0) or 0)
 
 
 def vp_template_count(owner_uid: str, name: str) -> int:
+    """同一个人在当前声纹库里的模版数（腾讯/本地分开算，切换来源不互相占名额）。"""
     with db_connect() as conn:
         row = conn.execute(
             "SELECT COUNT(*) c FROM voiceprints WHERE owner_uid=? AND name=?"
-            " AND voiceprint_id<>''", (owner_uid, name)).fetchone()
+            " AND voiceprint_id<>'' AND provider=?", (owner_uid, name, vp_provider())).fetchone()
     return int((row["c"] if row else 0) or 0)
 
 
 def vp_name_taken(owner_uid: str, name: str) -> bool:
-    """声纹库里是否已经有这个名字（含只有姓名、没注册成功的占位行）。"""
+    """当前声纹库里是否已经有这个名字（含只有姓名、没注册成功的占位行）。"""
     if not name:
         return False
     with db_connect() as conn:
         row = conn.execute(
-            "SELECT 1 FROM voiceprints WHERE owner_uid=? AND name=? LIMIT 1",
-            (owner_uid, name)).fetchone()
+            "SELECT 1 FROM voiceprints WHERE owner_uid=? AND name=? AND provider=? LIMIT 1",
+            (owner_uid, name, vp_provider())).fetchone()
     return row is not None
 
 
@@ -2152,11 +2337,18 @@ def enroll_meeting_speakers(meeting_id: str, audio_path: Path, owner_uid: str, p
     返回 {"ok": 新增模版数, "skip": 跳过数, "full": 是否撞到容量上限, "last": 最后一条说明}。
     """
     out = {"ok": 0, "skip": 0, "full": False, "last": ""}
-    try:
-        _api_creds()
-    except RuntimeError as e:
-        out["last"] = str(e)
-        return out
+    provider = vp_provider()
+    if provider == "local":
+        h = local_sv_health()
+        if not h.get("ok"):
+            out["last"] = h.get("error") or "本地声纹服务不可用"
+            return out
+    else:
+        try:
+            _api_creds()
+        except RuntimeError as e:
+            out["last"] = str(e)
+            return out
     segments = parse_transcript_lines(transcript)
     group = group_id_for_user(owner_uid)
     tmp_dir = UPLOAD_DIR / f"{meeting_id}_enroll"
@@ -2183,8 +2375,8 @@ def enroll_meeting_speakers(meeting_id: str, audio_path: Path, owner_uid: str, p
             with db_connect() as conn:
                 dup = conn.execute(
                     "SELECT COUNT(*) c FROM voiceprints"
-                    " WHERE owner_uid=? AND name=? AND meeting_id=? AND voiceprint_id<>''",
-                    (owner_uid, name, meeting_id)).fetchone()
+                    " WHERE owner_uid=? AND name=? AND meeting_id=? AND voiceprint_id<>''"
+                    " AND provider=?", (owner_uid, name, meeting_id, provider)).fetchone()
             if dup and dup["c"]:
                 out["skip"] += 1
                 if not out["last"]:
@@ -2203,7 +2395,7 @@ def enroll_meeting_speakers(meeting_id: str, audio_path: Path, owner_uid: str, p
                                "本次不再追加（后台声纹库可删掉旧模版）")
                 print(f"[voiceprint] {name!r} 模版已满 {MAX_VP_TEMPLATES}", flush=True)
                 continue
-            if vp_group_used(group) >= VP_GROUP_CAP:
+            if provider == "tencent" and vp_group_used(group) >= VP_GROUP_CAP:
                 out["full"] = True
                 out["skip"] += 1
                 out["last"] = (f"云端分组已满（{VP_GROUP_CAP} 个说话人 ID），"
@@ -2225,20 +2417,20 @@ def enroll_meeting_speakers(meeting_id: str, audio_path: Path, owner_uid: str, p
                 continue
             sec = round(min(picked[1] - picked[0], 20.0), 1)
             try:
-                vpid = voiceprint_enroll(group, name, wav)
+                vpid, emb = voiceprint_enroll(group, name, wav)
                 out["ok"] += 1
                 now_ts = int(time.time())
                 with db_connect() as conn:
                     conn.execute(
                         "INSERT INTO voiceprints"
                         " (owner_uid, name, project, group_id, voiceprint_id,"
-                        "  meeting_id, seconds, updated_at, enrolled_at)"
-                        " VALUES (?,?,?,?,?,?,?,?,?)",
+                        "  meeting_id, seconds, updated_at, enrolled_at, provider, embedding)"
+                        " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                         (owner_uid, name, project, group, vpid, meeting_id,
-                         sec, now_ts, now_ts))
+                         sec, now_ts, now_ts, provider, emb))
                 print(f"[voiceprint] enrolled {name!r} +1 (共"
-                      f"{vp_template_count(owner_uid, name)} 份) group={group} vpid={vpid}",
-                      flush=True)
+                      f"{vp_template_count(owner_uid, name)} 份) provider={provider}"
+                      f" group={group} vpid={vpid}", flush=True)
             except Exception as e:  # noqa: BLE001
                 out["last"] = str(e)
                 print(f"[voiceprint] enroll {name} failed: {e}", flush=True)
@@ -2263,6 +2455,8 @@ def migrate_voiceprint_owners(force: bool = False) -> dict:
     然后用那场会议的录音重新注册到该用户的组，成功后尽力删掉旧项目组里的那一份，
     避免同一个人留两份声纹。幂等：voiceprints 里已有该用户同名声纹的直接跳过。
     """
+    if vp_provider() == "local":
+        return {"done": True, "skipped": True, "error": "当前声纹来源是本地库，旧腾讯声纹无需迁移"}
     if not force and kv_get("vp_owner_migration"):
         return {"done": True, "skipped": True}
     with db_connect() as conn:
@@ -2333,7 +2527,7 @@ def migrate_voiceprint_owners(force: bool = False) -> dict:
                     wav = tmp_dir / f"spk{spk_i}.wav"
                     for start, end in spans[:2]:
                         if cut_wav(audio_path, start, end - start, wav):
-                            vpid = voiceprint_enroll(group, name, wav)
+                            vpid, _ = voiceprint_enroll(group, name, wav)
                             break
                     if vpid:
                         break
@@ -3026,26 +3220,34 @@ class Handler(BaseHTTPRequestHandler):
                 hkeys = [k for k in self.headers.keys() if k.lower().startswith("x-trim")]
                 return self._send_json({"uid": uid, "name": name, "admin": admin, "headers": hkeys})
             if path == "/api/caps":
-                api_ok = bool((CFG.get("TC_API_SECRETID") or "").strip()
-                              and (CFG.get("TC_API_SECRETKEY") or "").strip())
+                provider = vp_provider()
                 rt_ok, rt_why = rt_ready()
                 vp_ready = None
                 vp_err = ""
-                if api_ok:
-                    st = vp_health_async()
-                    if st.get("checked"):
-                        vp_ready = bool(st.get("ok"))
-                        vp_err = st.get("error") or ""
+                if provider == "local":
+                    h = local_sv_health()
+                    vp_ok = bool(h.get("ok"))
+                    vp_ready = vp_ok
+                    vp_err = h.get("error") or ""
+                else:
+                    vp_ok = bool((CFG.get("TC_API_SECRETID") or "").strip()
+                                 and (CFG.get("TC_API_SECRETKEY") or "").strip())
+                    if vp_ok:
+                        st = vp_health_async()
+                        if st.get("checked"):
+                            vp_ready = bool(st.get("ok"))
+                            vp_err = st.get("error") or ""
                 return self._send_json({
                     "realtime": rt_ok,
                     "rt_enabled": rt_enabled(),
                     "rt_why": rt_why,
                     "rt_provider": asr_provider("rt"),
                     "off_provider": asr_provider("off"),
-                    "voiceprint": api_ok,
+                    "voiceprint": vp_ok,
                     "voiceprint_ready": vp_ready,
                     "voiceprint_error": vp_err,
-                    "threshold": float(CFG.get("VP_THRESHOLD", "75") or 75),
+                    "vp_provider": provider,
+                    "threshold": vp_threshold(),
                     "rt_engine": (local_asr_model() if asr_provider("rt") == "local"
                                   else CFG.get("TC_RT_ENGINE", "bigmodel")),
                 })
@@ -3220,13 +3422,17 @@ class Handler(BaseHTTPRequestHandler):
         return self._send_json(items)
 
     def _list_speakers(self, query: dict):
-        """主界面「说话人姓名」的候选：当前登录账号自己的声纹库（同名只出一条）。"""
+        """主界面「说话人姓名」的候选：当前登录账号自己的声纹库（同名只出一条）。
+
+        只列当前声纹来源（腾讯/本地）的库：切到本地后，腾讯库里的名字在本地库
+        并不存在，列出来选了会注册失败。
+        """
         uid, _, _ = self._identity()
         with db_connect() as conn:
             rows = conn.execute(
                 "SELECT name, MAX(updated_at) AS upd, COUNT(*) AS n FROM voiceprints"
-                " WHERE owner_uid=? GROUP BY name ORDER BY upd DESC LIMIT 50",
-                (uid or "",)).fetchall()
+                " WHERE owner_uid=? AND provider=? GROUP BY name ORDER BY upd DESC LIMIT 50",
+                (uid or "", vp_provider())).fetchall()
         return self._send_json([r["name"] for r in rows])
 
     def _list_speaker_groups(self, query: dict):
@@ -3235,8 +3441,10 @@ class Handler(BaseHTTPRequestHandler):
         with db_connect() as conn:
             rows = conn.execute(
                 "SELECT name, COUNT(*) AS templates, SUM(voiceprint_id<>'') AS enrolled,"
-                " MAX(updated_at) AS updated_at FROM voiceprints WHERE owner_uid=?"
-                " GROUP BY name ORDER BY updated_at DESC LIMIT 200", (uid or "",)).fetchall()
+                " MAX(updated_at) AS updated_at FROM voiceprints"
+                " WHERE owner_uid=? AND provider=?"
+                " GROUP BY name ORDER BY updated_at DESC LIMIT 200",
+                (uid or "", vp_provider())).fetchall()
         return self._send_json([dict(r) for r in rows])
 
     # ---- 管理后台（仅管理员）----
@@ -3386,19 +3594,20 @@ class Handler(BaseHTTPRequestHandler):
         })
 
     def _admin_speakers(self, query: dict):
-        """声纹库：按「账号 + 姓名」分组，一个人可以有多份模版。
+        """声纹库：按「来源 + 账号 + 姓名」分组，一个人可以有多份模版。
 
-        返回 {items:[组...], owners:[...]}，每个组带模版明细；「引用次数」按会议说话人里
-        出现过这个名字统计（自动命中与人工命名都算）。
+        返回 {items:[组...], owners:[...], provider:当前生效来源}，每个组带 provider
+        和模版明细；前端按 provider 分成「腾讯云声纹库 / 本地声纹库」两块展示。
+        「引用次数」按会议说话人里出现过这个名字统计（自动命中与人工命名都算）。
         """
         if not self._require_admin():
             return
         owner = str((query.get("owner") or [""])[0] or "").strip()
         with db_connect() as conn:
             rows = [dict(r) for r in conn.execute(
-                "SELECT id, owner_uid, name, project, group_id, voiceprint_id, meeting_id,"
-                " seconds, enrolled_at, updated_at FROM voiceprints"
-                " ORDER BY owner_uid, name, enrolled_at DESC, id DESC LIMIT 2000").fetchall()]
+                "SELECT id, owner_uid, name, project, group_id, voiceprint_id, provider,"
+                " meeting_id, seconds, enrolled_at, updated_at FROM voiceprints"
+                " ORDER BY provider, owner_uid, name, enrolled_at DESC, id DESC LIMIT 2000").fetchall()]
             owner_names: dict[str, str] = {}
             for r in conn.execute(
                     "SELECT owner_uid, MAX(owner_name) nm FROM meetings GROUP BY owner_uid"):
@@ -3409,12 +3618,14 @@ class Handler(BaseHTTPRequestHandler):
         tlast = template_last_meetings()
         groups: dict[tuple, dict] = {}
         for r in rows:
-            key = (r["owner_uid"] or "", r["name"])
-            u = usage.get(key) or {}
+            prov = str(r.get("provider") or "tencent")
+            key = (prov, r["owner_uid"] or "", r["name"])
+            u = usage.get((key[1], key[2])) or {}
             g = groups.get(key)
             if g is None:
                 g = groups[key] = {
-                    "owner_uid": key[0], "owner_name": owner_names.get(key[0], ""),
+                    "provider": prov,
+                    "owner_uid": key[1], "owner_name": owner_names.get(key[1], ""),
                     "name": r["name"], "templates": 0, "uses": int(u.get("meetings") or 0),
                     "project": "", "enrolled_project": "",
                     "updated_at": 0, "enrolled_at": 0, "last_used_at": int(u.get("last_at") or 0),
@@ -3430,7 +3641,7 @@ class Handler(BaseHTTPRequestHandler):
                 g["legacy"] = True
             vpid = str(r["voiceprint_id"] or "")
             g["items"].append({
-                "id": r["id"], "voiceprint_id": vpid,
+                "id": r["id"], "voiceprint_id": vpid, "provider": prov,
                 "project": r["project"], "meeting_id": r["meeting_id"],
                 "seconds": r["seconds"], "group_id": r["group_id"],
                 "enrolled_at": r["enrolled_at"], "updated_at": r["updated_at"],
@@ -3463,6 +3674,7 @@ class Handler(BaseHTTPRequestHandler):
         return self._send_json({
             "items": items,
             "owners": [{"uid": u, "name": n or "未知用户"} for u, n in owners],
+            "provider": vp_provider(),
         })
 
     def _admin_speaker_trace(self, query: dict):
@@ -3548,9 +3760,43 @@ class Handler(BaseHTTPRequestHandler):
         })
 
     def _admin_vp_probe(self):
-        """管理员自检：声纹库是否可读、比对接口是否已开通（同时刷新缓存状态）。"""
+        """管理员自检：声纹库是否可读、比对接口是否已开通（同时刷新缓存状态）。
+
+        可带 ?provider=local|tencent 强制探某一侧：配置页里选了本地但还没保存时，
+        点「检测本地声纹服务」也要能探到本地，而不是按旧配置去探腾讯。
+        """
         if not self._require_admin():
             return
+        _, q = self._current_path()
+        prov = str((q.get("provider") or [""])[0] or "").strip().lower() or vp_provider()
+        if prov == "local":
+            out = {"ok": False, "local": True, "model": vp_local_model(),
+                   "url": local_asr_base(), "templates": 0, "people": 0,
+                   "ms": 0, "dim": 0, "error": ""}
+            h = local_sv_health(force=True)
+            if not h.get("ok"):
+                out["error"] = h.get("error") or "本地声纹服务不可用"
+                return self._send_json(out)
+            with db_connect() as conn:
+                out["templates"] = conn.execute(
+                    "SELECT COUNT(*) c FROM voiceprints WHERE provider='local'"
+                    " AND voiceprint_id<>''").fetchone()["c"]
+                out["people"] = conn.execute(
+                    "SELECT COUNT(DISTINCT owner_uid || '|' || name) c FROM voiceprints"
+                    " WHERE provider='local'").fetchone()["c"]
+            try:
+                # 0.5 秒静音，只验证「切音频→算向量」这条链路和延迟
+                t0 = time.time()
+                d = local_sv_post(f"/api/sv/embed?model={quote(vp_local_model())}",
+                                  b"\x00\x00" * 8000, timeout=20)
+                out["ms"] = round((time.time() - t0) * 1000, 1)
+                out["ok"] = bool(d.get("ok"))
+                out["dim"] = int(d.get("dim") or 0)
+                if not out["ok"]:
+                    out["error"] = d.get("detail") or "本地声纹服务没有返回向量"
+            except Exception as e:  # noqa: BLE001
+                out["error"] = str(e)
+            return self._send_json(out)
         out = {"ok": False, "groups": 0, "voiceprints": 0, "error": ""}
         try:
             _api_creds()
@@ -3890,21 +4136,22 @@ class Handler(BaseHTTPRequestHandler):
         with db_connect() as conn:
             if vp_id:
                 rows = conn.execute(
-                    "SELECT id, owner_uid, group_id, voiceprint_id, name FROM voiceprints"
+                    "SELECT id, owner_uid, group_id, voiceprint_id, name, provider FROM voiceprints"
                     " WHERE id=?", (vp_id,)).fetchall()
             elif owner_uid:
                 rows = conn.execute(
-                    "SELECT id, owner_uid, group_id, voiceprint_id, name FROM voiceprints"
+                    "SELECT id, owner_uid, group_id, voiceprint_id, name, provider FROM voiceprints"
                     " WHERE owner_uid=? AND name=?", (owner_uid, name)).fetchall()
             else:
                 rows = conn.execute(
-                    "SELECT id, owner_uid, group_id, voiceprint_id, name FROM voiceprints"
+                    "SELECT id, owner_uid, group_id, voiceprint_id, name, provider FROM voiceprints"
                     " WHERE owner_uid='' AND name=?", (name,)).fetchall()
         if not rows:
             return self._send_json({"detail": "记录不存在"}, 404)
 
         cloud_err = ""
-        need_creds = any((r["voiceprint_id"] or "") for r in rows)
+        # 只有腾讯云模版才需要删云端；本地模版（provider='local'）删行即可
+        need_creds = any(r["provider"] != "local" and (r["voiceprint_id"] or "") for r in rows)
         if need_creds:
             try:
                 _api_creds()
@@ -3912,7 +4159,7 @@ class Handler(BaseHTTPRequestHandler):
                 cloud_err = str(e)
         if not cloud_err:
             for r in rows:
-                if not r["voiceprint_id"]:
+                if r["provider"] == "local" or not r["voiceprint_id"]:
                     continue
                 try:
                     voiceprint_delete(r["group_id"] or "", r["voiceprint_id"])
@@ -3929,13 +4176,14 @@ class Handler(BaseHTTPRequestHandler):
             for r in rows:
                 g_owner = str(r["owner_uid"] or "")
                 g_name = str(r["name"] or "")
+                g_prov = str(r["provider"] or "tencent")
                 left = conn.execute(
-                    "SELECT COUNT(*) c FROM voiceprints WHERE owner_uid=? AND name=?",
-                    (g_owner, g_name)).fetchone()["c"]
+                    "SELECT COUNT(*) c FROM voiceprints WHERE owner_uid=? AND name=?"
+                    " AND provider=?", (g_owner, g_name, g_prov)).fetchone()["c"]
                 if left:
                     continue
                 conn.execute("DELETE FROM voiceprints WHERE owner_uid=? AND name=?"
-                             " AND voiceprint_id=''", (g_owner, g_name))
+                             " AND voiceprint_id='' AND provider=?", (g_owner, g_name, g_prov))
                 gone.add(g_name)
         print(f"[admin] voiceprint removed: rows={len(rows)} owner={owner_uid!r} name={name!r}"
               f" id={vp_id} cloud_error={cloud_err!r} groups_removed={sorted(gone)!r}",
@@ -3952,10 +4200,13 @@ class Handler(BaseHTTPRequestHandler):
         llm = (CFG.get("LLM_API_KEY") or "").strip()
         if not admin:
             # 普通用户不需要、也不应该看到服务端凭证信息
+            vp_ok = (bool(local_sv_health().get("ok")) if vp_provider() == "local"
+                     else bool(sid and skey))
             return self._send_json({
                 "admin": False,
-                "voiceprint": bool(sid and skey),
-                "threshold": float(CFG.get("VP_THRESHOLD", "75") or 75),
+                "voiceprint": vp_ok,
+                "vp_provider": vp_provider(),
+                "threshold": vp_threshold(),
             })
         override_keys: list[str] = []
         if OVERRIDE_FILE.exists():
@@ -3977,7 +4228,15 @@ class Handler(BaseHTTPRequestHandler):
             "secretid": sid,
             "secretid_tail": sid[-4:] if sid else "",
             "secretkey_tail": skey[-4:] if skey else "",
-            "threshold": float(CFG.get("VP_THRESHOLD", "75") or 75),
+            # 当前声纹来源（1.11.5）：tencent / local
+            "vp_provider": vp_provider(),
+            "threshold": vp_threshold(),
+            "vp_threshold_tc": float(CFG.get("VP_THRESHOLD", "70") or 70),
+            "vp_local_model": vp_local_model(),
+            "vp_local_threshold": float(CFG.get("VP_LOCAL_THRESHOLD", "55") or 55),
+            "vp_local_health": (local_sv_health()
+                                if (vp_provider() == "local" or _SV_HEALTH["at"])
+                                else {"ok": None}),
             # 引擎与模型
             "rt_engine": CFG.get("TC_RT_ENGINE", "bigmodel"),
             "engine": CFG.get("TC_ENGINE", "bigmodel"),
@@ -4010,7 +4269,8 @@ class Handler(BaseHTTPRequestHandler):
 
     # 管理页允许在线修改的键
     CONFIG_KEYS = ("TC_SDKAPPID", "TC_SECRETKEY", "TC_API_SECRETID", "TC_API_SECRETKEY",
-                   "VP_THRESHOLD", "RT_ENABLED", "TC_RT_ENGINE", "TC_ENGINE", "TC_LANGUAGE",
+                   "VP_THRESHOLD", "VP_PROVIDER", "VP_LOCAL_MODEL", "VP_LOCAL_THRESHOLD",
+                   "RT_ENABLED", "TC_RT_ENGINE", "TC_ENGINE", "TC_LANGUAGE",
                    "ASR_RT_PROVIDER", "ASR_OFF_PROVIDER", "ASR_LOCAL_URL", "ASR_LOCAL_MODEL",
                    "LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL",
                    "AI_PRICE_ASR_HOUR", "AI_PRICE_VP_KCALL",
@@ -4047,6 +4307,22 @@ class Handler(BaseHTTPRequestHandler):
             if not 50 <= thr <= 99:
                 return self._send_json({"detail": "声纹阈值应在 50~99 之间"}, 400)
             patch["VP_THRESHOLD"] = str(int(thr)) if thr.is_integer() else str(thr)
+        if "VP_PROVIDER" in patch:
+            v = patch["VP_PROVIDER"].strip().lower()
+            if v not in ("tencent", "local"):
+                return self._send_json({"detail": "声纹来源只能是 tencent 或 local"}, 400)
+            patch["VP_PROVIDER"] = v
+        if "VP_LOCAL_MODEL" in patch:
+            patch["VP_LOCAL_MODEL"] = (re.sub(r"[^A-Za-z0-9._-]", "", patch["VP_LOCAL_MODEL"])
+                                       or "wespeaker")
+        if "VP_LOCAL_THRESHOLD" in patch:
+            try:
+                thr = float(patch["VP_LOCAL_THRESHOLD"])
+            except ValueError:
+                return self._send_json({"detail": "本地声纹阈值必须是数字"}, 400)
+            if not 30 <= thr <= 95:
+                return self._send_json({"detail": "本地声纹阈值应在 30~95 之间（对应余弦 0.30~0.95）"}, 400)
+            patch["VP_LOCAL_THRESHOLD"] = str(int(thr)) if thr.is_integer() else str(thr)
         if "RT_ENABLED" in patch:
             v = patch["RT_ENABLED"].strip().lower()
             patch["RT_ENABLED"] = "1" if v in _TRUTHY else "0"
@@ -4112,6 +4388,7 @@ class Handler(BaseHTTPRequestHandler):
         except OSError as e:
             return self._send_json({"detail": f"写入配置失败: {e}"}, 500)
         CFG.update(patch)
+        _SV_HEALTH["at"] = 0.0   # 切了来源/模型，下次重新探本地声纹服务
         print(f"[config] updated keys: {sorted(patch)}", flush=True)
         sid = (CFG.get("TC_API_SECRETID") or "").strip()
         return self._send_json({
@@ -4337,11 +4614,12 @@ class Handler(BaseHTTPRequestHandler):
                     if not name:
                         continue
                     try:
+                        prov = vp_provider()
                         conn.execute(
-                            "INSERT INTO voiceprints (owner_uid, name, project, updated_at)"
-                            " SELECT ?,?,?,? WHERE NOT EXISTS ("
-                            "   SELECT 1 FROM voiceprints WHERE owner_uid=? AND name=?)",
-                            (owner_uid, name, project, now, owner_uid, name))
+                            "INSERT INTO voiceprints (owner_uid, name, project, updated_at, provider)"
+                            " SELECT ?,?,?,?,? WHERE NOT EXISTS ("
+                            "   SELECT 1 FROM voiceprints WHERE owner_uid=? AND name=? AND provider=?)",
+                            (owner_uid, name, project, now, prov, owner_uid, name, prov))
                     except Exception:
                         pass
             if enroll_req:

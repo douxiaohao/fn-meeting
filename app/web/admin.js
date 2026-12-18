@@ -427,14 +427,16 @@ function cfgProviders() {
   const rtOn = $('cRtEnabled').checked;
   const rt = $('cRtProvider').value === 'local' ? 'local' : 'tencent';
   const off = $('cOffProvider').value === 'local' ? 'local' : 'tencent';
-  return { rtOn, rt, off, tcRt: rtOn && rt === 'tencent', tcOff: off === 'tencent' };
+  const vp = $('cVpProvider').value === 'local' ? 'local' : 'tencent';
+  return { rtOn, rt, off, tcRt: rtOn && rt === 'tencent', tcOff: off === 'tencent',
+    vp, vpTc: vp === 'tencent', vpLo: vp === 'local' };
 }
 
 function cfgRefresh() {
   const p = cfgProviders();
   const tc = p.tcRt || p.tcOff;
   const lo = (p.rtOn && p.rt === 'local') || p.off === 'local';
-  const need = { tc: tc, rt: p.tcRt, off: p.tcOff, lo: lo };
+  const need = { tc: tc, rt: p.tcRt, off: p.tcOff, lo: lo, vp_tc: p.vpTc, vp_lo: p.vpLo };
 
   // 字段级：data-need 声明这一项归谁用（tc 凭证/语言、rt 实时引擎、off 整段引擎、lo 本地）
   document.querySelectorAll('#tab-config .cfg-field[data-need]').forEach((f) => {
@@ -481,6 +483,24 @@ function cfgRefresh() {
   if ($('cfgLocalOff')) $('cfgLocalOff').style.display = lo ? 'none' : 'block';
   if ($('cfgAlertSep')) $('cfgAlertSep').style.display = p.off === 'local' ? 'flex' : 'none';
 
+  // 声纹认人：选腾讯云则本地列整列灰，反之亦然
+  const colVpTc = $('cfgColVpTc');
+  const colVpLo = $('cfgColVpLocal');
+  if (colVpTc) colVpTc.classList.toggle('off', !p.vpTc);
+  if (colVpLo) colVpLo.classList.toggle('off', !p.vpLo);
+  const tagVpTc = $('cfgTagVpTc');
+  if (tagVpTc) {
+    tagVpTc.textContent = p.vpTc ? '在用' : '未使用';
+    tagVpTc.className = 'tag' + (p.vpTc ? ' ok' : ' gray');
+  }
+  const tagVpLo = $('cfgTagVpLocal');
+  if (tagVpLo) {
+    tagVpLo.textContent = p.vpLo ? '在用' : '未使用';
+    tagVpLo.className = 'tag' + (p.vpLo ? ' ok' : ' gray');
+  }
+  if ($('cfgVpTcOff')) $('cfgVpTcOff').style.display = p.vpTc ? 'none' : 'block';
+  if ($('cfgVpLocalOff')) $('cfgVpLocalOff').style.display = p.vpLo ? 'none' : 'block';
+
   // 费用按 1 小时会议粗算，只做「这么改值不值」的参考
   const perHour = parseFloat($('cPriceAsr').value) || 1.5;
   const cost = (p.tcOff ? perHour : 0) + (p.tcRt ? perHour : 0);
@@ -497,7 +517,9 @@ function cfgRefresh() {
         p.rtOn ? (p.rt === 'local' ? 'local' : '') : 'none'],
       ['整段识别', p.off === 'local' ? '本地 paraformer' : '腾讯云 bigmodel',
         p.off === 'local' ? 'local' : ''],
-      ['声纹', '腾讯云', ''],
+      ['声纹', p.vp === 'local'
+        ? ('本地 ' + ($('cVpLocalModel') ? $('cVpLocalModel').value : 'wespeaker'))
+        : '腾讯云', p.vp === 'local' ? 'local' : ''],
       ['纪要', ($('cLlmModel').value || '未配置') + '（云端）', ''],
     ];
     box.innerHTML = rows.map((r) =>
@@ -519,9 +541,16 @@ function cfgRefresh() {
   };
   bind('segRt', 'cRtProvider');
   bind('segOff', 'cOffProvider');
+  bind('segVp', 'cVpProvider');
   if ($('cRtEnabled')) $('cRtEnabled').addEventListener('change', cfgRefresh);
   if ($('cLlmModel')) $('cLlmModel').addEventListener('input', cfgRefresh);
   if ($('cPriceAsr')) $('cPriceAsr').addEventListener('input', cfgRefresh);
+  if ($('cVpLocalModel')) $('cVpLocalModel').addEventListener('change', cfgRefresh);
+  if ($('cVpThr')) {
+    $('cVpThr').addEventListener('input', () => {
+      $('vpThrVal').textContent = (Number($('cVpThr').value) / 100).toFixed(2);
+    });
+  }
 })();
 
 async function loadCfg() {
@@ -567,8 +596,23 @@ async function loadCfg() {
   setHint('hSkey', c.api_configured ? '已配置，留空不修改' : '未配置，声纹不可用',
     c.api_configured ? 'ok' : 'warn');
 
-  $('cThr').value = String(Math.round(c.threshold || 75));
+  $('cThr').value = String(Math.round(c.vp_threshold_tc != null ? c.vp_threshold_tc
+    : (c.threshold || 70)));
   $('thrVal').textContent = $('cThr').value;
+
+  // 声纹来源与本地声纹参数
+  $('cVpProvider').value = c.vp_provider === 'local' ? 'local' : 'tencent';
+  const vpModel = c.vp_local_model || 'wespeaker';
+  if (![...$('cVpLocalModel').options].some((o) => o.value === vpModel)) {
+    const o = document.createElement('option');
+    o.value = vpModel; o.textContent = vpModel;
+    $('cVpLocalModel').appendChild(o);
+  }
+  $('cVpLocalModel').value = vpModel;
+  const vpThr = Math.round(c.vp_local_threshold != null ? c.vp_local_threshold : 55);
+  $('cVpThr').value = String(vpThr);
+  $('vpThrVal').textContent = (vpThr / 100).toFixed(2);
+  showVpLocalHealth(c.vp_local_health);
 
   $('cLlmUrl').value = c.llm_base_url || '';
   $('cLlmModel').value = c.llm_model || '';
@@ -604,6 +648,50 @@ function showLocalHealth(h) {
   el.textContent = `已连通（${h.url}）· 可用模型：${ms.length ? ms.join('、') : '无'}`;
   el.style.color = 'var(--muted)';
 }
+
+/* 本地声纹服务状态：把 /api/sv/models 的探测结果写成一行提示 */
+function showVpLocalHealth(h) {
+  const el = $('hVpLocal');
+  if (!el) return;
+  if (!h || h.ok === null || h.ok === undefined) {
+    el.textContent = '还没探测过，点「检测本地声纹服务」试试';
+    el.style.color = '';
+    return;
+  }
+  if (!h.ok) {
+    el.textContent = `不可用：${h.error || ('连不上 ' + (h.url || ''))}`;
+    el.style.color = 'var(--danger, #c33)';
+    return;
+  }
+  const n = (h.models || []).length;
+  el.textContent = `可用：${h.model}（已部署 ${n} 个声纹模型）`;
+  el.style.color = 'var(--ok, #1d9b6c)';
+}
+
+$('checkVpLocal').onclick = async () => {
+  const btn = $('checkVpLocal');
+  const el = $('hVpLocal');
+  btn.disabled = true;
+  el.textContent = '检测中…';
+  el.style.color = '';
+  try {
+    // 带上 provider=local：就算还没点保存，也直接探本地声纹服务
+    const r = await api('api/admin/vp-probe?provider=local', { method: 'POST' });
+    if (r.ok) {
+      el.textContent = `本地声纹可用：${r.model}（${r.dim} 维）· 单段约 ${r.ms} ms`
+        + ` · 本地库 ${r.people || 0} 人 / ${r.templates || 0} 份模版`;
+      el.style.color = 'var(--ok, #1d9b6c)';
+    } else {
+      el.textContent = '检测失败：' + (r.error || '本地声纹服务不可用');
+      el.style.color = 'var(--danger, #c33)';
+    }
+  } catch (e) {
+    el.textContent = '检测失败：' + e.message;
+    el.style.color = 'var(--danger, #c33)';
+  } finally {
+    btn.disabled = false;
+  }
+};
 
 $('checkLocal').onclick = async () => {
   const btn = $('checkLocal');
@@ -646,6 +734,9 @@ $('saveCfg').onclick = async () => {
   put('LLM_MODEL', $('cLlmModel').value.trim());
   put('LLM_API_KEY', $('cLlmKey').value.trim());
   body.VP_THRESHOLD = $('cThr').value;
+  put('VP_PROVIDER', $('cVpProvider').value);
+  put('VP_LOCAL_MODEL', $('cVpLocalModel').value);
+  body.VP_LOCAL_THRESHOLD = $('cVpThr').value;
   put('AI_PRICE_ASR_HOUR', $('cPriceAsr').value.trim());
   put('AI_PRICE_VP_KCALL', $('cPriceVp').value.trim());
   put('AI_PRICE_LLM_IN', $('cPriceIn').value.trim());
@@ -697,28 +788,21 @@ function vpMeetCell(m, withScore) {
     + ` title="${esc(label + (extra ? '（' + extra + '）' : ''))}">${esc(label)}</span>${score}`;
 }
 
-async function loadSpeakers() {
-  const tbody = $('spkRows');
-  tbody.innerHTML = '<tr><td colspan="7" style="color:#8a9099">加载中…</td></tr>';
-  const owner = $('spkOwner').value.trim();
-  let d;
-  try {
-    d = await api('api/admin/speakers' + (owner ? '?owner=' + encodeURIComponent(owner) : ''));
-  } catch (e) {
-    tbody.innerHTML = `<tr><td colspan="7" style="color:#e34d59">加载失败：${e.message}</td></tr>`;
-    return;
-  }
-  const groups = (d && d.items) || [];
-  // 用户候选（用户列已经不展示了，筛选框仍然按人筛）
-  $('ownerList').innerHTML = ((d && d.owners) || []).map((o) =>
-    `<option value="${esc((o.name || '未知用户') + (o.uid ? ' · ' + String(o.uid).slice(-6) : ''))}"></option>`
-  ).join('');
+const SPK_COLS = 7;
+
+// 把一个声纹库的分组渲染进对应 tbody（腾讯云 / 本地两套表共用列结构）
+function renderSpkTable(tbody, groups, prov) {
+  if (!tbody) return;
   if (!groups.length) {
-    tbody.innerHTML = '<tr><td colspan="7" style="color:#8a9099">还没有登记任何说话人</td></tr>';
+    tbody.innerHTML = `<tr><td colspan="${SPK_COLS}" style="color:#8a9099">${
+      prov === 'local'
+        ? '本地声纹库还没有登记说话人：把声纹来源切到「本地模型」后，在会议详情里给说话人命名就会入库'
+        : '还没有登记任何说话人'
+    }</td></tr>`;
     return;
   }
   tbody.innerHTML = groups.map((g) => {
-    const key = `${g.owner_uid || ''}|${g.name}`;
+    const key = `${g.provider || prov}|${g.owner_uid || ''}|${g.name}`;
     const open = vpOpen.has(key);
     const who = `${esc(g.name)}`
       + (g.legacy ? ' <span style="font-size:11px;color:#d48806">旧项目组</span>' : '')
@@ -744,8 +828,7 @@ async function loadSpeakers() {
         data-trace-name="${esc(g.name)}">会议追溯</button></td>
     </tr>`;
     if (!open) return head;
-    // 子行是「一份模版」，不是「一个人」：引用次数、最后项目这类按人统计的列一律跟分组行一致，
-    // 不能拿模版注册时那场会议的项目去填——老模版注册时没填项目就会显示「未分类」，看着像认错了人
+    // 子行是「一份模版」，不是「一个人」：引用次数、最后项目这类按人统计的列一律跟分组行一致
     const kidProj = g.project || '未分类';
     const kids = (g.items || []).map((it, i) => {
       const vpid = String(it.voiceprint_id || '');
@@ -754,8 +837,7 @@ async function loadSpeakers() {
       return `
       <tr class="vp-kid">
         <td style="padding-left:34px">${esc(g.name)} · 模版 ${i + 1}<div style="font-size:11px;color:#8a9099">
-          ${vpid ? esc(vpid.slice(0, 10)) + '…' : '未注册到云端'}${
-          it.seconds ? ' · 样本 ' + it.seconds + ' 秒' : ''}</div></td>
+          ${vpid ? esc(vpid.slice(0, 10)) + '…' : '未注册'}${it.seconds ? ' · 样本 ' + it.seconds + ' 秒' : ''}</div></td>
         <td>1</td>
         <td>—</td>
         <td style="color:#8a9099" title="${esc(kidProjTip)}">${esc(kidProj)}</td>
@@ -770,7 +852,51 @@ async function loadSpeakers() {
   }).join('');
 }
 
-$('spkRows').addEventListener('click', async (ev) => {
+async function loadSpeakers() {
+  const tcBody = $('spkRows');
+  const loBody = $('spkRowsLocal');
+  const loading = '<tr><td colspan="7" style="color:#8a9099">加载中…</td></tr>';
+  if (tcBody) tcBody.innerHTML = loading;
+  if (loBody) loBody.innerHTML = loading;
+  const owner = $('spkOwner').value.trim();
+  let d;
+  try {
+    d = await api('api/admin/speakers' + (owner ? '?owner=' + encodeURIComponent(owner) : ''));
+  } catch (e) {
+    const err = `<tr><td colspan="7" style="color:#e34d59">加载失败：${esc(e.message)}</td></tr>`;
+    if (tcBody) tcBody.innerHTML = err;
+    if (loBody) loBody.innerHTML = err;
+    return;
+  }
+  const all = (d && d.items) || [];
+  const cur = (d && d.provider) === 'local' ? 'local' : 'tencent';
+  const tc = all.filter((g) => (g.provider || 'tencent') === 'tencent');
+  const lo = all.filter((g) => g.provider === 'local');
+  // 用户候选（筛选框仍然按人筛）
+  $('ownerList').innerHTML = ((d && d.owners) || []).map((o) =>
+    `<option value="${esc((o.name || '未知用户') + (o.uid ? ' · ' + String(o.uid).slice(-6) : ''))}"></option>`
+  ).join('');
+  // 当前来源的库高亮，另一边整块置灰（不参与比对、不能操作）
+  const tcOn = cur === 'tencent';
+  const blkTc = $('spkBlockTc');
+  const blkLo = $('spkBlockLocal');
+  if (blkTc) blkTc.classList.toggle('off', !tcOn);
+  if (blkLo) blkLo.classList.toggle('off', tcOn);
+  const tagTc = $('spkTagTc');
+  if (tagTc) {
+    tagTc.textContent = tcOn ? '在用' : '未使用';
+    tagTc.className = 'tag' + (tcOn ? ' ok' : ' gray');
+  }
+  const tagLo = $('spkTagLocal');
+  if (tagLo) {
+    tagLo.textContent = tcOn ? '未使用' : '在用';
+    tagLo.className = 'tag' + (tcOn ? ' gray' : ' ok');
+  }
+  renderSpkTable(tcBody, tc, 'tencent');
+  renderSpkTable(loBody, lo, 'local');
+}
+
+async function onSpkClick(ev) {
   const go = ev.target.closest('[data-go]');
   if (go) {
     openDetail(go.dataset.go);
@@ -817,7 +943,9 @@ $('spkRows').addEventListener('click', async (ev) => {
     if (vpOpen.has(key)) vpOpen.delete(key); else vpOpen.add(key);
     loadSpeakers();
   }
-});
+}
+$('spkRows').addEventListener('click', onSpkClick);
+$('spkRowsLocal').addEventListener('click', onSpkClick);
 
 /* ---------- 会议追溯弹窗 ---------- */
 
@@ -896,6 +1024,18 @@ $('spkProbe').onclick = async () => {
   try {
     const r = await api('api/admin/vp-probe', { method: 'POST' });
     const lines = [];
+    if (r.local) {
+      lines.push(`本地声纹库：${r.people || 0} 人 / ${r.templates || 0} 份模版`);
+      lines.push(`模型：${r.model}${r.dim ? '（' + r.dim + ' 维）' : ''} · 单段向量 ${r.ms || 0} ms`);
+      if (r.ok) {
+        lines.push('本地声纹服务可用 ✅ 注册、比对、自动认人都会走本地，不产生腾讯云费用。');
+      } else {
+        lines.push('本地声纹不可用 ❌ — ' + (r.error || '连不上 speech-lab'));
+        lines.push(`检查：speech-lab 容器是否在运行、地址 ${r.url || ''} 是否可达、模型 ${r.model} 是否已部署。`);
+      }
+      out.innerHTML = lines.map((t) => `<div>${esc(t)}</div>`).join('');
+      return;
+    }
     lines.push(`云端声纹库：${r.groups} 个分组 / ${r.voiceprints} 条声纹`);
     if (r.ok) {
       lines.push('声纹比对接口可用 ✅ 注册和自动认人都能正常工作。');
@@ -1479,7 +1619,8 @@ function switchTab(tab) {
   // 概览只在历史记录页显示，其他页留出干净的版面
   $('overviewCard').classList.toggle('hidden', tab !== 'history');
   if (tab === 'config' && !st.loaded.config) { st.loaded.config = true; loadCfg(); }
-  if (tab === 'speakers' && !st.loaded.speakers) { st.loaded.speakers = true; loadSpeakers(); }
+  // 声纹库每次进来都刷新：配置页刚切过「声纹来源」时，两块库的灰化状态要跟着变
+  if (tab === 'speakers') { st.loaded.speakers = true; loadSpeakers(); }
   if (tab === 'tmeet' && !st.loaded.tmeet) {
     st.loaded.tmeet = true;
     loadTmeet();
@@ -1554,6 +1695,10 @@ $('spkMigrate').onclick = async () => {
   out.textContent = '重建中，请稍候（每个声纹要切音频 + 调一次腾讯云注册接口）…';
   try {
     const r = await api('api/admin/vp-migrate', { method: 'POST' });
+    if (r.skipped) {
+      out.innerHTML = `<div>${esc(r.error || '当前声纹来源是本地库，旧腾讯声纹无需迁移')}</div>`;
+      return;
+    }
     out.innerHTML = [
       `共 ${r.total} 条旧记录：迁移 ${r.migrated}，已存在跳过 ${r.reused}，失败 ${r.failed}，清理旧声纹 ${r.removed_old}`,
       r.error ? '错误：' + r.error : '',

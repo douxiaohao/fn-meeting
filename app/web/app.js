@@ -1090,6 +1090,7 @@ function renderDetail(m) {
     let vpDebug = {};
     try { vpDebug = JSON.parse(m.vp_debug || '{}') || {}; } catch (e) { vpDebug = {}; }
     const vpOn = st.caps && st.caps.voiceprint;
+    const vpProv = (st.caps && st.caps.vp_provider) || 'tencent';
     const vpProbeErr = (st.caps && st.caps.voiceprint_error) || '';
     const vpProbeBlocked = !!(st.caps && st.caps.voiceprint_ready === false);
     const vpErr = vpDebug.error || vpProbeErr;
@@ -1101,9 +1102,11 @@ function renderDetail(m) {
       <div style="font-size:12px;color:var(--muted);margin-bottom:10px">
         ${vpOn
           ? (vpBlocked
-            ? '云端按声音区分说话人；声纹比对暂时不可用，无法跨会议自动认人（原因见下）。'
-            : '云端按声音区分说话人；命名一次就会记住这个人的声音，之后的会议会自动标上名字。')
-          : '云端按声音区分说话人。未配置腾讯云 API 密钥，声音记忆不可用，名字只按项目记住供下次选。'}
+            ? `云端按声音区分说话人；${vpProv === 'local' ? '本地声纹' : '声纹'}比对暂时不可用，无法跨会议自动认人（原因见下）。`
+            : `云端按声音区分说话人；${vpProv === 'local' ? '声纹在本地比对（speech-lab）' : '声纹走腾讯云'}，命名一次就会记住这个人的声音，之后的会议会自动标上名字。`)
+          : (vpProv === 'local'
+            ? '云端按声音区分说话人。本地声纹服务未连接，声音记忆不可用，名字只按项目记住供下次选。'
+            : '云端按声音区分说话人。未配置腾讯云 API 密钥，声音记忆不可用，名字只按项目记住供下次选。')}
       </div>`;
     if (vpBlocked && vpQuota) {
       html += `<div class="spk-hint warn" style="margin-bottom:10px">

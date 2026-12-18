@@ -183,6 +183,22 @@
       background: #1f2329; color: #fff; font-size: 13px; padding: 10px 18px; border-radius: 9px;
       opacity: 0; pointer-events: none; transition: opacity .2s; z-index: 80; }
     .toast.show { opacity: .94; }
+    /* 声纹库：腾讯云 / 本地两个区块，非当前来源整块置灰 */
+    .vp-block .vp-blockhead { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
+    .vp-block .vp-blockhead h3 { margin: 0; font-size: 15px; font-weight: 600; color: var(--text); }
+    .vp-block .vp-blockhead .tag { font-size: 11px; padding: 2px 8px; border-radius: 9px;
+      background: #eef2f8; color: var(--primary); white-space: nowrap; }
+    .vp-block .vp-blockhead .tag.ok { background: #e6f6ef; color: var(--ok); }
+    .vp-block .vp-blockhead .tag.gray { background: #f1f2f4; color: #9aa1ab; }
+    .vp-block .vp-sub { font-size: 11.5px; color: var(--muted); }
+    .vp-offnote { display: none; font-size: 12px; line-height: 1.7; color: #9aa1ab;
+      background: #f6f7f9; border: 1px dashed #dde1e6; border-radius: 8px; padding: 9px 12px; margin-bottom: 10px; }
+    .vp-block.off { background: #fafbfc; border-style: dashed; }
+    .vp-block.off .vp-blockbody { opacity: .55; }
+    .vp-block.off .vp-offnote { display: block; }
+    .vp-block.off .vp-blockbody .btn-xs,
+    .vp-block.off .vp-blockbody button { pointer-events: none; }
+    .vp-block.off #spkMigrate { display: none; }
 
     /* ---------- 参数配置：能力卡片 + 提供方双列 ---------- */
     .cfg-hero { margin-bottom: 14px; }
@@ -628,43 +644,83 @@
       <div class="card">
         <div class="cfg-ch">
           <h3>声纹认人</h3>
-          <span class="desc">腾讯云账号级 API 密钥 · 1:N 比对取最高分</span>
+          <span class="desc">跨会议自动认人 · 1:N 比对取最高分</span>
         </div>
+        <div class="cfg-pick">
+          <div class="cfg-pk">
+            <span class="k">声纹来源</span>
+            <div class="cfg-seg" id="segVp">
+              <button type="button" data-v="tencent">腾讯云</button>
+              <button type="button" data-v="local">本地模型</button>
+            </div>
+            <select id="cVpProvider" class="cfg-hidden" tabindex="-1" aria-hidden="true">
+              <option value="tencent">腾讯云</option><option value="local">本地模型</option>
+            </select>
+          </div>
+          <div class="cfg-pk-note">只认当前来源的声纹库；另一边的模版保留但不再参与比对</div>
+        </div>
+
         <div class="cfg-cols">
-          <div class="cfg-col">
-            <div class="cfg-colhead"><span class="nm">腾讯云</span>
-              <span class="en">账号级密钥</span><span class="tag">在用</span></div>
+          <!-- 腾讯云 -->
+          <div class="cfg-col" id="cfgColVpTc">
+            <div class="cfg-colhead">
+              <span class="nm">腾讯云</span><span class="en">账号级 API 密钥</span>
+              <span class="tag" id="cfgTagVpTc">在用</span>
+            </div>
             <div class="cfg-colbody">
-              <div class="cfg-field">
+              <div class="cfg-field" data-need="vp_tc">
                 <div class="lab">SecretId</div>
                 <input id="cSid" placeholder="AKID..." autocomplete="off">
                 <div class="hint" id="hSid"></div>
               </div>
-              <div class="cfg-field">
+              <div class="cfg-field" data-need="vp_tc">
                 <div class="lab">SecretKey</div>
                 <input id="cSkey" type="password" placeholder="留空不修改" autocomplete="new-password">
                 <div class="hint" id="hSkey"></div>
               </div>
-              <div class="cfg-field">
+              <div class="cfg-field" data-need="vp_tc">
                 <div class="lab">声纹判定阈值
-                  <span id="thrVal" style="color:var(--primary);font-weight:600">75</span></div>
-                <input id="cThr" type="range" min="50" max="99" step="1" value="75" style="width:100%">
-                <div class="hint">越高越保守：不容易认错，但可能认不出。默认 75</div>
+                  <span id="thrVal" style="color:var(--primary);font-weight:600">70</span></div>
+                <input id="cThr" type="range" min="50" max="99" step="1" value="70" style="width:100%">
+                <div class="hint">越高越保守：不容易认错，但可能认不出。默认 70</div>
+              </div>
+              <div class="cfg-ph" id="cfgVpTcOff" style="display:none">
+                <b>腾讯云声纹未启用</b><br>
+                当前用本地声纹库认人，腾讯云声纹不参与比对，也不产生声纹费用。
               </div>
             </div>
           </div>
-          <div class="cfg-col off">
-            <div class="cfg-colhead"><span class="nm">本地声纹</span>
-              <span class="en">wespeaker / eres2net</span><span class="tag gray">未接入</span></div>
+
+          <!-- 本地声纹 -->
+          <div class="cfg-col off" id="cfgColVpLocal">
+            <div class="cfg-colhead">
+              <span class="nm">本地声纹</span><span class="en">speech-lab · 向量存本地</span>
+              <span class="tag gray" id="cfgTagVpLocal">未使用</span>
+            </div>
             <div class="cfg-colbody">
-              <div class="cfg-ph">
-                <b>模型已部署，尚未接入</b>
-                已在 speech-lab 里跑通，注册、比对、1:N 检索还没接进应用。
-                <ul>
-                  <li>wespeaker：同人最低 0.74 / 异人最高 0.33</li>
-                  <li>建议阈值 0.55（余弦相似度）</li>
-                  <li>接入后声纹费用归零，也不受 20 人分组上限限制</li>
-                </ul>
+              <div class="cfg-field" data-need="vp_lo">
+                <div class="lab">本地模型</div>
+                <select id="cVpLocalModel">
+                  <option value="wespeaker">wespeaker（推荐 · 25MB）</option>
+                  <option value="campplus">campplus（最快 · 27MB）</option>
+                  <option value="eres2netv2">eres2netv2（68MB）</option>
+                  <option value="eres2net_large">eres2net_large（111MB · 最慢）</option>
+                </select>
+                <div class="hint">与本地识别共用 speech-lab 地址（见上方语音识别）</div>
+              </div>
+              <div class="cfg-field" data-need="vp_lo">
+                <div class="lab">相似度阈值
+                  <span id="vpThrVal" style="color:var(--primary);font-weight:600">0.55</span></div>
+                <input id="cVpThr" type="range" min="30" max="95" step="1" value="55" style="width:100%">
+                <div class="hint">实测同人最低 0.74 / 异人最高 0.33，建议 0.50~0.60</div>
+              </div>
+              <div class="cfg-field" data-need="vp_lo">
+                <button class="btn" id="checkVpLocal" style="padding:6px 12px;font-size:12px">检测本地声纹服务</button>
+                <div class="hint" id="hVpLocal">还没探测过</div>
+              </div>
+              <div class="cfg-ph" id="cfgVpLocalOff" style="display:none">
+                <b>本地声纹未启用</b><br>
+                当前用腾讯云声纹库认人，本地模型不参与比对。
               </div>
             </div>
           </div>
@@ -748,32 +804,60 @@
       <div class="card">
         <h2>声纹库</h2>
         <p class="note">
-          一个人可以有多份<strong>模版</strong>，但只会由两个动作产生：会议详情里给新面孔
-          <strong>起一个新名字</strong>（建新分组），或者<strong>从声纹库选一个已有的人</strong>
-          （给那个分组追加模版）。会议里<strong>自动认出的名字不再重复入库</strong>——
-          都认出来了，再存一份只是白占云端名额。
-          1:N 比对取最高分，换麦克风、换会议室也更稳。默认每人最多 3 份
-          （环境变量 <code>VP_MAX_TEMPLATES</code> 可调），腾讯云一个分组最多 20 个说话人 ID，
-          满了要先在这里删掉不用的模版。点姓名可展开看该人的全部模版，子行的「引用次数 / 最后项目」
-          按人统计（与分组行一致），时间列是这份模版的注册时间，「最后会议」后面是这份模版
-          当时被认出来的相似度。删掉最后一份模版，这个分组就自动消失；删除会同时删云端声纹。
+          按「声纹来源」分成两个库：<strong>腾讯云声纹库</strong> 与 <strong>本地声纹库</strong>，
+          当前只使用其中一个（在「参数配置 → 声纹认人」里切换），另一个整块置灰、不参与比对也不产生费用。
+          一个人可以有多份<strong>模版</strong>：会议详情里给新面孔起名字会建新分组，或从声纹库选一个已有的人追加模版；
+          会议里自动认出的名字不再重复入库。1:N 比对取最高分，默认每人最多 3 份模版
+          （环境变量 <code>VP_MAX_TEMPLATES</code> 可调）；腾讯云一个分组最多 20 个说话人 ID，本地库不限人数。
         </p>
         <div class="filters">
           <input id="spkOwner" class="grow" placeholder="按用户筛选（姓名或 uid）" list="ownerList">
           <datalist id="ownerList"></datalist>
           <button class="btn primary" id="spkSearch">查询</button>
           <button class="btn" id="spkProbe">检测声纹服务</button>
-          <button class="btn" id="spkMigrate" title="把 1.4.x 之前按项目注册的声纹重新注册到各自账号名下">重建声纹库</button>
         </div>
         <div id="spkProbeOut" class="note" style="display:none"></div>
-        <div class="tablewrap">
-          <table class="grid">
-            <thead>
-              <tr><th>姓名</th><th>模版数</th><th>引用次数</th>
-                <th>最后项目</th><th>最后会议</th><th>更新时间</th><th>操作</th></tr>
-            </thead>
-            <tbody id="spkRows"><tr><td colspan="7" style="color:#8a9099">加载中…</td></tr></tbody>
-          </table>
+      </div>
+
+      <div class="card vp-block" id="spkBlockTc">
+        <div class="vp-blockhead">
+          <h3>腾讯云声纹库</h3>
+          <span class="tag" id="spkTagTc">在用</span>
+          <span class="vp-sub" id="spkSubTc">账号级 API 密钥 · 1:N 比对取最高分</span>
+          <button class="btn" id="spkMigrate" style="margin-left:auto"
+            title="把 1.4.x 之前按项目注册的声纹重新注册到各自账号名下">重建声纹库</button>
+        </div>
+        <div class="vp-blockbody" id="spkBodyTc">
+          <div class="vp-offnote">当前声纹来源是「本地模型」：腾讯云声纹库里的模版不参与比对，也不会产生费用。要启用请到「参数配置 → 声纹认人」切换来源。</div>
+          <div class="tablewrap">
+            <table class="grid">
+              <thead>
+                <tr><th>姓名</th><th>模版数</th><th>引用次数</th>
+                  <th>最后项目</th><th>最后会议</th><th>更新时间</th><th>操作</th></tr>
+              </thead>
+              <tbody id="spkRows"><tr><td colspan="7" style="color:#8a9099">加载中…</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div class="card vp-block off" id="spkBlockLocal">
+        <div class="vp-blockhead">
+          <h3>本地声纹库</h3>
+          <span class="tag gray" id="spkTagLocal">未使用</span>
+          <span class="vp-sub" id="spkSubLocal">speech-lab · 向量存在本地 SQLite</span>
+        </div>
+        <div class="vp-blockbody" id="spkBodyLocal">
+          <div class="vp-offnote">当前声纹来源是「腾讯云」：本地声纹库里的模版不参与比对。要启用请到「参数配置 → 声纹认人」切换来源。</div>
+          <div class="tablewrap">
+            <table class="grid">
+              <thead>
+                <tr><th>姓名</th><th>模版数</th><th>引用次数</th>
+                  <th>最后项目</th><th>最后会议</th><th>更新时间</th><th>操作</th></tr>
+              </thead>
+              <tbody id="spkRowsLocal"><tr><td colspan="7" style="color:#8a9099">加载中…</td></tr></tbody>
+            </table>
+          </div>
         </div>
       </div>
     </section>
