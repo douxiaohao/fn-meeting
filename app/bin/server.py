@@ -42,7 +42,7 @@ from urllib.error import HTTPError, URLError
 
 # ---------------- 路径与配置 ----------------
 
-VERSION = "1.11.6"
+VERSION = "1.11.7"
 
 APP_PORT = int(os.environ.get("APP_PORT", "12770"))
 WEBROOT = Path(os.environ.get("WEBROOT", "./web")).resolve()
@@ -372,6 +372,12 @@ def local_diarize_model() -> str:
     return str(CFG.get("ASR_LOCAL_DIARIZE_MODEL", "campplus")).strip() or "campplus"
 
 
+# 1.11.7：记录本次本地整段识别的分离结果（是否成功、分了几人），给后续「自动认人」
+# 判断用。以前只靠逐字稿里 spk 的个数猜，单人会议（只有自己说话）也只有一个 spk:0，
+# 会被误判成「分离失败/全场混音」而跳过认人。
+_LOCAL_DIAR_STATE: dict[str, dict] = {}
+
+
 def _decode_to_pcm(audio_path: Path, out_path: Path) -> None:
     """整段解码成 16k 单声道 s16le 临时文件（ffmpeg 纯解码，1 小时音频约几秒）。"""
     ff = find_ffmpeg()
@@ -569,6 +575,17 @@ def transcribe_local(audio_path: Path, meeting_id: str = "") -> str:
         raise RuntimeError("本地识别没有返回任何文字（音频可能全程无人声）")
     segs = diar.get("segments") or []
     rows = assign_speakers_to_lines(lines, segs)
+    # 记下分离状态给 process_meeting 的自动认人判断用（单人会议 ok=True、1 个说话人）
+    dst_key = meeting_id or f"_local_{uuid.uuid4().hex}"
+    _LOCAL_DIAR_STATE[dst_key] = {
+        "ok": bool(diar.get("ok")),
+        "speakers": len({s[2] for s in segs}),
+        "segments": len(segs),
+        "mode": mode,
+        "error": str(diar.get("error") or ""),
+    }
+    while len(_LOCAL_DIAR_STATE) > 32:
+        _LOCAL_DIAR_STATE.pop(next(iter(_LOCAL_DIAR_STATE)))
     return "\n".join(f"[{_ts_label(a)},{_ts_label(b)},spk:{k}] {t}"
                      for a, b, k, t in rows if str(t).strip())
 
@@ -3081,12 +3098,22 @@ def process_meeting(meeting_id: str, audio_path: Path) -> None:
         auto: dict = {}
         vp_debug: dict = {}
         if asr_provider("off") == "local":
-            # 本地整段带说话人分离（1.11.6）后，逐字稿里会有多个 spk，分出 ≥2 人才做认人；
-            # 分离关闭/失败时全篇 spk:0，拿去比对等于用「全场混音」找一个人，只会认错，跳过。
-            off_spks = {s["spk"] for s in parse_transcript_lines(transcript)
-                        if s.get("spk") is not None}
-            if len(off_spks) <= 1:
-                print(f"[voiceprint] {meeting_id} 跳过：本地整段没有分出多个说话人", flush=True)
+            # 1.11.7：按「分离是否成功」决定要不要认人，而不是看逐字稿里有几个 spk。
+            # 分离成功时哪怕只有 1 个说话人（单人会议/自己试音）也照常比对；
+            # 分离被用户关掉时和 1.11.5 一致（整篇 spk:0）也照常比对；
+            # 只有「分离开着但失败了」时整篇 spk:0 其实是全场混音，拿去 1:N 比对
+            # 容易把别人的话认成自己，跳过自动认人并在界面上说明（仍可手动重新识别）。
+            dst = _LOCAL_DIAR_STATE.pop(meeting_id, None) or {}
+            if local_diarize_enabled() and dst and not dst.get("ok"):
+                vp_debug = {
+                    "provider": vp_provider(),
+                    "group": group_id_for_user(owner_uid),
+                    "pool": 0, "calls": 0, "scores": {}, "error": "",
+                    "skip": "本地说话人分离失败（%s），本次未自动认人" % (
+                        dst.get("error") or "未知原因"),
+                }
+                print(f"[voiceprint] {meeting_id} 跳过：本地说话人分离失败 "
+                      f"{dst.get('error') or '未知原因'}", flush=True)
             else:
                 auto, vp_debug = auto_identify_speakers(meeting_id, audio_path, owner_uid, transcript)
         else:
@@ -3103,7 +3130,7 @@ def process_meeting(meeting_id: str, audio_path: Path) -> None:
                         json.dumps(auto, ensure_ascii=False),
                         json.dumps(vp_debug, ensure_ascii=False), meeting_id))
             print(f"[voiceprint] {meeting_id} auto: {auto}", flush=True)
-        elif vp_debug.get("error") or vp_debug.get("scores"):
+        elif vp_debug.get("error") or vp_debug.get("scores") or vp_debug.get("skip"):
             set_status("UPDATE meetings SET vp_debug=? WHERE id=?",
                        (json.dumps(vp_debug, ensure_ascii=False), meeting_id))
 

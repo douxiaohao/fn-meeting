@@ -1134,6 +1134,8 @@ function renderDetail(m) {
       let hint = '';
       if (a) {
         hint = `<div class="spk-hint">声纹自动匹配：${esc(a.name)} · 相似度 ${a.score}</div>`;
+      } else if (vpDebug.skip) {
+        hint = `<div class="spk-hint warn">${esc(vpDebug.skip)}，可点下方「重新识别声纹」再试</div>`;
       } else if (near && near.name) {
         hint = `<div class="spk-hint warn">最接近「${esc(near.name)}」· ${near.score} 分，低于阈值未自动命名</div>`;
       } else if (vpOn && !vpBlocked) {
