@@ -448,7 +448,7 @@ function cfgRefresh() {
   });
 
   // 分段选择器：实时关掉时整条禁用，不能还让人选来源
-  [['segRt', p.rtOn ? p.rt : null], ['segOff', p.off]].forEach((pair) => {
+  [['segRt', p.rtOn ? p.rt : null], ['segOff', p.off], ['segVp', p.vp]].forEach((pair) => {
     const seg = $(pair[0]);
     if (!seg) return;
     const v = pair[1];
