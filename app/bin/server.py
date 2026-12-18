@@ -403,10 +403,10 @@ def local_diarize(pcm_path: Path, audio_sec: float, meeting_id: str = "") -> dic
         body = pcm_path.read_bytes()
         if len(body) < 32000:
             raise RuntimeError("音频太短")
-        # 和流式识别并行跑：分离只给 2 个线程，给识别留出余量
+        # 1.11.6 起识别排在分离之后串行跑，分离可以用满容器 4 核（threads=0 即默认）
         timeout = max(300.0, audio_sec * 1.5 + 120.0)
         d = local_sv_post(
-            f"/api/sv/diarize?model={quote(model)}&threads=2&merge=0.6",
+            f"/api/sv/diarize?model={quote(model)}&threads=0&merge=0.6",
             body, timeout=timeout)
         if not d.get("ok"):
             raise RuntimeError(str(d.get("detail") or "分离失败"))
@@ -503,8 +503,8 @@ def local_asr_offline(pcm_path: Path, audio_sec: float, turns: list | None = Non
         meta = json.dumps({"turns": turns or []}, ensure_ascii=False).encode("utf-8")
         body = struct.pack(">I", len(meta)) + meta + pcm
         timeout = max(300.0, audio_sec * 0.8 + 120.0)
-        # 识别给 2 个线程，和分离（2 线程）错开跑，不抢满 4 核
-        d = local_asr_post("/api/asr/offline?threads=2&framed=1", body, timeout=timeout)
+        # 分离已经跑完，识别可以用满容器 4 核（threads=0 即默认）
+        d = local_asr_post("/api/asr/offline?threads=0&framed=1", body, timeout=timeout)
         if not d.get("ok"):
             raise RuntimeError(str(d.get("detail") or "离线识别失败"))
         out["lines"] = d.get("lines") or []
