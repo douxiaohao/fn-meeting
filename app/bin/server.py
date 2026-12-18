@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import base64
+import bisect
 import hashlib
 import hmac
 import json
@@ -41,7 +42,7 @@ from urllib.error import HTTPError, URLError
 
 # ---------------- 路径与配置 ----------------
 
-VERSION = "1.11.5"
+VERSION = "1.11.6"
 
 APP_PORT = int(os.environ.get("APP_PORT", "12770"))
 WEBROOT = Path(os.environ.get("WEBROOT", "./web")).resolve()
@@ -160,6 +161,9 @@ def load_config() -> dict:
     cfg.setdefault("ASR_OFF_PROVIDER", "tencent")
     cfg.setdefault("ASR_LOCAL_URL", "http://127.0.0.1:8099")
     cfg.setdefault("ASR_LOCAL_MODEL", "paraformer")
+    # 本地整段识别的说话人分离（1.11.6）：1=开 0=关；campplus 聚类，失败退回全篇 spk:0
+    cfg.setdefault("ASR_LOCAL_DIARIZE", "1")
+    cfg.setdefault("ASR_LOCAL_DIARIZE_MODEL", "campplus")
     cfg.setdefault("VP_THRESHOLD", "70")
     # 声纹来源：tencent=腾讯云，local=本地 speech-lab（1.11.5）
     cfg.setdefault("VP_PROVIDER", "tencent")
@@ -359,69 +363,214 @@ def _ts_label(sec: float) -> str:
     return f"{m}:{sec - m * 60:06.3f}"
 
 
-def transcribe_local(audio_path: Path, meeting_id: str = "") -> str:
-    """整段识别走本地：ffmpeg 解码成 16k 单声道，分片推给 asr-lab，拼成逐字稿。
+def local_diarize_enabled() -> bool:
+    """本地整段识别是否顺带做说话人分离（ASR_LOCAL_DIARIZE，默认开）。"""
+    return str(CFG.get("ASR_LOCAL_DIARIZE", "1")).strip().lower() in _TRUTHY
 
-    本地模型没有说话人分离能力，所以整篇都记在 spk:0（界面显示「说话人1」）。
+
+def local_diarize_model() -> str:
+    return str(CFG.get("ASR_LOCAL_DIARIZE_MODEL", "campplus")).strip() or "campplus"
+
+
+def _decode_to_pcm(audio_path: Path, out_path: Path) -> None:
+    """整段解码成 16k 单声道 s16le 临时文件（ffmpeg 纯解码，1 小时音频约几秒）。"""
+    ff = find_ffmpeg()
+    if not ff:
+        raise RuntimeError("系统缺少 ffmpeg，无法解码音频")
+    proc = subprocess.run(
+        [ff, "-hide_banner", "-loglevel", "error", "-nostdin", "-i", str(audio_path),
+         "-vn", "-ac", "1", "-ar", "16000", "-f", "s16le", "-acodec", "pcm_s16le",
+         "-y", str(out_path)],
+        capture_output=True, timeout=1800)
+    if proc.returncode != 0 or not out_path.is_file() or out_path.stat().st_size == 0:
+        msg = (proc.stderr or b"").decode("utf-8", "replace")[:200]
+        raise RuntimeError(f"音频解码失败（ffmpeg 退出码 {proc.returncode}）：{msg}")
+
+
+def local_diarize(pcm_path: Path, audio_sec: float, meeting_id: str = "") -> dict:
+    """调 speech-lab 的说话人分离（它内部起子进程，不会卡住流式识别）。
+
+    返回 {"ok", "segments": [[start,end,spk],...], "model", "error", "ms"}。
+    任何异常都吞成 ok=False，由调用方退回全篇 spk:0，不影响识别本身。
+    """
+    model = local_diarize_model()
+    out: dict = {"ok": False, "segments": [], "model": model, "error": "", "ms": 0.0}
+    if not local_diarize_enabled():
+        out["error"] = "已关闭本地说话人分离"
+        return out
+    t0 = time.time()
+    try:
+        body = pcm_path.read_bytes()
+        if len(body) < 32000:
+            raise RuntimeError("音频太短")
+        # 和流式识别并行跑：分离只给 2 个线程，给识别留出余量
+        timeout = max(300.0, audio_sec * 1.5 + 120.0)
+        d = local_sv_post(
+            f"/api/sv/diarize?model={quote(model)}&threads=2&merge=0.6",
+            body, timeout=timeout)
+        if not d.get("ok"):
+            raise RuntimeError(str(d.get("detail") or "分离失败"))
+        out["segments"] = d.get("segments") or []
+        out["ms"] = float(d.get("ms") or 0)
+        out["ok"] = bool(out["segments"])
+        if not out["segments"]:
+            out["error"] = "分离没有返回片段"
+    except Exception as e:  # noqa: BLE001
+        out["error"] = str(e)
+    finally:
+        log_ai_call("asr", "说话人分离", provider="local", model=model,
+                    meeting_id=meeting_id, ok=out["ok"],
+                    ms=(time.time() - t0) * 1000, cost=0.0,
+                    detail=(f"本地分离 {len({s[2] for s in out['segments']})} 人 / "
+                            f"{len(out['segments'])} 段") if out["ok"]
+                    else (out["error"] or "跳过"))
+    return out
+
+
+def assign_speakers_to_lines(lines: list, segments: list) -> list:
+    """把识别出的句子按时间重叠归到说话人，返回 [(start, end, spk, text), ...]。
+
+    lines: [[start, end, text], ...]（paraformer 的句子时间）
+    segments: [[start, end, spk], ...]（说话人分离结果）
+    重叠取占比最大的那个 spk；完全不重叠（句尾静音等）取离句子中点最近的段。
+    最后按首次出现顺序把 spk 重编号为 0..n-1，编号稳定、界面顺序自然。
+    """
+    segs = sorted(((float(x[0]), float(x[1]), int(x[2])) for x in (segments or [])),
+                  key=lambda x: x[0])
+    if not segs:
+        return [(float(a), float(b), 0, t) for a, b, t in lines]
+    ends = [x[1] for x in segs]
+    out = []
+    for a, b, t in lines:
+        a, b = float(a), float(b)
+        # 从「结束时间 > 句子起点」的第一段开始扫，长会议也不用全表扫描
+        i0 = max(0, bisect.bisect_right(ends, a) - 1)
+        best_spk, best_ov = None, 0.0
+        for i in range(i0, len(segs)):
+            s, e, k = segs[i]
+            if s >= b:
+                break
+            ov = min(b, e) - max(a, s)
+            if ov > best_ov:
+                best_ov, best_spk = ov, k
+        if best_spk is None:
+            mid = (a + b) / 2.0
+            best_spk = min(segs, key=lambda x: abs((x[0] + x[1]) / 2.0 - mid))[2]
+        out.append((a, b, best_spk, t))
+    order: dict[int, int] = {}
+    res = []
+    for a, b, k, t in out:
+        if k not in order:
+            order[k] = len(order)
+        res.append((a, b, order[k], t))
+    return res
+
+
+def _local_stream_lines(pcm_path: Path) -> list:
+    """流式分片识别（旧路径，回退用）：60s 一片推 /api/live，返回 [[start,end,text],...]。"""
+    sid = uuid.uuid4().hex
+    slice_bytes = 16000 * 2 * 60          # 60 秒一个分片，1.9MB/次
+    lines: list = []
+    with pcm_path.open("rb") as fh:
+        while True:
+            chunk = fh.read(slice_bytes)
+            if not chunk:
+                break
+            d = local_asr_post(
+                f"/api/live?sid={sid}&model={quote(local_asr_model())}",
+                chunk, timeout=300)
+            lines.extend(d.get("lines") or [])
+    end = local_asr_post(f"/api/live/end?sid={sid}", b"", timeout=120)
+    lines.extend(end.get("lines") or [])
+    return lines
+
+
+def local_asr_offline(pcm_path: Path, audio_sec: float, turns: list | None = None) -> dict:
+    """整段 PCM 交给 speech-lab 的离线识别（VAD 切句 + 离线 paraformer 逐句解码）。
+
+    turns：说话人分离结果 [[start,end,spk],...]（可选）。给了就一起送过去，让
+    speech-lab 按说话人切换点把句子再切开，每行只属于一个人；没给/分离失败时
+    只按停顿切句。
+    返回 {"ok", "lines": [[start,end,text],...], "ms", "model", "error"}。
+    speech-lab 还是旧版（没有 /api/asr/offline）或没部署离线模型时 ok=False，
+    由调用方回退到流式分片识别，行为和旧版一致。
+    """
+    import struct
+    out: dict = {"ok": False, "lines": [], "ms": 0.0, "model": "", "error": ""}
+    t0 = time.time()
+    try:
+        pcm = pcm_path.read_bytes()
+        meta = json.dumps({"turns": turns or []}, ensure_ascii=False).encode("utf-8")
+        body = struct.pack(">I", len(meta)) + meta + pcm
+        timeout = max(300.0, audio_sec * 0.8 + 120.0)
+        # 识别给 2 个线程，和分离（2 线程）错开跑，不抢满 4 核
+        d = local_asr_post("/api/asr/offline?threads=2&framed=1", body, timeout=timeout)
+        if not d.get("ok"):
+            raise RuntimeError(str(d.get("detail") or "离线识别失败"))
+        out["lines"] = d.get("lines") or []
+        out["ms"] = float(d.get("ms") or 0)
+        out["model"] = str(d.get("model") or "")
+        out["ok"] = bool(out["lines"])
+        if not out["lines"]:
+            out["error"] = "离线识别没有返回文字"
+    except Exception as e:  # noqa: BLE001
+        out["error"] = str(e)
+    out["elapsed_ms"] = (time.time() - t0) * 1000
+    return out
+
+
+def transcribe_local(audio_path: Path, meeting_id: str = "") -> str:
+    """整段识别走本地：ffmpeg 解码成 16k 单声道，再交给 speech-lab。
+
+    1.11.6：先做说话人分离（campplus 聚类，子进程），再把整段 PCM 连同分离结果
+    交给离线整段接口（/api/asr/offline：Silero VAD 按停顿切句 + 离线 paraformer
+    逐句解码，句级时间戳到 0.01s，并按说话人切换点再切开），最后按时间重叠把
+    每句话归到说话人。speech-lab 还是旧版/离线模型没部署时回退到流式分片
+    （60s 一片推 /api/live），行为与旧版一致；分离关闭/失败时退回全篇 spk:0，
+    不影响识别本身。
     """
     ff = find_ffmpeg()
     if not ff:
         raise RuntimeError("系统缺少 ffmpeg，无法解码音频")
-    sid = uuid.uuid4().hex
-    slice_bytes = 16000 * 2 * 60          # 60 秒一个分片，1.9MB/次
     lines: list = []
+    mode = "流式分片"
+    model_used = local_asr_model()
     t0 = time.time()
     err = ""
+    pcm_path = UPLOAD_DIR / f".local_{uuid.uuid4().hex}.pcm"
+    diar: dict = {"ok": False, "segments": [], "error": "", "model": local_diarize_model()}
     try:
-        proc = subprocess.Popen(
-            [ff, "-hide_banner", "-loglevel", "error", "-i", str(audio_path),
-             "-vn", "-ac", "1", "-ar", "16000", "-f", "s16le", "-"],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        # ffmpeg 的 stderr 必须同时抽走，否则管道写满会把解码卡死
-        errbox: list = []
-
-        def _drain() -> None:
-            try:
-                errbox.append((proc.stderr.read() or b"")[:400])
-            except Exception:  # noqa: BLE001
-                pass
-
-        drain = threading.Thread(target=_drain, daemon=True)
-        drain.start()
-        try:
-            while True:
-                chunk = proc.stdout.read(slice_bytes)
-                if not chunk:
-                    break
-                d = local_asr_post(
-                    f"/api/live?sid={sid}&model={quote(local_asr_model())}",
-                    chunk, timeout=300)
-                lines.extend(d.get("lines") or [])
-        finally:
-            try:
-                proc.stdout.close()
-            except OSError:
-                pass
-            code = proc.wait(timeout=60)
-            drain.join(timeout=3)
-            if code != 0 and not lines:
-                msg = (errbox[0] if errbox else b"").decode("utf-8", "replace")[:200]
-                raise RuntimeError(f"音频解码失败（ffmpeg 退出码 {code}）：{msg}")
-        end = local_asr_post(f"/api/live/end?sid={sid}", b"", timeout=120)
-        lines.extend(end.get("lines") or [])
+        _decode_to_pcm(audio_path, pcm_path)
+        audio_sec = pcm_path.stat().st_size / 32000.0
+        if local_diarize_enabled():
+            diar.update(local_diarize(pcm_path, audio_sec, meeting_id))
+        turns = diar.get("segments") if diar.get("ok") else None
+        off = local_asr_offline(pcm_path, audio_sec, turns)
+        if off["ok"]:
+            lines = off["lines"]
+            mode = "离线整段" + ("+分离切句" if turns else "")
+            model_used = off["model"] or model_used
+        else:
+            lines = _local_stream_lines(pcm_path)
     except Exception as e:  # noqa: BLE001
         err = str(e)
         raise
     finally:
+        try:
+            pcm_path.unlink(missing_ok=True)
+        except OSError:
+            pass
         sec = audio_seconds(audio_path) if not err else 0.0
         log_ai_call("asr", "录音文件识别", provider="local",
-                    model=local_asr_model(), meeting_id=meeting_id, ok=not err,
+                    model=model_used, meeting_id=meeting_id, ok=not err,
                     ms=(time.time() - t0) * 1000, amount=sec, unit="sec",
-                    cost=0.0, detail=err or f"本地识别 {len(lines)} 句")
+                    cost=0.0, detail=err or f"本地识别 {len(lines)} 句（{mode}）")
     if not lines:
         raise RuntimeError("本地识别没有返回任何文字（音频可能全程无人声）")
-    return "\n".join(f"[{_ts_label(a)},{_ts_label(b)},spk:0] {t}"
-                     for a, b, t in lines if str(t).strip())
+    segs = diar.get("segments") or []
+    rows = assign_speakers_to_lines(lines, segs)
+    return "\n".join(f"[{_ts_label(a)},{_ts_label(b)},spk:{k}] {t}"
+                     for a, b, k, t in rows if str(t).strip())
 
 
 def rt_ready() -> tuple:
@@ -2932,10 +3081,14 @@ def process_meeting(meeting_id: str, audio_path: Path) -> None:
         auto: dict = {}
         vp_debug: dict = {}
         if asr_provider("off") == "local":
-            # 本地模型没有说话人分离，整篇只有一个 spk:0，拿去比对等于用「全场混音」
-            # 找一个人，只会认错。这里直接跳过认人，界面按「说话人1」展示。
-            print(f"[voiceprint] {meeting_id} 跳过：整段识别用的是本地模型（无说话人分离）",
-                  flush=True)
+            # 本地整段带说话人分离（1.11.6）后，逐字稿里会有多个 spk，分出 ≥2 人才做认人；
+            # 分离关闭/失败时全篇 spk:0，拿去比对等于用「全场混音」找一个人，只会认错，跳过。
+            off_spks = {s["spk"] for s in parse_transcript_lines(transcript)
+                        if s.get("spk") is not None}
+            if len(off_spks) <= 1:
+                print(f"[voiceprint] {meeting_id} 跳过：本地整段没有分出多个说话人", flush=True)
+            else:
+                auto, vp_debug = auto_identify_speakers(meeting_id, audio_path, owner_uid, transcript)
         else:
             auto, vp_debug = auto_identify_speakers(meeting_id, audio_path, owner_uid, transcript)
         # 不管有没有命中，都把检索过程写进 vp_debug，界面上能说清原因
@@ -4246,6 +4399,8 @@ class Handler(BaseHTTPRequestHandler):
             "off_provider": asr_provider("off"),
             "local_url": local_asr_base(),
             "local_model": local_asr_model(),
+            "local_diarize": local_diarize_enabled(),
+            "local_diarize_model": local_diarize_model(),
             # 只有真的在用本地识别（或已经探过一次）才去探活，避免打开后台白等 4 秒
             "local_health": ({k: v for k, v in local_asr_health().items() if k != "at"}
                              if (_LOCAL_HEALTH["at"] or asr_provider("rt") == "local"
@@ -4272,6 +4427,7 @@ class Handler(BaseHTTPRequestHandler):
                    "VP_THRESHOLD", "VP_PROVIDER", "VP_LOCAL_MODEL", "VP_LOCAL_THRESHOLD",
                    "RT_ENABLED", "TC_RT_ENGINE", "TC_ENGINE", "TC_LANGUAGE",
                    "ASR_RT_PROVIDER", "ASR_OFF_PROVIDER", "ASR_LOCAL_URL", "ASR_LOCAL_MODEL",
+                   "ASR_LOCAL_DIARIZE", "ASR_LOCAL_DIARIZE_MODEL",
                    "LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL",
                    "AI_PRICE_ASR_HOUR", "AI_PRICE_VP_KCALL",
                    "AI_PRICE_LLM_IN", "AI_PRICE_LLM_OUT",
@@ -4299,6 +4455,12 @@ class Handler(BaseHTTPRequestHandler):
         if not patch:
             return self._send_json({"detail": "没有要修改的配置"}, 400)
 
+        if "ASR_LOCAL_DIARIZE" in patch:
+            patch["ASR_LOCAL_DIARIZE"] = (
+                "1" if patch["ASR_LOCAL_DIARIZE"].strip().lower() in _TRUTHY else "0")
+        if "ASR_LOCAL_DIARIZE_MODEL" in patch:
+            patch["ASR_LOCAL_DIARIZE_MODEL"] = (
+                re.sub(r"[^A-Za-z0-9._-]", "", patch["ASR_LOCAL_DIARIZE_MODEL"]) or "campplus")
         if "VP_THRESHOLD" in patch:
             try:
                 thr = float(patch["VP_THRESHOLD"])

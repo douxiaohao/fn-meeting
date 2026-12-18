@@ -616,7 +616,13 @@
               <div class="cfg-field" data-need="lo">
                 <div class="lab">本地模型</div>
                 <input id="cLocalModel" placeholder="paraformer">
-                <div class="hint">paraformer 最准（226MB）；zh-14m 最快（24MB）</div>
+                <div class="hint">实时识别用流式模型：paraformer 最准（226MB）；zh-14m 最快（24MB）。整段识别自动走离线 paraformer（speech-lab 部署后）</div>
+              </div>
+              <div class="cfg-field" data-need="lo">
+                <div class="lab">说话人分离
+                  <label class="cfg-sw" style="margin-left:auto"><input type="checkbox" id="cLocalDiarize"><span class="track"></span></label>
+                </div>
+                <div class="hint">整段走本地时用 campplus 分人（约 0.2 倍音频时长）；关闭后整篇记为「说话人1」</div>
               </div>
               <div class="cfg-field" data-need="lo">
                 <div class="lab">计费</div>
@@ -636,8 +642,9 @@
 
         <div class="cfg-alert" id="cfgAlertSep">
           <span>⚠</span>
-          <span>整段识别走本地时没有说话人分离能力：整篇会记为「说话人1」，也不会自动声纹认人。
-            想保留分人能力就继续用腾讯云。</span>
+          <span>整段识别走本地时，说话人分离由本地 campplus 聚类完成（约 0.2 倍音频时长）：
+            能分出多人，但偶尔会把同一个人拆成两个或把两人并成一个，整体也比腾讯云慢一些。
+            对分人准确度要求高时建议继续用腾讯云。</span>
         </div>
       </div>
 

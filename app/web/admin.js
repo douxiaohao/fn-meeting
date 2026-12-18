@@ -546,6 +546,7 @@ function cfgRefresh() {
   if ($('cLlmModel')) $('cLlmModel').addEventListener('input', cfgRefresh);
   if ($('cPriceAsr')) $('cPriceAsr').addEventListener('input', cfgRefresh);
   if ($('cVpLocalModel')) $('cVpLocalModel').addEventListener('change', cfgRefresh);
+  if ($('cLocalDiarize')) $('cLocalDiarize').addEventListener('change', cfgRefresh);
   if ($('cVpThr')) {
     $('cVpThr').addEventListener('input', () => {
       $('vpThrVal').textContent = (Number($('cVpThr').value) / 100).toFixed(2);
@@ -586,6 +587,7 @@ async function loadCfg() {
   $('cOffProvider').value = c.off_provider === 'local' ? 'local' : 'tencent';
   $('cLocalUrl').value = c.local_url || '';
   $('cLocalModel').value = c.local_model || '';
+  $('cLocalDiarize').checked = c.local_diarize !== false;
   showLocalHealth(c.local_health);
 
   $('cSid').value = '';
@@ -730,6 +732,7 @@ $('saveCfg').onclick = async () => {
   put('ASR_OFF_PROVIDER', $('cOffProvider').value);
   put('ASR_LOCAL_URL', $('cLocalUrl').value.trim());
   put('ASR_LOCAL_MODEL', $('cLocalModel').value.trim());
+  body.ASR_LOCAL_DIARIZE = $('cLocalDiarize').checked ? '1' : '0';
   put('LLM_BASE_URL', $('cLlmUrl').value.trim());
   put('LLM_MODEL', $('cLlmModel').value.trim());
   put('LLM_API_KEY', $('cLlmKey').value.trim());
