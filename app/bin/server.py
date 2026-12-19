@@ -43,7 +43,7 @@ from urllib.error import HTTPError, URLError
 
 # ---------------- 路径与配置 ----------------
 
-VERSION = "1.12.2"
+VERSION = "1.13.0"
 
 APP_PORT = int(os.environ.get("APP_PORT", "12770"))
 WEBROOT = Path(os.environ.get("WEBROOT", "./web")).resolve()
@@ -144,7 +144,9 @@ def load_config() -> dict:
         except Exception:
             pass
     for key in ("TC_SDKAPPID", "TC_SECRETKEY", "TC_API_SECRETID", "TC_API_SECRETKEY",
-                "LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL", "TC_ENGINE", "TC_LANGUAGE",
+                "LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL",
+                "LLM_PROVIDER", "WB_LLM_BASE_URL", "WB_LLM_TOKEN", "WB_LLM_MODEL",
+                "TC_ENGINE", "TC_LANGUAGE",
                 "TC_ASR_HOST", "TC_RT_ENGINE", "VP_THRESHOLD",
                 "VP_PROVIDER", "VP_LOCAL_MODEL", "VP_LOCAL_THRESHOLD",
                 "ASR_RT_PROVIDER", "ASR_OFF_PROVIDER", "ASR_LOCAL_URL", "ASR_LOCAL_MODEL",
@@ -160,6 +162,11 @@ def load_config() -> dict:
             cfg[key] = val
     cfg.setdefault("LLM_BASE_URL", "https://api.deepseek.com/v1")
     cfg.setdefault("LLM_MODEL", "deepseek-chat")
+    # 纪要来源（1.13.0）：api=OpenAI 兼容的云端接口（原路径），workbuddy=NAS 上常驻登录的
+    # WorkBuddy 客户端中继（/api/v1/llm/completions，复用已有会话、不额外产生 API 费用）
+    cfg.setdefault("LLM_PROVIDER", "api")
+    cfg.setdefault("WB_LLM_BASE_URL", "http://127.0.0.1:23882")
+    cfg.setdefault("WB_LLM_MODEL", "deepseek-v4.1-flash")
     cfg.setdefault("TC_ENGINE", "bigmodel")
     cfg.setdefault("TC_LANGUAGE", "zh")
     cfg.setdefault("TC_ASR_HOST", "asr.cloud-rtc.com")
@@ -3857,14 +3864,134 @@ def transcribe_file(audio_path: Path, meeting_id: str = "") -> str:
     return "\n".join(parts).strip()
 
 
+def llm_provider() -> str:
+    """纪要来源：api=云端 OpenAI 兼容接口，workbuddy=WorkBuddy 客户端中继。"""
+    v = str(CFG.get("LLM_PROVIDER", "api") or "api").strip().lower()
+    return "workbuddy" if v in ("workbuddy", "wb") else "api"
+
+
+def wb_llm_token() -> str:
+    return str(CFG.get("WB_LLM_TOKEN", "") or "").strip()
+
+
+def wb_llm_base() -> str:
+    b = str(CFG.get("WB_LLM_BASE_URL", "") or "http://127.0.0.1:23882").strip().rstrip("/")
+    for suf in ("/api/v1/llm/completions", "/api/v1"):
+        if b.endswith(suf):
+            b = b[: -len(suf)]
+            break
+    return b or "http://127.0.0.1:23882"
+
+
+def wb_llm_model() -> str:
+    return str(CFG.get("WB_LLM_MODEL", "") or "deepseek-v4.1-flash").strip() or "deepseek-v4.1-flash"
+
+
+def wb_llm_http(method: str, path: str, payload=None, timeout: int = 120) -> dict:
+    """WorkBuddy 中继（relay.mjs）请求封装：Bearer 令牌 + 可读错误。"""
+    base = wb_llm_base()
+    token = wb_llm_token()
+    if not token:
+        raise RuntimeError("未配置 WorkBuddy 中继令牌（参数配置 → AI 纪要）")
+    url = base + path
+    hdrs = {"Authorization": f"Bearer {token}"}
+    data = None
+    if payload is not None:
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        hdrs["Content-Type"] = "application/json"
+    req = Request(url, data=data, method=method, headers=hdrs)
+    try:
+        with urlopen(req, timeout=timeout) as resp:
+            raw = resp.read()
+    except HTTPError as e:
+        text = e.read().decode("utf-8", "replace")
+        msg = text[:300]
+        try:
+            d = json.loads(text)
+            msg = (d.get("message") or d.get("hint") or d.get("error") or msg) if isinstance(d, dict) else msg
+        except Exception:  # noqa: BLE001
+            pass
+        raise RuntimeError(f"WorkBuddy 接口 HTTP {e.code}：{msg}") from e
+    except URLError as e:
+        raise RuntimeError(f"连不上 WorkBuddy 中继（{url}）：{getattr(e, 'reason', e)}") from e
+    try:
+        return json.loads(raw.decode("utf-8", "replace"))
+    except Exception as e:  # noqa: BLE001
+        raise RuntimeError(f"WorkBuddy 返回不是 JSON：{raw[:200]!r}") from e
+
+
+def wb_llm_chat(system_prompt: str, user_prompt: str, model: str = "",
+                temperature: float = 0.3, timeout: int = 240) -> str:
+    """调 WorkBuddy 中继生成文本。同步返回 {text, success}，无流式、无 usage。"""
+    body = {
+        "userPrompt": user_prompt,
+        "systemPrompt": system_prompt,
+        "model": model or wb_llm_model(),
+        "temperature": temperature,
+    }
+    d = wb_llm_http("POST", "/api/v1/llm/completions", body, timeout=timeout)
+    if not isinstance(d, dict) or not d.get("success") or "text" not in d:
+        msg = ""
+        if isinstance(d, dict):
+            msg = str(d.get("message") or d.get("error") or d)[:200]
+        raise RuntimeError(f"WorkBuddy 生成失败：{msg or str(d)[:200]}")
+    text = str(d.get("text") or "").strip()
+    if not text:
+        raise RuntimeError("WorkBuddy 返回空内容")
+    return text
+
+
+def wb_llm_check() -> dict:
+    """检测 WorkBuddy 中继与网关是否就绪（GET /status，不消耗模型额度）。"""
+    base = wb_llm_base()
+    token = wb_llm_token()
+    out = {"ok": False, "base_url": base, "model": wb_llm_model(),
+           "token_tail": token[-4:] if token else "", "gateway": "", "version": "",
+           "provider": llm_provider(), "configured": bool(token), "error": ""}
+    if not token:
+        out["error"] = "未配置 WorkBuddy 中继令牌"
+        return out
+    try:
+        d = wb_llm_http("GET", "/status", timeout=15)
+        if not isinstance(d, dict) or not d.get("ok"):
+            out["error"] = str((d or {}).get("hint") or (d or {}).get("error") or "WorkBuddy 网关未就绪")
+            return out
+        gw = d.get("gateway") or {}
+        info = ((d.get("info") or {}).get("data") or {}) if isinstance(d.get("info"), dict) else {}
+        out["ok"] = True
+        out["gateway"] = f"127.0.0.1:{gw.get('port')}" if gw.get("port") else ""
+        out["version"] = str(info.get("version") or "")
+    except Exception as e:  # noqa: BLE001
+        out["error"] = str(e)
+    return out
+
+
 def summarize(transcript: str, action: str = "生成纪要",
               prompt: str | None = None, label: str = "会议逐字稿") -> str:
+    sys_prompt = prompt or SUMMARY_PROMPT
+    user_msg = f"{label}：\n{transcript}"
+    t0 = time.time()
+    if llm_provider() == "workbuddy":
+        model = wb_llm_model()
+        try:
+            text = wb_llm_chat(sys_prompt, user_msg, model)
+        except Exception as e:
+            log_ai_call("llm", action, provider="workbuddy", model=model, ok=False,
+                        ms=(time.time() - t0) * 1000, detail=str(e))
+            raise
+        # 中继不回 usage，按中文字数粗估 token，费用记 0（复用本机已登录客户端）
+        in_t = int((len(transcript) + len(sys_prompt)) / 1.5)
+        out_t = int(len(text) / 1.5)
+        note = "WorkBuddy 通道；usage 缺失，token 为估算值"
+        log_ai_call("llm", action, provider="workbuddy", model=model,
+                    ms=(time.time() - t0) * 1000, amount=in_t + out_t, unit="token",
+                    in_tokens=in_t, out_tokens=out_t, cost=0.0, detail=note)
+        return text
     key = CFG.get("LLM_API_KEY", "")
     model = CFG.get("LLM_MODEL", "deepseek-chat")
     if not key:
         raise RuntimeError("未配置 AI 接口 Key")
     base = CFG.get("LLM_BASE_URL", "https://api.deepseek.com/v1").rstrip("/")
-    sys_prompt = prompt or SUMMARY_PROMPT
     body = {
         "model": model,
         "messages": [
@@ -4352,6 +4479,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json(h)
             if path == "/api/asr/qwen/check":
                 return self._send_json(qwen_check())
+            if path == "/api/llm/wb/check":
+                return self._send_json(wb_llm_check())
             if path == "/api/config":
                 return self._get_config()
             if path in ("/admin", "/admin/", "/admin.html"):
@@ -5350,6 +5479,12 @@ class Handler(BaseHTTPRequestHandler):
             "llm_base_url": CFG.get("LLM_BASE_URL", ""),
             "llm_model": CFG.get("LLM_MODEL", ""),
             "llm_configured": bool(llm),
+            "llm_provider": llm_provider(),
+            "wb_llm_base_url": wb_llm_base(),
+            "wb_llm_model": wb_llm_model(),
+            "wb_llm_configured": bool(wb_llm_token()),
+            "wb_llm_token_tail": (wb_llm_token()[-4:] if wb_llm_token() else ""),
+            "llm_active_configured": bool(wb_llm_token() if llm_provider() == "workbuddy" else llm),
             # 费用估算单价（元/小时、元/千次、元/百万 token）
             "ai_price": {
                 "asr_hour": ai_price("ASR_HOUR"),
@@ -5376,6 +5511,7 @@ class Handler(BaseHTTPRequestHandler):
                    "QWEN_API_KEY", "QWEN_BASE_URL", "QWEN_MODEL_OFF", "QWEN_MODEL_RT",
                    "QWEN_DIARIZE", "QWEN_SPEAKER_COUNT", "QWEN_LANGUAGE",
                    "LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL",
+                   "LLM_PROVIDER", "WB_LLM_BASE_URL", "WB_LLM_TOKEN", "WB_LLM_MODEL",
                    "AI_PRICE_ASR_HOUR", "AI_PRICE_VP_KCALL",
                    "AI_PRICE_LLM_IN", "AI_PRICE_LLM_OUT",
                    "AI_PRICE_QWEN_OFF_IN", "AI_PRICE_QWEN_OFF_OUT",
@@ -5478,6 +5614,28 @@ class Handler(BaseHTTPRequestHandler):
         if "LLM_BASE_URL" in patch and not patch["LLM_BASE_URL"].lower().startswith(
                 ("http://", "https://")):
             return self._send_json({"detail": "LLM 接口地址必须以 http:// 或 https:// 开头"}, 400)
+        if "LLM_PROVIDER" in patch:
+            v = patch["LLM_PROVIDER"].strip().lower()
+            if v in ("wb", "workbuddy"):
+                patch["LLM_PROVIDER"] = "workbuddy"
+            elif v in ("", "api", "openai"):
+                patch["LLM_PROVIDER"] = "api"
+            else:
+                return self._send_json({"detail": "纪要来源只能是 api 或 workbuddy"}, 400)
+        if "WB_LLM_BASE_URL" in patch:
+            u = patch["WB_LLM_BASE_URL"].strip().rstrip("/")
+            if not u:
+                patch["WB_LLM_BASE_URL"] = "http://127.0.0.1:23882"
+            elif not u.lower().startswith(("http://", "https://")):
+                return self._send_json({"detail": "WorkBuddy 中继地址必须以 http:// 或 https:// 开头"}, 400)
+            else:
+                patch["WB_LLM_BASE_URL"] = u
+        if "WB_LLM_MODEL" in patch:
+            patch["WB_LLM_MODEL"] = (
+                re.sub(r"[^A-Za-z0-9._:/-]", "", patch["WB_LLM_MODEL"].strip())
+                or "deepseek-v4.1-flash")
+        if "WB_LLM_TOKEN" in patch:
+            patch["WB_LLM_TOKEN"] = patch["WB_LLM_TOKEN"].strip()
         if "TC_SDKAPPID" in patch and not patch["TC_SDKAPPID"].isdigit():
             return self._send_json({"detail": "SDKAppID 应该是纯数字"}, 400)
         for key in ("AI_PRICE_ASR_HOUR", "AI_PRICE_VP_KCALL",

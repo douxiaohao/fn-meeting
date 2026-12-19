@@ -211,6 +211,7 @@
     .cfg-chip i { width: 7px; height: 7px; border-radius: 50%; background: var(--primary); flex: none; }
     .cfg-chip i.local { background: var(--ok); }
     .cfg-chip i.qwen { background: #7c5cff; }
+    .cfg-chip i.wb { background: #0f9d58; }
     .cfg-chip i.none { background: #c9ced6; }
     .cfg-ch { display: flex; align-items: baseline; gap: 10px; margin-bottom: 14px; flex-wrap: wrap; }
     .cfg-ch h3 { margin: 0; font-size: 15px; font-weight: 600; color: var(--text); }
@@ -796,25 +797,60 @@
       <div class="card">
         <div class="cfg-ch">
           <h3>AI 纪要</h3>
-          <span class="desc">OpenAI 兼容接口，与识别链路完全独立</span>
+          <span class="desc">OpenAI 兼容接口或 WorkBuddy 本机通道，与识别链路完全独立</span>
         </div>
-        <div class="cfg-cols">
-          <div class="cfg-col">
+        <div class="cfg-pick">
+          <div class="cfg-pk">
+            <span class="k">纪要来源</span>
+            <div class="cfg-seg" id="segLlm">
+              <button type="button" data-v="api">云端 API</button>
+              <button type="button" data-v="workbuddy">WorkBuddy</button>
+            </div>
+            <select id="cLlmProvider" class="cfg-hidden" tabindex="-1" aria-hidden="true">
+              <option value="api">云端 API</option><option value="workbuddy">WorkBuddy</option>
+            </select>
+          </div>
+        </div>
+        <div class="cfg-cols c3">
+          <div class="cfg-col" id="cfgColLlmApi">
             <div class="cfg-colhead"><span class="nm">云端 API</span>
-              <span class="en">DeepSeek / 百炼 / 任意兼容端点</span><span class="tag">在用</span></div>
+              <span class="en">DeepSeek / 百炼 / 任意兼容端点</span><span class="tag" id="cfgTagLlmApi">在用</span></div>
             <div class="cfg-colbody">
-              <div class="cfg-field">
+              <div class="cfg-field" data-need="llm_api">
                 <div class="lab">接口地址</div>
                 <input id="cLlmUrl" placeholder="https://api.deepseek.com/v1">
               </div>
-              <div class="cfg-field">
+              <div class="cfg-field" data-need="llm_api">
                 <div class="lab">模型名</div>
                 <input id="cLlmModel" placeholder="deepseek-chat">
               </div>
-              <div class="cfg-field">
+              <div class="cfg-field" data-need="llm_api">
                 <div class="lab">API Key</div>
                 <input id="cLlmKey" type="password" placeholder="留空不修改" autocomplete="new-password">
                 <div class="hint" id="hLlmKey"></div>
+              </div>
+            </div>
+          </div>
+          <div class="cfg-col off" id="cfgColLlmWb">
+            <div class="cfg-colhead"><span class="nm">WorkBuddy</span>
+              <span class="en">NAS 客户端中继</span><span class="tag gray" id="cfgTagLlmWb">未使用</span></div>
+            <div class="cfg-colbody">
+              <div class="cfg-field" data-need="llm_wb">
+                <div class="lab">中继地址</div>
+                <input id="cWbLlmUrl" placeholder="http://127.0.0.1:23882">
+              </div>
+              <div class="cfg-field" data-need="llm_wb">
+                <div class="lab">中继令牌</div>
+                <input id="cWbLlmToken" type="password" placeholder="留空不修改" autocomplete="new-password">
+                <div class="hint" id="hWbLlmToken"></div>
+              </div>
+              <div class="cfg-field" data-need="llm_wb">
+                <div class="lab">模型名</div>
+                <input id="cWbLlmModel" placeholder="deepseek-v4.1-flash">
+              </div>
+              <div class="cfg-field" data-need="llm_wb">
+                <button class="btn" id="checkWbLlm" style="padding:6px 12px;font-size:12px">检测 WorkBuddy 通道</button>
+                <div class="hint" id="hWbLlm">还没探测过</div>
               </div>
             </div>
           </div>

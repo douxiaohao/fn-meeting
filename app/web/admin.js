@@ -431,10 +431,12 @@ function cfgProviders() {
   const vp = $('cVpProvider').value === 'local' ? 'local' : 'tencent';
   const qwRt = rtOn && rt === 'qwen';
   const qwOff = off === 'qwen';
+  const llm = $('cLlmProvider').value === 'workbuddy' ? 'workbuddy' : 'api';
   return { rtOn, rt, off, tcRt: rtOn && rt === 'tencent', tcOff: off === 'tencent',
     loRt: rtOn && rt === 'local', loOff: off === 'local',
     qwRt, qwOff, qw: qwRt || qwOff,
-    vp, vpTc: vp === 'tencent', vpLo: vp === 'local' };
+    vp, vpTc: vp === 'tencent', vpLo: vp === 'local',
+    llm, llmApi: llm === 'api', llmWb: llm === 'workbuddy' };
 }
 
 function cfgRefresh() {
@@ -442,7 +444,8 @@ function cfgRefresh() {
   const tc = p.tcRt || p.tcOff;
   const lo = p.loRt || p.loOff;
   const need = { tc: tc, rt: p.tcRt, off: p.tcOff, lo: lo,
-    qw: p.qw, qw_rt: p.qwRt, qw_off: p.qwOff, vp_tc: p.vpTc, vp_lo: p.vpLo };
+    qw: p.qw, qw_rt: p.qwRt, qw_off: p.qwOff, vp_tc: p.vpTc, vp_lo: p.vpLo,
+    llm_api: p.llmApi, llm_wb: p.llmWb };
 
   // 字段级：data-need 声明这一项归谁用（tc 凭证/语言、rt 实时引擎、off 整段引擎、lo 本地、qw Qwen）
   document.querySelectorAll('#tab-config .cfg-field[data-need]').forEach((f) => {
@@ -519,6 +522,20 @@ function cfgRefresh() {
   if ($('cfgVpTcOff')) $('cfgVpTcOff').style.display = p.vpTc ? 'none' : 'block';
   if ($('cfgVpLocalOff')) $('cfgVpLocalOff').style.display = p.vpLo ? 'none' : 'block';
 
+  // AI 纪要来源：云端 API 与 WorkBuddy 互斥
+  if ($('cfgColLlmApi')) $('cfgColLlmApi').classList.toggle('off', !p.llmApi);
+  if ($('cfgColLlmWb')) $('cfgColLlmWb').classList.toggle('off', !p.llmWb);
+  const tagLlmApi = $('cfgTagLlmApi');
+  if (tagLlmApi) {
+    tagLlmApi.textContent = p.llmApi ? '在用' : '未使用';
+    tagLlmApi.className = 'tag' + (p.llmApi ? ' ok' : ' gray');
+  }
+  const tagLlmWb = $('cfgTagLlmWb');
+  if (tagLlmWb) {
+    tagLlmWb.textContent = p.llmWb ? '在用' : '未使用';
+    tagLlmWb.className = 'tag' + (p.llmWb ? ' ok' : ' gray');
+  }
+
   // 费用按 1 小时会议粗算，只做「这么改值不值」的参考
   const perHour = parseFloat($('cPriceAsr').value) || 1.5;
   const qwenCost = (p.qwOff ? 0.1 : 0) + (p.qwRt ? 1.0 : 0);   // 按 token 粗估
@@ -548,7 +565,9 @@ function cfgRefresh() {
       ['声纹', p.vp === 'local'
         ? ('本地 ' + ($('cVpLocalModel') ? $('cVpLocalModel').value : 'wespeaker'))
         : '腾讯云', p.vp === 'local' ? 'local' : ''],
-      ['纪要', ($('cLlmModel').value || '未配置') + '（云端）', ''],
+      ['纪要', (p.llmWb ? ($('cWbLlmModel').value || 'deepseek-v4.1-flash')
+        : ($('cLlmModel').value || '未配置')) + (p.llmWb ? '（WorkBuddy）' : '（云端）'),
+      p.llmWb ? 'wb' : ''],
     ];
     box.innerHTML = rows.map((r) =>
       '<span class="cfg-chip"><i class="' + r[2] + '"></i>' + esc(r[0]) + ' · ' + esc(r[1]) + '</span>'
@@ -570,8 +589,10 @@ function cfgRefresh() {
   bind('segRt', 'cRtProvider');
   bind('segOff', 'cOffProvider');
   bind('segVp', 'cVpProvider');
+  bind('segLlm', 'cLlmProvider');
   if ($('cRtEnabled')) $('cRtEnabled').addEventListener('change', cfgRefresh);
   if ($('cLlmModel')) $('cLlmModel').addEventListener('input', cfgRefresh);
+  if ($('cWbLlmModel')) $('cWbLlmModel').addEventListener('input', cfgRefresh);
   if ($('cPriceAsr')) $('cPriceAsr').addEventListener('input', cfgRefresh);
   if ($('cVpLocalModel')) $('cVpLocalModel').addEventListener('change', cfgRefresh);
   if ($('cLocalDiarize')) $('cLocalDiarize').addEventListener('change', cfgRefresh);
@@ -658,11 +679,18 @@ async function loadCfg() {
   $('vpThrVal').textContent = (vpThr / 100).toFixed(2);
   showVpLocalHealth(c.vp_local_health);
 
+  $('cLlmProvider').value = c.llm_provider === 'workbuddy' ? 'workbuddy' : 'api';
   $('cLlmUrl').value = c.llm_base_url || '';
   $('cLlmModel').value = c.llm_model || '';
   $('cLlmKey').value = '';
   setHint('hLlmKey', c.llm_configured ? '已配置，留空不修改' : '未配置，无法生成纪要',
     c.llm_configured ? 'ok' : 'warn');
+  $('cWbLlmUrl').value = c.wb_llm_base_url || 'http://127.0.0.1:23882';
+  $('cWbLlmModel').value = c.wb_llm_model || 'deepseek-v4.1-flash';
+  $('cWbLlmToken').value = '';
+  setHint('hWbLlmToken', c.wb_llm_configured
+    ? `已配置（尾号 ${c.wb_llm_token_tail || '****'}），留空不修改`
+    : '未配置：WorkBuddy 通道不可用', c.wb_llm_configured ? 'ok' : 'warn');
 
   const pr = c.ai_price || {};
   $('cPriceAsr').value = pr.asr_hour != null ? pr.asr_hour : '';
@@ -796,6 +824,37 @@ $('checkQwen').onclick = async () => {
   }
 };
 
+$('checkWbLlm').onclick = async () => {
+  const btn = $('checkWbLlm');
+  const el = $('hWbLlm');
+  if ($('cWbLlmToken').value.trim()) {
+    el.textContent = '中继令牌还没保存：请先点页面底部「保存配置」，再点检测';
+    el.style.color = 'var(--danger, #c33)';
+    return;
+  }
+  btn.disabled = true;
+  el.textContent = '检测中…';
+  el.style.color = '';
+  try {
+    const h = await api('api/llm/wb/check');
+    if (h.ok) {
+      el.textContent = `WorkBuddy 可用：网关 ${h.gateway || '已连接'}`
+        + (h.version ? ` · 客户端 ${h.version}` : '') + ` · 模型 ${h.model}`;
+      el.style.color = 'var(--ok, #1d9b6c)';
+      toast('WorkBuddy 通道可用');
+    } else {
+      el.textContent = '检测失败：' + (h.error || 'WorkBuddy 不可用');
+      el.style.color = 'var(--danger, #c33)';
+    }
+  } catch (e) {
+    el.textContent = '检测失败：' + e.message;
+    el.style.color = 'var(--danger, #c33)';
+  } finally {
+    btn.disabled = false;
+    cfgRefresh();
+  }
+};
+
 $('saveCfg').onclick = async () => {
   const body = {};
   const put = (k, v) => { if (v) body[k] = v; };
@@ -820,9 +879,14 @@ $('saveCfg').onclick = async () => {
   body.QWEN_DIARIZE = $('cQwenDiarize').checked ? '1' : '0';
   body.QWEN_SPEAKER_COUNT = '0';
   put('QWEN_LANGUAGE', $('cQwenLang').value.trim() || 'auto');
+  // AI 纪要
+  put('LLM_PROVIDER', $('cLlmProvider').value === 'workbuddy' ? 'workbuddy' : 'api');
   put('LLM_BASE_URL', $('cLlmUrl').value.trim());
   put('LLM_MODEL', $('cLlmModel').value.trim());
   put('LLM_API_KEY', $('cLlmKey').value.trim());
+  put('WB_LLM_BASE_URL', $('cWbLlmUrl').value.trim());
+  put('WB_LLM_TOKEN', $('cWbLlmToken').value.trim());
+  put('WB_LLM_MODEL', $('cWbLlmModel').value.trim());
   body.VP_THRESHOLD = $('cThr').value;
   put('VP_PROVIDER', $('cVpProvider').value);
   put('VP_LOCAL_MODEL', $('cVpLocalModel').value);
@@ -848,6 +912,7 @@ $('saveCfg').onclick = async () => {
     $('cSdkKey').value = '';
     $('cSkey').value = '';
     $('cLlmKey').value = '';
+    $('cWbLlmToken').value = '';
     $('cQwenKey').value = '';
     await loadCfg();
     $('cfgMsg').textContent = '已保存：' + (r.updated || []).join('、');
