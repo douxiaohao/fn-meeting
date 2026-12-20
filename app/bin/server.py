@@ -43,7 +43,7 @@ from urllib.error import HTTPError, URLError
 
 # ---------------- 路径与配置 ----------------
 
-VERSION = "1.13.1"
+VERSION = "1.14.0"
 
 APP_PORT = int(os.environ.get("APP_PORT", "12770"))
 WEBROOT = Path(os.environ.get("WEBROOT", "./web")).resolve()
@@ -217,13 +217,15 @@ def rt_enabled() -> bool:
 # 127.0.0.1:8099），本进程只做转发与拼装，不引入任何第三方依赖。
 
 def asr_provider(which: str) -> str:
-    """which: rt=实时识别 / off=整段识别。返回 tencent、local 或 qwen。"""
+    """which: rt=实时识别 / off=整段识别。返回 tencent、local、qwen 或 workbuddy（仅实时）。"""
     key = "ASR_RT_PROVIDER" if which == "rt" else "ASR_OFF_PROVIDER"
     v = str(CFG.get(key, "tencent")).strip().lower()
     if v in ("local", "sherpa", "ondevice"):
         return "local"
     if v in ("qwen", "dashscope", "bailian"):
         return "qwen"
+    if which == "rt" and v in ("workbuddy", "wb"):
+        return "workbuddy"
     return "tencent"
 
 
@@ -893,6 +895,9 @@ _QWEN_LIVE: dict = {}
 _QWEN_LIVE_LOCK = threading.Lock()
 _QWEN_SID_MEETING: dict[str, str] = {}
 _QWEN_RT_LOGGED: dict[str, float] = {}
+# 1.14.0：WorkBuddy 实时识别（容器内 relay 代理云端 WebSocket），按 sid 记活跃会话
+_WB_LIVE_SIDS: set = set()
+_WB_LIVE_LOCK = threading.Lock()
 
 
 def remember_qwen_sid(sid: str, meeting_id: str) -> None:
@@ -1483,6 +1488,13 @@ def rt_ready() -> tuple:
             return False, "未配置 Qwen API Key"
         if not qwen_base_url().startswith(("http://", "https://")):
             return False, "Qwen 接口地址无效"
+        return True, ""
+    if asr_provider("rt") == "workbuddy":
+        if not wb_llm_token():
+            return False, "未配置 WorkBuddy 中继令牌（参数配置 → AI 纪要）"
+        st = wb_asr_status()
+        if not st.get("ok"):
+            return False, "WorkBuddy 语音识别未就绪：" + str(st.get("error") or st.get("hint") or "容器中继未返回就绪")
         return True, ""
     if not (CFG.get("TC_SDKAPPID") or "").strip() or not (CFG.get("TC_SECRETKEY") or "").strip():
         return False, "未配置腾讯云 SDKAppID / SecretKey"
@@ -2776,7 +2788,8 @@ _RT_PROVIDER_LOCK = threading.Lock()
 def remember_rt_provider(meeting_id: str, mode: str) -> None:
     if not meeting_id:
         return
-    real = "local" if mode == "local" else ("qwen" if mode == "qwen" else "tencent")
+    real = ("local" if mode == "local" else ("qwen" if mode == "qwen"
+            else ("workbuddy" if mode == "workbuddy" else "tencent")))
     with _RT_PROVIDER_LOCK:
         _RT_PROVIDER_BY_MEETING[meeting_id] = real
         if len(_RT_PROVIDER_BY_MEETING) > 500:
@@ -2841,6 +2854,30 @@ def gen_rt_ticket() -> dict:
             "model": qwen_model("rt"),
             "engine": "qwen-audio-3.1",
         }
+    if asr_provider("rt") == "workbuddy":
+        if not wb_llm_token():
+            raise RuntimeError("未配置 WorkBuddy 中继令牌（参数配置 → AI 纪要）")
+        sid = uuid.uuid4().hex
+        d = wb_asr_http("POST", f"/api/v1/asr/live/start?sid={sid}", raw=b"", timeout=20)
+        if not isinstance(d, dict) or not d.get("ok"):
+            msg = (d or {}).get("error") if isinstance(d, dict) else ""
+            raise RuntimeError("WorkBuddy 实时识别建连失败：" + str(msg or "中继未返回就绪"))
+        model = str(d.get("model") or "cloud-asr-3")
+        with _WB_LIVE_LOCK:
+            _WB_LIVE_SIDS.add(sid)
+            if len(_WB_LIVE_SIDS) > 500:
+                _WB_LIVE_SIDS.clear()
+        log_ai_call("asr", "实时识别建连", provider="workbuddy",
+                    model=model, amount=0, unit="session",
+                    cost=0.0, detail="WorkBuddy 云端实时识别（容器中继代理 WebSocket）")
+        return {
+            "mode": "workbuddy",
+            "url": "api/asr/live",
+            "sid": sid,
+            "model": model,
+            "engine": "workbuddy-asr",
+        }
+
     appid = (CFG.get("TC_SDKAPPID") or "").strip()
     secret = (CFG.get("TC_SECRETKEY") or "").strip()
     if not appid or not secret:
@@ -3966,6 +4003,93 @@ def wb_llm_check() -> dict:
     return out
 
 
+# ---------------- WorkBuddy 实时语音识别（1.14.0，复用 AI 纪要的 WorkBuddy 中继）----------------
+# 中继（NAS 上 workbuddy-client 容器内的 relay.mjs）在容器里直接连云端
+# wss://www.workbuddy.cn/v2/audio/asr，本应用只往中继推 PCM 分片、取回逐字句子；
+# 登录令牌/续期全在容器内完成，这里只配中继地址与令牌（与 AI 纪要共用 WB_LLM_*）。
+
+WB_ASR_MODEL = "cloud-asr-3"
+_WB_ASR_STATUS = {"at": 0.0, "data": {}}
+
+
+def wb_asr_http(method: str, path: str, raw: bytes | None = None,
+                timeout: int = 20, content_type: str = "application/octet-stream") -> dict:
+    """调 WorkBuddy 中继的语音识别端点：Bearer 令牌 + 原始字节体。"""
+    base = wb_llm_base()
+    token = wb_llm_token()
+    if not token:
+        raise RuntimeError("未配置 WorkBuddy 中继令牌（参数配置 → AI 纪要）")
+    url = base + path
+    hdrs = {"Authorization": f"Bearer {token}"}
+    if raw is not None:
+        hdrs["Content-Type"] = content_type
+    req = Request(url, data=raw, method=method, headers=hdrs)
+    try:
+        with urlopen(req, timeout=timeout) as resp:
+            body = resp.read()
+    except HTTPError as e:
+        text = e.read().decode("utf-8", "replace")
+        msg = text[:300]
+        try:
+            d = json.loads(text)
+            msg = (d.get("error") or d.get("detail") or d.get("msg") or msg) if isinstance(d, dict) else msg
+        except Exception:  # noqa: BLE001
+            pass
+        raise RuntimeError(f"WorkBuddy 语音识别 HTTP {e.code}：{msg}") from e
+    except URLError as e:
+        raise RuntimeError(f"连不上 WorkBuddy 中继（{url}）：{getattr(e, 'reason', e)}") from e
+    try:
+        return json.loads(body.decode("utf-8", "replace"))
+    except Exception as e:  # noqa: BLE001
+        raise RuntimeError(f"WorkBuddy 语音识别返回不是 JSON：{body[:200]!r}") from e
+
+
+def wb_asr_status(force: bool = False, ttl: int = 30) -> dict:
+    """中继的语音识别就绪状态（令牌是否找到/账号/到期时间），结果缓存 ttl 秒。"""
+    now = time.time()
+    if not force and _WB_ASR_STATUS["data"] and now - _WB_ASR_STATUS["at"] < ttl:
+        return _WB_ASR_STATUS["data"]
+    try:
+        d = wb_asr_http("GET", "/api/v1/asr/status", timeout=8)
+    except Exception as e:  # noqa: BLE001
+        d = {"ok": False, "error": str(e)}
+    if not isinstance(d, dict):
+        d = {"ok": False, "error": "WorkBuddy 中继返回格式异常"}
+    if not d.get("ok") and not d.get("error"):
+        d["error"] = str(d.get("hint") or "容器内语音识别未就绪")
+    _WB_ASR_STATUS.update({"at": now, "data": d})
+    return d
+
+
+def wb_asr_check() -> dict:
+    """检测 WorkBuddy 通道：纪要网关 + 语音识别令牌状态（不产生任何模型/识别调用）。"""
+    g = wb_llm_check()
+    st = wb_asr_status(force=True)
+    tf = st.get("token_file_state") if isinstance(st.get("token_file_state"), dict) else {}
+    tok = st.get("token") if isinstance(st.get("token"), dict) else {}
+    asr_ok = bool(st.get("ok"))
+    out = {
+        "ok": bool(g.get("ok") and asr_ok),
+        "base_url": g.get("base_url", ""),
+        "model": g.get("model", ""),
+        "gateway": g.get("gateway", ""),
+        "version": g.get("version", ""),
+        "provider": g.get("provider", ""),
+        "configured": bool(wb_llm_token()),
+        "asr_ok": asr_ok,
+        "asr_model": str(st.get("model") or WB_ASR_MODEL),
+        "asr_uid_tail": str(tf.get("uid_tail") or tok.get("uid_tail") or ""),
+        "asr_nickname": str(tf.get("nickname") or ""),
+        "asr_token_exp": str(tf.get("expires_at") or tok.get("exp") or ""),
+        "asr_refreshable": bool(tf.get("refreshable")),
+        "asr_error": str(st.get("error") or ("" if asr_ok else st.get("hint") or "语音识别未就绪")),
+        "error": "",
+    }
+    if not out["ok"]:
+        out["error"] = str(g.get("error") or out["asr_error"] or "WorkBuddy 通道未就绪")
+    return out
+
+
 def summarize(transcript: str, action: str = "生成纪要",
               prompt: str | None = None, label: str = "会议逐字稿") -> str:
     sys_prompt = prompt or SUMMARY_PROMPT
@@ -4456,7 +4580,8 @@ class Handler(BaseHTTPRequestHandler):
                     "threshold": vp_threshold(),
                     "rt_engine": (local_asr_model() if asr_provider("rt") == "local"
                                   else (qwen_model("rt") if asr_provider("rt") == "qwen"
-                                        else CFG.get("TC_RT_ENGINE", "bigmodel"))),
+                                        else (WB_ASR_MODEL if asr_provider("rt") == "workbuddy"
+                                              else CFG.get("TC_RT_ENGINE", "bigmodel")))),
                 })
             if path == "/api/asr/ticket":
                 try:
@@ -4481,6 +4606,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json(qwen_check())
             if path == "/api/llm/wb/check":
                 return self._send_json(wb_llm_check())
+            if path == "/api/asr/wb/check":
+                return self._send_json(wb_asr_check())
             if path == "/api/config":
                 return self._get_config()
             if path in ("/admin", "/admin/", "/admin.html"):
@@ -5603,8 +5730,14 @@ class Handler(BaseHTTPRequestHandler):
         for key in ("ASR_RT_PROVIDER", "ASR_OFF_PROVIDER"):
             if key in patch:
                 v = patch[key].strip().lower()
-                if v not in ("tencent", "local", "qwen"):
-                    return self._send_json({"detail": "识别来源只能是 tencent、local 或 qwen"}, 400)
+                if v == "wb":
+                    v = "workbuddy"
+                allowed = (("tencent", "local", "qwen", "workbuddy")
+                           if key == "ASR_RT_PROVIDER" else ("tencent", "local", "qwen"))
+                if v not in allowed:
+                    tip = ("实时识别来源只能是 tencent、local、qwen 或 workbuddy"
+                           if key == "ASR_RT_PROVIDER" else "整段识别来源只能是 tencent、local 或 qwen")
+                    return self._send_json({"detail": tip}, 400)
                 patch[key] = v
         if "ASR_LOCAL_URL" in patch and not patch["ASR_LOCAL_URL"].lower().startswith(
                 ("http://", "https://")):
@@ -5708,9 +5841,20 @@ class Handler(BaseHTTPRequestHandler):
             body = self._read_body()
         except ValueError as e:
             return self._send_json({"detail": str(e)}, 413)
-        # 正在跑的 Qwen 会话按 sid 路由（录到一半改配置也不会串通道）
+        # 正在跑的 Qwen / WorkBuddy 会话按 sid 路由（录到一半改配置也不会串通道）
         with _QWEN_LIVE_LOCK:
             is_qwen = sid in _QWEN_LIVE
+        with _WB_LIVE_LOCK:
+            is_wb = sid in _WB_LIVE_SIDS
+        if (is_wb or asr_provider("rt") == "workbuddy") and not is_qwen:
+            try:
+                d = wb_asr_http("POST", f"/api/v1/asr/live/push?sid={quote(sid)}",
+                                raw=body, timeout=30)
+            except Exception as e:  # noqa: BLE001
+                with _WB_LIVE_LOCK:
+                    _WB_LIVE_SIDS.discard(sid)
+                return self._send_json({"detail": str(e)}, 502)
+            return self._send_json(d)
         if is_qwen or asr_provider("rt") == "qwen":
             try:
                 sess = qwen_live_get(sid)
@@ -5744,6 +5888,16 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json({"detail": "缺少 sid"}, 400)
         with _QWEN_LIVE_LOCK:
             is_qwen = sid in _QWEN_LIVE
+        with _WB_LIVE_LOCK:
+            is_wb = sid in _WB_LIVE_SIDS
+            _WB_LIVE_SIDS.discard(sid)
+        if (is_wb or asr_provider("rt") == "workbuddy") and not is_qwen:
+            try:
+                d = wb_asr_http("POST", f"/api/v1/asr/live/end?sid={quote(sid)}",
+                                raw=b"", timeout=20)
+            except Exception as e:  # noqa: BLE001
+                return self._send_json({"ok": False, "detail": str(e), "lines": [], "text": ""}, 502)
+            return self._send_json(d)
         if is_qwen or asr_provider("rt") == "qwen":
             return self._send_json(qwen_live_end(sid))
         try:
@@ -6299,6 +6453,11 @@ class Handler(BaseHTTPRequestHandler):
                             model=local_asr_model(), meeting_id=meeting_id,
                             amount=live_sec, unit="sec", cost=0.0,
                             detail="本地识别，不计费（按会议时长记）")
+            elif rtp == "workbuddy":
+                log_ai_call("asr", "实时识别", provider="workbuddy",
+                            model=WB_ASR_MODEL, meeting_id=meeting_id,
+                            amount=live_sec, unit="sec", cost=0.0,
+                            detail="WorkBuddy 云端实时识别，不计费（按会议时长记）")
             elif rtp == "qwen":
                 # Qwen 实时识别在会话结束时按真实 token 记过账了；只有会话异常中断、
                 # 没走到 /end 时才在这里按音频时长粗估一次，避免漏记

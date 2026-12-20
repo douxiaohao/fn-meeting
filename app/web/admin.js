@@ -425,27 +425,31 @@ function setHint(id, text, cls) {
 
 function cfgProviders() {
   const rtOn = $('cRtEnabled').checked;
-  const asr = (v) => (v === 'local' ? 'local' : (v === 'qwen' ? 'qwen' : 'tencent'));
+  const asr = (v) => (v === 'local' ? 'local'
+    : (v === 'qwen' ? 'qwen' : (v === 'workbuddy' ? 'workbuddy' : 'tencent')));
   const rt = asr($('cRtProvider').value);
   const off = asr($('cOffProvider').value);
   const vp = $('cVpProvider').value === 'local' ? 'local' : 'tencent';
   const qwRt = rtOn && rt === 'qwen';
   const qwOff = off === 'qwen';
+  const wbRt = rtOn && rt === 'workbuddy';
   const llm = $('cLlmProvider').value === 'workbuddy' ? 'workbuddy' : 'api';
   return { rtOn, rt, off, tcRt: rtOn && rt === 'tencent', tcOff: off === 'tencent',
     loRt: rtOn && rt === 'local', loOff: off === 'local',
-    qwRt, qwOff, qw: qwRt || qwOff,
+    qwRt, qwOff, qw: qwRt || qwOff, wbRt,
     vp, vpTc: vp === 'tencent', vpLo: vp === 'local',
-    llm, llmApi: llm === 'api', llmWb: llm === 'workbuddy' };
+    llm, llmApi: llm === 'api', llmWb: llm === 'workbuddy',
+    wb: llm === 'workbuddy' || wbRt };
 }
 
 function cfgRefresh() {
   const p = cfgProviders();
   const tc = p.tcRt || p.tcOff;
   const lo = p.loRt || p.loOff;
+  // WorkBuddy 中继同时服务「纪要」与「实时识别」，任一在用这一列都可编辑
   const need = { tc: tc, rt: p.tcRt, off: p.tcOff, lo: lo,
     qw: p.qw, qw_rt: p.qwRt, qw_off: p.qwOff, vp_tc: p.vpTc, vp_lo: p.vpLo,
-    llm_api: p.llmApi, llm_wb: p.llmWb };
+    llm_api: p.llmApi, llm_wb: p.wb };
 
   // 字段级：data-need 声明这一项归谁用（tc 凭证/语言、rt 实时引擎、off 整段引擎、lo 本地、qw Qwen）
   document.querySelectorAll('#tab-config .cfg-field[data-need]').forEach((f) => {
@@ -525,7 +529,7 @@ function cfgRefresh() {
 
   // AI 纪要来源：云端 API 与 WorkBuddy 互斥
   if ($('cfgColLlmApi')) $('cfgColLlmApi').classList.toggle('off', !p.llmApi);
-  if ($('cfgColLlmWb')) $('cfgColLlmWb').classList.toggle('off', !p.llmWb);
+  if ($('cfgColLlmWb')) $('cfgColLlmWb').classList.toggle('off', !p.wb);
   const tagLlmApi = $('cfgTagLlmApi');
   if (tagLlmApi) {
     tagLlmApi.textContent = p.llmApi ? '在用' : '未使用';
@@ -533,8 +537,10 @@ function cfgRefresh() {
   }
   const tagLlmWb = $('cfgTagLlmWb');
   if (tagLlmWb) {
-    tagLlmWb.textContent = p.llmWb ? '在用' : '未使用';
-    tagLlmWb.className = 'tag' + (p.llmWb ? ' ok' : ' gray');
+    tagLlmWb.textContent = p.wb
+      ? ((p.llmWb && p.wbRt) ? '在用（纪要+实时）' : (p.llmWb ? '在用（纪要）' : '在用（实时）'))
+      : '未使用';
+    tagLlmWb.className = 'tag' + (p.wb ? ' ok' : ' gray');
   }
 
   // 费用按 1 小时会议粗算，只做「这么改值不值」的参考
@@ -553,12 +559,13 @@ function cfgRefresh() {
     const rtName = p.rt === 'local' ? '本地 paraformer'
       : (p.rt === 'qwen'
         ? ('Qwen ' + ($('cQwenModelRt') ? ($('cQwenModelRt').value || 'streaming') : 'streaming'))
-        : '腾讯云 bigmodel');
+        : (p.rt === 'workbuddy' ? 'WorkBuddy cloud-asr-3' : '腾讯云 bigmodel'));
     const offName = p.off === 'local' ? '本地 paraformer'
       : (p.off === 'qwen'
         ? ('Qwen ' + ($('cQwenModelOff') ? ($('cQwenModelOff').value || 'filetrans') : 'filetrans'))
         : '腾讯云 bigmodel');
-    const rtCls = p.rt === 'local' ? 'local' : (p.rt === 'qwen' ? 'qwen' : '');
+    const rtCls = p.rt === 'local' ? 'local'
+      : (p.rt === 'qwen' ? 'qwen' : (p.rt === 'workbuddy' ? 'wb' : ''));
     const offCls = p.off === 'local' ? 'local' : (p.off === 'qwen' ? 'qwen' : '');
     const rows = [
       ['实时上屏', p.rtOn ? rtName : '已关闭', p.rtOn ? rtCls : 'none'],
@@ -635,7 +642,8 @@ async function loadCfg() {
   if (!['bigmodel', '16k_zh'].includes($('cRtEngine').value)) $('cRtEngine').value = 'bigmodel';
   $('cLanguage').value = c.language || 'zh';
 
-  const asrSel = (v) => (v === 'local' ? 'local' : (v === 'qwen' ? 'qwen' : 'tencent'));
+  const asrSel = (v) => (v === 'local' ? 'local'
+    : (v === 'qwen' ? 'qwen' : (v === 'workbuddy' ? 'workbuddy' : 'tencent')));
   $('cRtProvider').value = asrSel(c.rt_provider);
   $('cOffProvider').value = asrSel(c.off_provider);
   $('cLocalUrl').value = c.local_url || '';
@@ -837,14 +845,19 @@ $('checkWbLlm').onclick = async () => {
   el.textContent = '检测中…';
   el.style.color = '';
   try {
-    const h = await api('api/llm/wb/check');
+    const h = await api('api/asr/wb/check');
+    const asrTxt = h.asr_ok
+      ? `实时语音识别可用（${h.asr_model}${h.asr_nickname ? ' · 账号 ' + h.asr_nickname : ''}`
+        + `${h.asr_token_exp ? ' · 令牌至 ' + h.asr_token_exp.slice(0, 10) : ''}）`
+      : '实时语音识别不可用' + (h.asr_error ? '：' + h.asr_error : '');
     if (h.ok) {
       el.textContent = `WorkBuddy 可用：网关 ${h.gateway || '已连接'}`
-        + (h.version ? ` · 客户端 ${h.version}` : '') + ` · 模型 ${h.model}`;
+        + (h.version ? ` · 客户端 ${h.version}` : '') + ` · 纪要模型 ${h.model}`
+        + ` ｜ ${asrTxt}`;
       el.style.color = 'var(--ok, #1d9b6c)';
       toast('WorkBuddy 通道可用');
     } else {
-      el.textContent = '检测失败：' + (h.error || 'WorkBuddy 不可用');
+      el.textContent = '检测失败：' + (h.error || 'WorkBuddy 不可用') + ` ｜ ${asrTxt}`;
       el.style.color = 'var(--danger, #c33)';
     }
   } catch (e) {

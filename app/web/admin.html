@@ -546,9 +546,10 @@
               <button type="button" data-v="tencent">腾讯云</button>
               <button type="button" data-v="local">本地模型</button>
               <button type="button" data-v="qwen">Qwen</button>
+              <button type="button" data-v="workbuddy">WorkBuddy</button>
             </div>
             <select id="cRtProvider" class="cfg-hidden" tabindex="-1" aria-hidden="true">
-              <option value="tencent">腾讯云</option><option value="local">本地模型</option><option value="qwen">Qwen</option>
+              <option value="tencent">腾讯云</option><option value="local">本地模型</option><option value="qwen">Qwen</option><option value="workbuddy">WorkBuddy</option>
             </select>
           </div>
           <div class="cfg-pk">
@@ -833,7 +834,7 @@
           </div>
           <div class="cfg-col off" id="cfgColLlmWb">
             <div class="cfg-colhead"><span class="nm">WorkBuddy</span>
-              <span class="en">NAS 客户端中继</span><span class="tag gray" id="cfgTagLlmWb">未使用</span></div>
+              <span class="en">NAS 客户端中继 · 纪要 / 实时语音识别</span><span class="tag gray" id="cfgTagLlmWb">未使用</span></div>
             <div class="cfg-colbody">
               <div class="cfg-field" data-need="llm_wb">
                 <div class="lab">中继地址</div>
@@ -845,8 +846,9 @@
                 <div class="hint" id="hWbLlmToken"></div>
               </div>
               <div class="cfg-field" data-need="llm_wb">
-                <div class="lab">模型名</div>
+                <div class="lab">纪要模型名</div>
                 <input id="cWbLlmModel" placeholder="deepseek-v4.1-flash">
+                <div class="hint">实时上屏用同一中继的 cloud-asr-3（容器内直连云端，不另配密钥）</div>
               </div>
               <div class="cfg-field" data-need="llm_wb">
                 <button class="btn" id="checkWbLlm" style="padding:6px 12px;font-size:12px">检测 WorkBuddy 通道</button>

@@ -523,6 +523,11 @@ function flushLocal() {
   pumpLocal();
 }
 
+function rtModeName(mode) {
+  return mode === 'local' ? '本地' : (mode === 'qwen' ? 'Qwen'
+    : (mode === 'workbuddy' ? 'WorkBuddy' : '实时'));
+}
+
 function applyLocal(d) {
   if (!d) return;
   (d.lines || []).forEach((x) => {
@@ -550,7 +555,9 @@ async function pumpLocal() {
   } catch (e) {
     rt.busy = false;
     rt.queue = [];
-    rtFail((rt.mode === 'qwen' ? 'Qwen 识别中断：' : '本地识别中断：') + (e && e.message ? e.message : e));
+    rtFail((rt.mode === 'qwen' ? 'Qwen 识别中断：'
+      : (rt.mode === 'workbuddy' ? 'WorkBuddy 识别中断：' : '本地识别中断：'))
+      + (e && e.message ? e.message : e));
     return;
   }
   rt.busy = false;
@@ -580,7 +587,7 @@ function startCapture(ws) {
     if (!pcm.length) return;
     rt.pending.push(pcm);
     rt.pendingLen += pcm.length;
-    if (rt.mode === 'local' || rt.mode === 'qwen') flushLocal();
+    if (rt.mode === 'local' || rt.mode === 'qwen' || rt.mode === 'workbuddy') flushLocal();
     else flushRt(ws);
   };
 
@@ -630,7 +637,7 @@ async function rtStart() {
   if (!ticket || !ticket.url) return false;
 
   // 本地模型 / Qwen：不开 WebSocket，改成把 PCM 分片 POST 回本应用（穿网关最稳）
-  if (ticket.mode === 'local' || ticket.mode === 'qwen') {
+  if (ticket.mode === 'local' || ticket.mode === 'qwen' || ticket.mode === 'workbuddy') {
     rt.mode = ticket.mode;
     rt.sid = ticket.sid || '';
     try {
@@ -706,8 +713,7 @@ function renderRt() {
     .sort((a, b) => a[0] - b[0])
     .map((x) => x[1])
     .filter(Boolean);
-  let html = `<span class="live-dot"></span><span class="rt-tag">${
-    rt.mode === 'local' ? '本地' : (rt.mode === 'qwen' ? 'Qwen' : '实时')}</span>`;
+  let html = `<span class="live-dot"></span><span class="rt-tag">${rtModeName(rt.mode)}</span>`;
   if (!lines.length && !rt.partial) {
     box.innerHTML = html + '<span class="ph">正在听…</span>';
     return;
@@ -733,7 +739,7 @@ function rtFail(msg) {
 async function rtStop() {
   rt.on = false;
   rtStopCapture();
-  if (rt.mode === 'local' || rt.mode === 'qwen') {
+  if (rt.mode === 'local' || rt.mode === 'qwen' || rt.mode === 'workbuddy') {
     const sid = rt.sid;
     rt.sid = '';
     rt.mode = 'tencent';
