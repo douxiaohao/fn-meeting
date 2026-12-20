@@ -277,6 +277,10 @@
     .cfg-field.off input, .cfg-field.off select { background: #f4f5f7; border-style: dashed; }
     .cfg-field.off .hint { color: #c2c7ce; }
     .cfg-field input[type=range] { padding: 0; }
+    .card.cfg-blocked { background: #fafbfc; border-style: dashed; }
+    .card.cfg-blocked .cfg-ch { opacity: .55; }
+    .card.cfg-blocked .cfg-pick { opacity: .55; pointer-events: none; }
+    .card.cfg-blocked .cfg-cols { opacity: .45; }
     .cfg-ph { font-size: 12px; color: #a2a8b1; background: #f6f7f9;
       border: 1px dashed #dde1e6; border-radius: 8px; padding: 12px; line-height: 1.7; }
     .cfg-ph b { color: #7d858f; font-weight: 600; }
@@ -558,9 +562,10 @@
               <button type="button" data-v="tencent">腾讯云</button>
               <button type="button" data-v="local">本地模型</button>
               <button type="button" data-v="qwen">Qwen</button>
+              <button type="button" data-v="workbuddy">WorkBuddy</button>
             </div>
             <select id="cOffProvider" class="cfg-hidden" tabindex="-1" aria-hidden="true">
-              <option value="tencent">腾讯云</option><option value="local">本地模型</option><option value="qwen">Qwen</option>
+              <option value="tencent">腾讯云</option><option value="local">本地模型</option><option value="qwen">Qwen</option><option value="workbuddy">WorkBuddy</option>
             </select>
           </div>
           <div class="cfg-pk-note">实时上屏关掉后不再连流，只在结束后整段识别一次</div>
@@ -625,7 +630,7 @@
                 <input id="cLocalModel" placeholder="paraformer">
                 <div class="hint">实时识别用流式模型：paraformer 最准（226MB）；zh-14m 最快（24MB）。整段识别自动走离线 paraformer（speech-lab 部署后）</div>
               </div>
-              <div class="cfg-field" data-need="lo">
+              <div class="cfg-field" data-need="lo_off">
                 <div class="lab">说话人分离
                   <label class="cfg-sw" style="margin-left:auto"><input type="checkbox" id="cLocalDiarize"><span class="track"></span></label>
                 </div>
@@ -707,12 +712,25 @@
             语言、模型名等以「参数配置 → Qwen」为准。实时上屏走 qwen-audio-3.1-asr-flash-streaming（不支持说话人分离），
             由本应用后端代理 WebSocket，API Key 不会下发到浏览器。</span>
         </div>
+        <div class="cfg-alert" id="cfgAlertWbOff" style="display:none">
+          <span>⚠</span>
+          <span>整段识别走 WorkBuddy（中继 cloud-asr-3 整段接口 /agenttool/v1/asr）时，接口只返回一整段纯文本：
+            <b>没有逐句时间戳，也没有说话人分离</b>，逐字稿按句拆行但不区分说话人（无 spk 标记），
+            声纹自动认人会跳过（提取不出各说话人的声音片段），纪要里也不会按发言人区分。
+            整段的腾讯云引擎、本地模型与 Qwen 参数，以及下方「声纹认人」配置已置灰；
+            中继地址与令牌在下方「AI 纪要 → WorkBuddy」里配置。对分人/溯源要求高时建议继续用本地模型、腾讯云或 Qwen。</span>
+        </div>
       </div>
 
-      <div class="card">
+      <div class="card" id="cardVp">
         <div class="cfg-ch">
           <h3>声纹认人</h3>
           <span class="desc">跨会议自动认人 · 1:N 比对取最高分</span>
+        </div>
+        <div class="cfg-ph" id="cfgVpWbOff" style="display:none;margin-bottom:12px">
+          <b>整段识别当前为 WorkBuddy，声纹自动认人不可用</b><br>
+          WorkBuddy 整段接口只返回纯文本（无时间轴、无说话人分离），提取不出各说话人的声音片段，无法做声纹比对；
+          下方配置已置灰保留，把「整段识别」切回本地模型 / 腾讯云 / Qwen 后自动恢复。
         </div>
         <div class="cfg-pick">
           <div class="cfg-pk">
@@ -834,7 +852,7 @@
           </div>
           <div class="cfg-col off" id="cfgColLlmWb">
             <div class="cfg-colhead"><span class="nm">WorkBuddy</span>
-              <span class="en">NAS 客户端中继 · 纪要 / 实时语音识别</span><span class="tag gray" id="cfgTagLlmWb">未使用</span></div>
+              <span class="en">NAS 客户端中继 · 纪要 / 实时 / 整段语音识别</span><span class="tag gray" id="cfgTagLlmWb">未使用</span></div>
             <div class="cfg-colbody">
               <div class="cfg-field" data-need="llm_wb">
                 <div class="lab">中继地址</div>
@@ -848,7 +866,7 @@
               <div class="cfg-field" data-need="llm_wb">
                 <div class="lab">纪要模型名</div>
                 <input id="cWbLlmModel" placeholder="deepseek-v4.1-flash">
-                <div class="hint">实时上屏用同一中继的 cloud-asr-3（容器内直连云端，不另配密钥）</div>
+                <div class="hint">实时上屏与整段识别用同一中继的 cloud-asr-3（容器内直连云端，不另配密钥）；整段识别无说话人分离</div>
               </div>
               <div class="cfg-field" data-need="llm_wb">
                 <div style="display:flex;gap:8px;flex-wrap:wrap">

@@ -33,6 +33,7 @@ import threading
 import time
 import traceback
 import uuid
+import wave
 import zlib
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -43,7 +44,7 @@ from urllib.error import HTTPError, URLError
 
 # ---------------- 路径与配置 ----------------
 
-VERSION = "1.14.4"
+VERSION = "1.14.5"
 
 APP_PORT = int(os.environ.get("APP_PORT", "12770"))
 WEBROOT = Path(os.environ.get("WEBROOT", "./web")).resolve()
@@ -217,14 +218,14 @@ def rt_enabled() -> bool:
 # 127.0.0.1:8099），本进程只做转发与拼装，不引入任何第三方依赖。
 
 def asr_provider(which: str) -> str:
-    """which: rt=实时识别 / off=整段识别。返回 tencent、local、qwen 或 workbuddy（仅实时）。"""
+    """which: rt=实时识别 / off=整段识别。返回 tencent、local、qwen 或 workbuddy。"""
     key = "ASR_RT_PROVIDER" if which == "rt" else "ASR_OFF_PROVIDER"
     v = str(CFG.get(key, "tencent")).strip().lower()
     if v in ("local", "sherpa", "ondevice"):
         return "local"
     if v in ("qwen", "dashscope", "bailian"):
         return "qwen"
-    if which == "rt" and v in ("workbuddy", "wb"):
+    if v in ("workbuddy", "wb"):
         return "workbuddy"
     return "tencent"
 
@@ -3712,7 +3713,7 @@ def regenerate_report(meeting_id: str) -> bool:
         sm = json.loads(row["speaker_map"] or "{}") or {}
     except Exception:
         sm = {}
-    report = summarize(apply_speaker_names(transcript, sm), action="重写纪要")
+    report = summarize_transcript(transcript, sm, action="重写纪要")
     with db_connect() as conn:
         # AI 重写完就是「机器版」了，人工修改标记要清掉
         conn.execute("UPDATE meetings SET report=?, report_edited_at=0, status='done',"
@@ -3863,6 +3864,8 @@ def transcribe_file(audio_path: Path, meeting_id: str = "") -> str:
         return transcribe_local(audio_path, meeting_id=meeting_id)
     if asr_provider("off") == "qwen":
         return transcribe_qwen(audio_path, meeting_id=meeting_id)
+    if asr_provider("off") == "workbuddy":
+        return transcribe_workbuddy(audio_path, meeting_id=meeting_id)
     chunks = prepare_chunks(audio_path)
     parts = []
     offset = 0
@@ -4009,11 +4012,19 @@ def wb_llm_check() -> dict:
 # 登录令牌/续期全在容器内完成，这里只配中继地址与令牌（与 AI 纪要共用 WB_LLM_*）。
 
 WB_ASR_MODEL = "cloud-asr-3"
+# 1.14.5：整段识别也支持走 WorkBuddy（中继 POST /api/v1/asr → 云端 /agenttool/v1/asr）。
+# 云端整段接口只返回一整段纯文本（没有逐句时间轴、也没有 speaker 字段），所以：
+#   · 逐字稿按句末标点拆行，每行不带 [开始,结束,spk:N] 前缀 → 不分说话人；
+#   · 声纹自动认人在 process_meeting 里跳过（提取不出各说话人的声音片段）。
+# 长音频按 WB_ASR_CHUNK_SECONDS 切成 16k 单声道 WAV 分段依次送识别，再把文本拼回。
+WB_ASR_CHUNK_SECONDS = int(os.environ.get("WB_ASR_CHUNK_SECONDS", "600"))
+_WB_SENT_SPLIT = re.compile(r"(?<=[。！？!?；;])")
 _WB_ASR_STATUS = {"at": 0.0, "data": {}}
 
 
 def wb_asr_http(method: str, path: str, raw: bytes | None = None,
-                timeout: int = 20, content_type: str = "application/octet-stream") -> dict:
+                timeout: int = 20, content_type: str = "application/octet-stream",
+                headers: dict | None = None) -> dict:
     """调 WorkBuddy 中继的语音识别端点：Bearer 令牌 + 原始字节体。"""
     base = wb_llm_base()
     token = wb_llm_token()
@@ -4023,6 +4034,8 @@ def wb_asr_http(method: str, path: str, raw: bytes | None = None,
     hdrs = {"Authorization": f"Bearer {token}"}
     if raw is not None:
         hdrs["Content-Type"] = content_type
+    if headers:
+        hdrs.update(headers)
     req = Request(url, data=raw, method=method, headers=hdrs)
     try:
         with urlopen(req, timeout=timeout) as resp:
@@ -4127,6 +4140,89 @@ def wb_credits_query() -> dict:
     return out
 
 
+def _wb_split_sentences(text: str) -> list[str]:
+    """把 WorkBuddy 返回的整段纯文本按句末标点拆成行（仅排版/校对用，无时间戳）。"""
+    out: list[str] = []
+    for para in (text or "").splitlines():
+        para = para.strip()
+        if not para:
+            continue
+        for part in _WB_SENT_SPLIT.split(para):
+            part = part.strip()
+            if part:
+                out.append(part)
+    return out
+
+
+def transcribe_workbuddy(audio_path: Path, meeting_id: str = "") -> str:
+    """整段识别走 WorkBuddy：ffmpeg 解码成 16k 单声道 PCM，按时间切 WAV 分段，
+    逐段 POST 中继 /api/v1/asr（Bearer 令牌），把返回的纯文本按句拼成逐字稿。
+
+    WorkBuddy 云端整段接口只给整段文本，没有逐句时间戳与说话人分离，
+    所以逐字稿不带 [开始,结束,spk:N] 前缀（parse_transcript_lines 会当成
+    无说话人的普通段），声纹自动认人在 process_meeting 里会被跳过。
+    """
+    t0 = time.time()
+    sec = 0.0
+    err = ""
+    tmp_pcm = UPLOAD_DIR / f".wb_{uuid.uuid4().hex}.pcm"
+    chunk_path = UPLOAD_DIR / f".wb_{uuid.uuid4().hex}.wav"
+    chunk_sec = max(30, WB_ASR_CHUNK_SECONDS)
+    chunks = 0
+    out_lines: list[str] = []
+    try:
+        _decode_to_pcm(audio_path, tmp_pcm)
+        size = tmp_pcm.stat().st_size
+        sec = size / 32000.0
+        step = chunk_sec * 32000
+        total_chunks = max(1, (size + step - 1) // step)
+        with tmp_pcm.open("rb") as fh:
+            idx = 0
+            while True:
+                raw = fh.read(step)
+                if not raw:
+                    break
+                idx += 1
+                with wave.open(str(chunk_path), "wb") as w:
+                    w.setnchannels(1)
+                    w.setsampwidth(2)
+                    w.setframerate(16000)
+                    w.writeframes(raw)
+                d = wb_asr_http(
+                    "POST", "/api/v1/asr", raw=chunk_path.read_bytes(),
+                    timeout=max(180, chunk_sec), content_type="audio/wav",
+                    headers={"X-Audio-Mime": "audio/wav",
+                             "X-Audio-Name": f"chunk{idx:03d}.wav"})
+                if not isinstance(d, dict) or not d.get("ok"):
+                    msg = (d.get("error") if isinstance(d, dict) else "") or "中继未返回识别结果"
+                    raise RuntimeError(f"WorkBuddy 整段识别失败：{msg}")
+                chunks += 1
+                seg_lines = _wb_split_sentences(str(d.get("text") or ""))
+                if not seg_lines:
+                    continue
+                if total_chunks > 1:
+                    out_lines.append(f"[第 {idx} 段]")
+                out_lines.extend(seg_lines)
+    except Exception as e:  # noqa: BLE001
+        err = str(e)
+        raise
+    finally:
+        for p in (tmp_pcm, chunk_path):
+            try:
+                p.unlink(missing_ok=True)
+            except OSError:
+                pass
+        log_ai_call("asr", "录音文件识别", provider="workbuddy",
+                    model=WB_ASR_MODEL, meeting_id=meeting_id, ok=not err,
+                    ms=(time.time() - t0) * 1000, amount=sec if not err else 0.0,
+                    unit="sec", cost=0.0,
+                    detail=err or (f"WorkBuddy 整段识别 {chunks} 段 / {len(out_lines)} 行"
+                                   "（纯文本，无说话人分离）"))
+    if not out_lines:
+        raise RuntimeError("WorkBuddy 整段识别没有返回任何文字（音频可能全程无人声）")
+    return "\n".join(out_lines)
+
+
 def summarize(transcript: str, action: str = "生成纪要",
               prompt: str | None = None, label: str = "会议逐字稿") -> str:
     sys_prompt = prompt or SUMMARY_PROMPT
@@ -4194,7 +4290,35 @@ def summarize_by_source(text: str, source: str, action: str = "生成纪要") ->
     """按来源选提示词：文本导入的原文不是时间轴逐字稿，要用另一套提示。"""
     if norm_source(source) == "text":
         return summarize(text, action=action, prompt=TEXT_PROMPT, label="导入原文")
-    return summarize(text, action=action)
+    return summarize_transcript(text, action=action)
+
+
+# 1.14.5：逐字稿里没有 [开始,结束,spk:N] 标记时（WorkBuddy 整段识别只有纯文本、
+# 无时间轴无说话人分离）改用这套提示词，否则模型会因「不是带时间轴的逐字稿」拒绝整理。
+PLAIN_TRANSCRIPT_PROMPT = (
+    "请把以下会议转写文本整理成结构化会议纪要，严格按这五部分输出，用 Markdown 标题分节："
+    "1) 会议主题；2) 讨论要点；3) 达成的结论；4) 待办事项（每条含负责人和截止时间，"
+    "原文没提就写「未指定」）；5) 未决问题。保留原文中的数字、金额、日期和专有名词，"
+    "不要编造内容。"
+    "注意：这份转写是纯文本，没有逐句时间戳，也没有说话人分离或发言人标记；"
+    "请直接按文字内容整理，不要因为没有时间轴/发言人标记而拒绝或要求补充，"
+    "也不要臆测每句话是谁说的（待办负责人只写原文明确提到的）。"
+)
+
+
+def _has_spk_segments(transcript: str) -> bool:
+    return bool(re.search(r"\[\d+:\d+(?:\.\d+)?,\d+:\d+(?:\.\d+)?,\s*spk:\d+\]",
+                          transcript or ""))
+
+
+def summarize_transcript(transcript: str, speaker_map: dict | None = None,
+                         action: str = "生成纪要") -> str:
+    """逐字稿 → 纪要：有 [开始,结束,spk:N] 分段时走默认提示词；纯文本走 PLAIN_TRANSCRIPT_PROMPT。"""
+    text = apply_speaker_names(transcript, speaker_map or {})
+    if _has_spk_segments(transcript):
+        return summarize(text, action=action)
+    return summarize(text, action=action, prompt=PLAIN_TRANSCRIPT_PROMPT,
+                     label="会议逐字稿（纯文本，无说话人分离）")
 
 
 # ---------------- 音频合并（分段录音 → 完整文件）----------------
@@ -4281,7 +4405,18 @@ def process_meeting(meeting_id: str, audio_path: Path) -> None:
         auto: dict = {}
         vp_debug: dict = {}
         off_provider = asr_provider("off")
-        if off_provider in ("local", "qwen"):
+        if off_provider == "workbuddy":
+            # 1.14.5：WorkBuddy 整段识别只返回纯文本（无时间轴、无说话人分离），
+            # 逐字稿里没有 spk 分段，提取不出各说话人的声音片段 → 跳过自动认人，
+            # 并在界面上说明（仍可手动重新识别声纹）。
+            vp_debug = {
+                "provider": vp_provider(),
+                "group": group_id_for_user(owner_uid),
+                "pool": 0, "calls": 0, "scores": {}, "error": "",
+                "skip": "WorkBuddy 整段识别不做说话人分离（纯文本、无时间轴），本次未自动认人",
+            }
+            print(f"[voiceprint] {meeting_id} 跳过：整段识别来源为 WorkBuddy，无说话人分离", flush=True)
+        elif off_provider in ("local", "qwen"):
             # 1.11.7：按「分离是否成功」决定要不要认人，而不是看逐字稿里有几个 spk。
             # 分离成功时哪怕只有 1 个说话人（单人会议/自己试音）也照常比对；
             # 分离被用户关掉时和 1.11.5 一致（整篇 spk:0）也照常比对；
@@ -4321,7 +4456,7 @@ def process_meeting(meeting_id: str, audio_path: Path) -> None:
             set_status("UPDATE meetings SET vp_debug=? WHERE id=?",
                        (json.dumps(vp_debug, ensure_ascii=False), meeting_id))
 
-        report = summarize(apply_speaker_names(transcript, speaker_map))
+        report = summarize_transcript(transcript, speaker_map)
         set_status("UPDATE meetings SET report=?, report_edited_at=0, status='done'"
                    " WHERE id=?", (report, meeting_id))
 
@@ -5771,11 +5906,11 @@ class Handler(BaseHTTPRequestHandler):
                 v = patch[key].strip().lower()
                 if v == "wb":
                     v = "workbuddy"
-                allowed = (("tencent", "local", "qwen", "workbuddy")
-                           if key == "ASR_RT_PROVIDER" else ("tencent", "local", "qwen"))
+                allowed = ("tencent", "local", "qwen", "workbuddy")
                 if v not in allowed:
                     tip = ("实时识别来源只能是 tencent、local、qwen 或 workbuddy"
-                           if key == "ASR_RT_PROVIDER" else "整段识别来源只能是 tencent、local 或 qwen")
+                           if key == "ASR_RT_PROVIDER"
+                           else "整段识别来源只能是 tencent、local、qwen 或 workbuddy")
                     return self._send_json({"detail": tip}, 400)
                 patch[key] = v
         if "ASR_LOCAL_URL" in patch and not patch["ASR_LOCAL_URL"].lower().startswith(

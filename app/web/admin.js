@@ -433,25 +433,26 @@ function cfgProviders() {
   const qwRt = rtOn && rt === 'qwen';
   const qwOff = off === 'qwen';
   const wbRt = rtOn && rt === 'workbuddy';
+  const wbOff = off === 'workbuddy';
   const llm = $('cLlmProvider').value === 'workbuddy' ? 'workbuddy' : 'api';
   return { rtOn, rt, off, tcRt: rtOn && rt === 'tencent', tcOff: off === 'tencent',
     loRt: rtOn && rt === 'local', loOff: off === 'local',
-    qwRt, qwOff, qw: qwRt || qwOff, wbRt,
+    qwRt, qwOff, qw: qwRt || qwOff, wbRt, wbOff,
     vp, vpTc: vp === 'tencent', vpLo: vp === 'local',
     llm, llmApi: llm === 'api', llmWb: llm === 'workbuddy',
-    wb: llm === 'workbuddy' || wbRt };
+    wb: llm === 'workbuddy' || wbRt || wbOff };
 }
 
 function cfgRefresh() {
   const p = cfgProviders();
   const tc = p.tcRt || p.tcOff;
   const lo = p.loRt || p.loOff;
-  // WorkBuddy 中继同时服务「纪要」与「实时识别」，任一在用这一列都可编辑
-  const need = { tc: tc, rt: p.tcRt, off: p.tcOff, lo: lo,
+  // WorkBuddy 中继同时服务「纪要 / 实时识别 / 整段识别」，任一在用这一列都可编辑
+  const need = { tc: tc, rt: p.tcRt, off: p.tcOff, lo: lo, lo_off: p.loOff,
     qw: p.qw, qw_rt: p.qwRt, qw_off: p.qwOff, vp_tc: p.vpTc, vp_lo: p.vpLo,
     llm_api: p.llmApi, llm_wb: p.wb };
 
-  // 字段级：data-need 声明这一项归谁用（tc 凭证/语言、rt 实时引擎、off 整段引擎、lo 本地、qw Qwen）
+  // 字段级：data-need 声明这一项归谁用（tc 凭证/语言、rt 实时引擎、off 整段引擎、lo 本地、lo_off 本地说话人分离、qw Qwen）
   document.querySelectorAll('#tab-config .cfg-field[data-need]').forEach((f) => {
     const on = !!need[f.dataset.need];
     f.classList.toggle('off', !on);
@@ -460,16 +461,31 @@ function cfgRefresh() {
     });
   });
 
+  // 整段识别走 WorkBuddy：无说话人分离 → 声纹认人卡片整体置灰（配置保留，切回自动恢复）
+  const vpBlocked = p.off === 'workbuddy';
+  const vpCard = $('cardVp');
+  if (vpCard) {
+    vpCard.classList.toggle('cfg-blocked', vpBlocked);
+    vpCard.querySelectorAll('.cfg-field[data-need]').forEach((f) => {
+      const on = !f.classList.contains('off');
+      f.querySelectorAll('input,select,button').forEach((el) => {
+        el.disabled = vpBlocked ? true : (el.dataset.ro !== undefined ? true : !on);
+      });
+    });
+  }
+  if ($('cfgVpWbOff')) $('cfgVpWbOff').style.display = vpBlocked ? 'block' : 'none';
+
   // 分段选择器：实时关掉时整条禁用，不能还让人选来源
   [['segRt', p.rtOn ? p.rt : null], ['segOff', p.off], ['segVp', p.vp],
     ['segLlm', p.llm]].forEach((pair) => {
     const seg = $(pair[0]);
     if (!seg) return;
     const v = pair[1];
-    seg.classList.toggle('off', v === null);
+    const locked = (pair[0] === 'segVp' && vpBlocked);
+    seg.classList.toggle('off', v === null || locked);
     seg.querySelectorAll('button').forEach((b) => {
       b.classList.toggle('on', b.dataset.v === v);
-      b.disabled = (v === null);
+      b.disabled = (v === null) || locked;
     });
   });
 
@@ -508,6 +524,7 @@ function cfgRefresh() {
   if ($('cfgQwenOff')) $('cfgQwenOff').style.display = p.qw ? 'none' : 'block';
   if ($('cfgAlertSep')) $('cfgAlertSep').style.display = p.off === 'local' ? 'flex' : 'none';
   if ($('cfgAlertSepQwen')) $('cfgAlertSepQwen').style.display = p.off === 'qwen' ? 'flex' : 'none';
+  if ($('cfgAlertWbOff')) $('cfgAlertWbOff').style.display = p.off === 'workbuddy' ? 'flex' : 'none';
 
   // 声纹认人：选腾讯云则本地列整列灰，反之亦然
   const colVpTc = $('cfgColVpTc');
@@ -537,9 +554,11 @@ function cfgRefresh() {
   }
   const tagLlmWb = $('cfgTagLlmWb');
   if (tagLlmWb) {
-    tagLlmWb.textContent = p.wb
-      ? ((p.llmWb && p.wbRt) ? '在用（纪要+实时）' : (p.llmWb ? '在用（纪要）' : '在用（实时）'))
-      : '未使用';
+    const wbUses = [];
+    if (p.llmWb) wbUses.push('纪要');
+    if (p.wbRt) wbUses.push('实时');
+    if (p.wbOff) wbUses.push('整段');
+    tagLlmWb.textContent = p.wb ? ('在用（' + wbUses.join('+') + '）') : '未使用';
     tagLlmWb.className = 'tag' + (p.wb ? ' ok' : ' gray');
   }
 
@@ -563,10 +582,11 @@ function cfgRefresh() {
     const offName = p.off === 'local' ? '本地 paraformer'
       : (p.off === 'qwen'
         ? ('Qwen ' + ($('cQwenModelOff') ? ($('cQwenModelOff').value || 'filetrans') : 'filetrans'))
-        : '腾讯云 bigmodel');
+        : (p.off === 'workbuddy' ? 'WorkBuddy cloud-asr-3' : '腾讯云 bigmodel'));
     const rtCls = p.rt === 'local' ? 'local'
       : (p.rt === 'qwen' ? 'qwen' : (p.rt === 'workbuddy' ? 'wb' : ''));
-    const offCls = p.off === 'local' ? 'local' : (p.off === 'qwen' ? 'qwen' : '');
+    const offCls = p.off === 'local' ? 'local'
+      : (p.off === 'qwen' ? 'qwen' : (p.off === 'workbuddy' ? 'wb' : ''));
     const rows = [
       ['实时上屏', p.rtOn ? rtName : '已关闭', p.rtOn ? rtCls : 'none'],
       ['整段识别', offName, offCls],
