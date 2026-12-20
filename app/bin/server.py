@@ -43,7 +43,7 @@ from urllib.error import HTTPError, URLError
 
 # ---------------- 路径与配置 ----------------
 
-VERSION = "1.14.3"
+VERSION = "1.14.4"
 
 APP_PORT = int(os.environ.get("APP_PORT", "12770"))
 WEBROOT = Path(os.environ.get("WEBROOT", "./web")).resolve()
@@ -4090,6 +4090,43 @@ def wb_asr_check() -> dict:
     return out
 
 
+def wb_credits_query() -> dict:
+    """查询 WorkBuddy 中继登录账号（容器内乌托小邦）的积分余额；只读，不触发签到/派猫。"""
+    out = {
+        "ok": False, "total": None, "subscription": "", "is_paid_user": False,
+        "groups": [], "packages": 0, "nickname": "", "uid_tail": "", "error": "",
+    }
+    try:
+        d = wb_llm_http("GET", "/api/v1/rewards/credits", timeout=15)
+    except Exception as e:  # noqa: BLE001
+        out["error"] = str(e)
+        return out
+    if not isinstance(d, dict):
+        out["error"] = "WorkBuddy 中继返回格式异常"
+        return out
+    acc = d.get("account") if isinstance(d.get("account"), dict) else {}
+    out["nickname"] = str(acc.get("nickname") or "")
+    out["uid_tail"] = str(acc.get("uid_tail") or "")
+    if not d.get("ok"):
+        out["error"] = str(d.get("error") or d.get("hint") or "WorkBuddy 积分查询失败")
+        return out
+    cr = d.get("credits") if isinstance(d.get("credits"), dict) else {}
+    out["ok"] = True
+    out["total"] = cr.get("total")
+    out["subscription"] = str(cr.get("subscription") or "")
+    out["is_paid_user"] = bool(cr.get("is_paid_user"))
+    out["groups"] = [
+        {"name": str(g.get("name") or ""), "remain": g.get("remain", 0), "total": g.get("total", 0)}
+        for g in (cr.get("groups") or [])
+        if isinstance(g, dict) and (g.get("remain") or 0) > 0
+    ]
+    out["packages"] = len([
+        p for p in (cr.get("packages") or [])
+        if isinstance(p, dict) and (p.get("remain") or 0) > 0
+    ])
+    return out
+
+
 def summarize(transcript: str, action: str = "生成纪要",
               prompt: str | None = None, label: str = "会议逐字稿") -> str:
     sys_prompt = prompt or SUMMARY_PROMPT
@@ -4608,6 +4645,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json(wb_llm_check())
             if path == "/api/asr/wb/check":
                 return self._send_json(wb_asr_check())
+            if path == "/api/asr/wb/credits":
+                return self._send_json(wb_credits_query())
             if path == "/api/config":
                 return self._get_config()
             if path in ("/admin", "/admin/", "/admin.html"):

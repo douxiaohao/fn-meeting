@@ -869,6 +869,42 @@ $('checkWbLlm').onclick = async () => {
   }
 };
 
+$('checkWbCredits').onclick = async () => {
+  const btn = $('checkWbCredits');
+  const el = $('hWbCredits');
+  if ($('cWbLlmToken').value.trim()) {
+    el.style.display = '';
+    el.textContent = '中继令牌还没保存：请先点页面底部「保存配置」，再查询';
+    el.style.color = 'var(--danger, #c33)';
+    return;
+  }
+  btn.disabled = true;
+  el.style.display = '';
+  el.textContent = '查询中…';
+  el.style.color = '';
+  try {
+    const h = await api('api/asr/wb/credits');
+    if (h.ok) {
+      const fmt = (n) => Number(n || 0).toLocaleString('zh-CN', { maximumFractionDigits: 2 });
+      const groups = (h.groups || []).filter(g => Number(g.remain) > 0)
+        .map(g => `${g.name} ${fmt(g.remain)}`).join(' / ');
+      el.textContent = `${h.nickname || 'WorkBuddy'} 剩余积分 ${fmt(h.total)}`
+        + (h.subscription ? `（${h.subscription}${h.is_paid_user ? ' · 付费' : ''}）` : '')
+        + (groups ? ` ｜ ${groups}` : '');
+      el.style.color = 'var(--ok, #1d9b6c)';
+      toast('积分查询成功');
+    } else {
+      el.textContent = '积分查询失败：' + (h.error || '未知错误');
+      el.style.color = 'var(--danger, #c33)';
+    }
+  } catch (e) {
+    el.textContent = '积分查询失败：' + e.message;
+    el.style.color = 'var(--danger, #c33)';
+  } finally {
+    btn.disabled = false;
+  }
+};
+
 $('saveCfg').onclick = async () => {
   const body = {};
   const put = (k, v) => { if (v) body[k] = v; };

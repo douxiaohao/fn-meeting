@@ -851,8 +851,12 @@
                 <div class="hint">实时上屏用同一中继的 cloud-asr-3（容器内直连云端，不另配密钥）</div>
               </div>
               <div class="cfg-field" data-need="llm_wb">
-                <button class="btn" id="checkWbLlm" style="padding:6px 12px;font-size:12px">检测 WorkBuddy 通道</button>
+                <div style="display:flex;gap:8px;flex-wrap:wrap">
+                  <button class="btn" id="checkWbLlm" style="padding:6px 12px;font-size:12px">检测 WorkBuddy 通道</button>
+                  <button class="btn" id="checkWbCredits" style="padding:6px 12px;font-size:12px">查询积分</button>
+                </div>
                 <div class="hint" id="hWbLlm">还没探测过</div>
+                <div class="hint" id="hWbCredits" style="display:none"></div>
               </div>
             </div>
           </div>
