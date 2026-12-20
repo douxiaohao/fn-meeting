@@ -46,7 +46,7 @@ from urllib.error import HTTPError, URLError
 
 # ---------------- 路径与配置 ----------------
 
-VERSION = "1.14.6"
+VERSION = "1.15.0"
 
 APP_PORT = int(os.environ.get("APP_PORT", "12770"))
 WEBROOT = Path(os.environ.get("WEBROOT", "./web")).resolve()
@@ -4658,6 +4658,40 @@ def parse_transcript_lines(transcript: str):
     return out
 
 
+_LOG_TS_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:[,.]\d+)?)\s*-?\s*(.*)$")
+_LOG_LV_RE = re.compile(r"\b(ERROR|CRITICAL|FATAL|WARN(?:ING)?|INFO|DEBUG)\b")
+
+
+def parse_log_line(line: str) -> dict:
+    """把一行日志粗分成 时间 / 级别 / 正文，供管理后台「运行日志」页展示与筛选。"""
+    raw = line.rstrip("\r\n")
+    ts, body = "", raw
+    m = _LOG_TS_RE.match(raw)
+    if m:
+        ts = m.group(1).replace("T", " ")
+        body = m.group(2)
+    lm = _LOG_LV_RE.search(body)
+    if lm:
+        word = lm.group(1)
+        if word in ("ERROR", "CRITICAL", "FATAL"):
+            lv = "ERROR"
+        elif word.startswith("WARN"):
+            lv = "WARN"
+        elif word == "DEBUG":
+            lv = "DEBUG"
+        else:
+            lv = "INFO"
+        if lm.start() <= 1:   # 级别词就在正文开头，去掉避免与左侧级别列重复
+            body = (body[:lm.start()] + body[lm.end():]).lstrip()
+    elif raw.startswith("Traceback") or "Traceback (most recent call last)" in body:
+        lv = "ERROR"
+    else:
+        lv = "INFO"
+    if len(body) > 600:
+        body = body[:600] + "…"
+    return {"t": ts, "lv": lv, "m": body}
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "fn-meeting/1.1"
     protocol_version = "HTTP/1.1"
@@ -4848,6 +4882,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._admin_ai_calls(query)
             if path == "/api/admin/ai-calls/titles":
                 return self._admin_ai_call_titles()
+            if path == "/api/admin/logs":
+                return self._admin_logs(query)
             if path == "/api/tmeet/status":
                 return self._tmeet_status()
             if path == "/api/tmeet/login-status":
@@ -5673,6 +5709,38 @@ class Handler(BaseHTTPRequestHandler):
                 " FROM meetings m LEFT JOIN ai_calls a ON a.meeting_id=m.id"
                 " GROUP BY m.id ORDER BY m.created_at DESC, m.id DESC LIMIT 2000").fetchall()
         return self._send_json({"items": [dict(r) for r in rows]})
+
+    def _admin_logs(self, query):
+        """运行日志：只读读取 server.log（服务输出）或 info.log（启动脚本启停记录）末尾若干行。"""
+        if not self._require_admin():
+            return
+        fname = (query.get("file") or ["server.log"])[0]
+        if fname not in ("server.log", "info.log"):
+            return self._send_json({"detail": "只支持 server.log 与 info.log"}, 400)
+        try:
+            n = int((query.get("lines") or ["300"])[0])
+        except Exception:
+            n = 300
+        n = max(20, min(1000, n))
+        if fname == "server.log":
+            path = DATA_DIR / "logs" / "server.log"
+        else:
+            app_var = (os.environ.get("APP_VAR") or "").strip() or str(DATA_DIR.parent)
+            path = Path(app_var) / "info.log"
+        if not path.exists():
+            return self._send_json({"ok": True, "file": fname, "path": str(path),
+                                    "exists": False, "size": 0, "mtime": None, "lines": []})
+        st = path.stat()
+        start = max(0, st.st_size - 256 * 1024)
+        with open(path, "rb") as f:
+            f.seek(start)
+            data = f.read()
+        raw = data.decode("utf-8", "replace").splitlines()
+        if start > 0 and raw:
+            raw = raw[1:]   # 从中间开始读时第一行可能被截断，丢掉
+        lines = [parse_log_line(x) for x in raw[-n:]]
+        return self._send_json({"ok": True, "file": fname, "path": str(path), "exists": True,
+                                "size": st.st_size, "mtime": st.st_mtime, "lines": lines})
 
     def _admin_delete_speaker(self):
         """删除声纹：带 id 删单份模版，带 name 删整组（同名所有模版）。

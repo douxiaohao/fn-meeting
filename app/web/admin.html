@@ -297,6 +297,115 @@
       border: 1px solid var(--border); border-radius: 12px;
       box-shadow: 0 -6px 20px rgba(20,30,50,.06); }
     .cfg-foot .msg { font-size: 12px; color: var(--muted); flex: 1; min-width: 180px; }
+
+    /* ---------- 参数配置（B 方案）：左侧常驻导航 + 右侧单分区编辑 ---------- */
+    .cfg-shell { display: grid; grid-template-columns: 232px minmax(0, 1fr); gap: 16px; align-items: start; }
+    .cfg-sidenav { position: sticky; top: 14px; background: #fff; border: 1px solid var(--border);
+      border-radius: 12px; padding: 14px 12px; }
+    .cfg-nav-title { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted);
+      margin: 0 4px 8px; }
+    .cfg-nav-title .tip { margin-left: auto; font-size: 10px; color: #a2a8b1; font-weight: 400; }
+    .cfg-chain { display: flex; flex-direction: column; gap: 5px; }
+    .cfg-chain-row { display: flex; align-items: center; gap: 7px; font-size: 12px; color: #3a4350;
+      padding: 4px; min-width: 0; }
+    .cfg-chain-row .k { flex: none; width: 42px; color: var(--muted); }
+    .cfg-chain-row img { flex: none; width: 15px; height: 15px; border-radius: 3px; }
+    .cfg-chain-row b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .cfg-chain-row.off b { color: #9aa1ab; font-weight: 500; }
+    .cfg-chain-row .warn { color: #c0902a; font-weight: 500; }
+    .cfg-nav-sep { border-top: 1px solid #f0f1f3; margin: 12px 0; }
+    .cfg-nav { display: flex; flex-direction: column; gap: 2px; }
+    .cfg-nav-item { display: flex; align-items: center; gap: 8px; width: 100%; padding: 9px 10px;
+      border: 0; border-radius: 8px; background: transparent; font: inherit; font-size: 13px;
+      color: #3a4350; cursor: pointer; text-align: left; }
+    .cfg-nav-item:hover { background: #f5f7fa; }
+    .cfg-nav-item.on { background: #e8f0fe; color: var(--primary); font-weight: 600; }
+    .cfg-nav-item .nm { flex: 1; }
+    .cfg-nav-item .st { display: inline-flex; align-items: center; gap: 4px; font-size: 10.5px;
+      color: var(--muted); white-space: nowrap; }
+    .cfg-nav-item .st img { width: 13px; height: 13px; border-radius: 3px; }
+    .cfg-nav-item.on .st { color: #4b7bc9; }
+    .cfg-nav-item.blocked .st { color: #c0902a; }
+    .cfg-content { min-width: 0; }
+    .cfg-panel-head { display: flex; align-items: flex-start; gap: 10px; margin-bottom: 14px; }
+    .cfg-panel-head h3 { margin: 0; font-size: 15px; font-weight: 600; color: var(--text);
+      display: flex; align-items: center; gap: 8px; }
+    .cfg-panel-head .desc { display: block; margin-top: 3px; font-size: 12px; color: var(--muted); }
+    .cfg-panel-head .right { margin-left: auto; display: flex; align-items: center; gap: 10px; flex: none; }
+    .prov-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+    .prov-grid.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .prov-grid.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    @media (max-width: 980px) { .prov-grid, .prov-grid.three { grid-template-columns: 1fr 1fr; } }
+    @media (max-width: 560px) { .prov-grid, .prov-grid.three, .prov-grid.two { grid-template-columns: 1fr; } }
+    .prov { position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 3px;
+      border: 1.5px solid var(--border); border-radius: 10px; background: #fff;
+      padding: 11px 12px 10px; cursor: pointer; text-align: left; font: inherit;
+      transition: border-color .15s, background .15s, box-shadow .15s; }
+    .prov:hover { border-color: #bcd0f2; }
+    .prov .top { display: flex; align-items: center; gap: 7px; }
+    .prov .ico { width: 18px; height: 18px; border-radius: 4px; flex: none; }
+    .prov .nm { font-size: 13px; font-weight: 600; color: var(--text); }
+    .prov .feat { font-size: 11px; color: var(--muted); line-height: 1.45; }
+    .prov .no { position: absolute; top: 8px; right: 9px; font-size: 10px; color: #9aa1ab; }
+    .prov.on { border-color: var(--primary); background: #f3f8ff;
+      box-shadow: 0 0 0 3px rgba(26,115,232,.10); }
+    .prov.on::after { content: "✓"; position: absolute; top: 7px; right: 9px; width: 16px; height: 16px;
+      border-radius: 50%; background: var(--primary); color: #fff; font-size: 10px;
+      display: flex; align-items: center; justify-content: center; font-weight: 700; }
+    .prov:disabled { opacity: .45; cursor: not-allowed; background: #fafbfc; }
+    .prov:disabled:hover { border-color: var(--border); }
+    .cfg-params { margin-top: 12px; background: #fafbfc; border: 1px solid #eef1f5;
+      border-radius: 10px; padding: 14px 16px 16px; }
+    .cfg-params-head { display: flex; align-items: center; gap: 8px; margin-bottom: 12px;
+      padding-bottom: 10px; border-bottom: 1px dashed #e6e9ee; flex-wrap: wrap; }
+    .cfg-params-head .ico { width: 16px; height: 16px; border-radius: 3px; }
+    .cfg-params-head b { font-size: 13px; }
+    .cfg-params-head .sub { font-size: 11.5px; color: var(--muted); }
+    .cfg-params-head .right { margin-left: auto; }
+    .cfg-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 13px 18px; }
+    .cfg-fields.four { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+    @media (max-width: 760px) { .cfg-fields { grid-template-columns: 1fr; } .cfg-fields.four { grid-template-columns: 1fr 1fr; } }
+    .cfg-fields .cfg-field { margin-bottom: 0; }
+    .cfg-field.full { grid-column: 1 / -1; }
+    .cfg-field .lab .tagline { font-size: 10.5px; padding: 1px 6px; border-radius: 8px;
+      background: #eef2f8; color: #5b6b82; }
+    .cfg-slot-box, [data-slot] { display: contents; }
+    .card.cfg-blocked .prov-grid, .card.cfg-blocked .cfg-params { opacity: .45; pointer-events: none; }
+    .card.cfg-blocked .cfg-panel-head { opacity: .6; }
+    .cfg-foot { position: static; margin-top: 14px; display: flex; align-items: center; gap: 12px;
+      flex-wrap: wrap; padding: 12px 16px; background: #fff; border: 1px solid var(--border);
+      border-radius: 12px; box-shadow: 0 4px 16px rgba(20,30,50,.06); }
+    .cfg-foot .msg.dirty { color: var(--warn); font-weight: 600; }
+    @media (max-width: 860px) {
+      .cfg-shell { grid-template-columns: 1fr; }
+      .cfg-sidenav { position: static; display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
+        padding: 10px; }
+      .cfg-sidenav .cfg-nav-title, .cfg-sidenav .cfg-nav-sep, .cfg-sidenav .cfg-chain { display: none; }
+      .cfg-nav { flex-direction: row; flex-wrap: wrap; gap: 4px; }
+      .cfg-nav-item { width: auto; }
+    }
+    /* 顶部菜单：运行日志 */
+    .log-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+    .log-tools .spacer { flex: 1; }
+    .log-seg { display: inline-flex; background: #eef1f5; border-radius: 8px; padding: 2px; }
+    .log-seg button { border: 0; background: transparent; font: inherit; font-size: 12px;
+      color: #5b6472; padding: 5px 12px; border-radius: 6px; cursor: pointer; }
+    .log-seg button.on { background: var(--primary); color: #fff; font-weight: 600; }
+    .log-auto { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: #5b6472; }
+    .log-auto input { padding: 0; }
+    .log-meta { font-size: 11.5px; color: var(--muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .logbox { background: #fbfcfd; border: 1px solid #eef1f5; border-radius: 10px; padding: 10px 14px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px;
+      line-height: 1.8; max-height: 520px; overflow: auto; }
+    .logbox .ln { white-space: pre-wrap; word-break: break-all; color: #3a4350; }
+    .logbox .t { color: #9aa1ab; margin-right: 8px; }
+    .logbox .lv { display: inline-block; width: 42px; font-weight: 700; color: #7f8a99; }
+    .logbox .ln.warn .lv { color: #c77700; }
+    .logbox .ln.warn .m { color: #8a5a12; }
+    .logbox .ln.error .lv { color: #d23c48; }
+    .logbox .ln.error .m { color: #b23a44; }
+    .logbox .empty { color: #9aa1ab; }
   </style>
 </head>
 <body>
@@ -350,6 +459,7 @@
       <button class="tab" data-tab="config">参数配置</button>
       <button class="tab" data-tab="speakers">声纹库</button>
       <button class="tab" data-tab="tmeet">腾讯会议</button>
+      <button class="tab" data-tab="logs">运行日志</button>
     </div>
 
     <!-- 历史记录 -->
@@ -530,416 +640,429 @@
     <section id="tab-config" class="hidden">
       <div class="cfg-hero">
         <h2>参数配置</h2>
-        <p class="note">改动即时生效，不用重启或重装。密钥留空表示不修改，页面上永远不会回显明文。
+        <p class="note">保存后即时生效，不用重启或重装。密钥留空表示不修改，页面上永远不会回显明文。
           配置会写入 <code id="ovPath" style="font-size:11px">…</code>（权限 0600）。</p>
-        <div class="cfg-chips" id="cfgChips"></div>
       </div>
 
-      <div class="card">
-        <div class="cfg-ch">
-          <h3>语音识别</h3>
-          <span class="desc">实时上屏与整段转写可以各自独立选提供方</span>
-          <span class="right" id="cfgCost"></span>
-        </div>
+      <div class="cfg-shell">
+        <aside class="cfg-sidenav">
+          <div class="cfg-nav-title">当前生效链路<span class="tip" title="始终与已保存的配置文件一致，保存配置后才会刷新">保存后刷新</span></div>
+          <div class="cfg-chain" id="cfgChips"></div>
+          <div class="cfg-nav-sep"></div>
+          <div class="cfg-nav-title">配置分区</div>
+          <nav class="cfg-nav" id="cfgNav">
+            <button type="button" class="cfg-nav-item on" data-sec="rt">
+              <span class="nm">实时上屏</span><span class="st" id="cfgNavStRt"></span></button>
+            <button type="button" class="cfg-nav-item" data-sec="off">
+              <span class="nm">整段识别</span><span class="st" id="cfgNavStOff"></span></button>
+            <button type="button" class="cfg-nav-item" data-sec="vp">
+              <span class="nm">声纹认人</span><span class="st" id="cfgNavStVp"></span></button>
+            <button type="button" class="cfg-nav-item" data-sec="llm">
+              <span class="nm">AI 纪要</span><span class="st" id="cfgNavStLlm"></span></button>
+            <button type="button" class="cfg-nav-item" data-sec="price">
+              <span class="nm">费用估算单价</span><span class="st">可选</span></button>
+          </nav>
+        </aside>
 
-        <div class="cfg-pick">
-          <div class="cfg-pk">
-            <span class="k">实时上屏</span>
-            <label class="cfg-sw"><input type="checkbox" id="cRtEnabled"><span class="track"></span></label>
-            <div class="cfg-seg" id="segRt">
-              <button type="button" data-v="tencent">腾讯云</button>
-              <button type="button" data-v="local">本地模型</button>
-              <button type="button" data-v="qwen">Qwen</button>
-              <button type="button" data-v="workbuddy">WorkBuddy</button>
+        <div class="cfg-content">
+          <!-- ========== 分区 1：实时上屏 ========== -->
+          <div class="card cfg-panel" data-sec="rt">
+            <div class="cfg-panel-head">
+              <div>
+                <h3>实时上屏 <span class="badge" id="rtBadge">已开启</span></h3>
+                <span class="desc">录音过程中边录边出字；关掉后不再连流，只在结束后整段识别</span>
+              </div>
+              <div class="right">
+                <span id="cfgCost" style="font-size:12px;color:var(--muted)"></span>
+                <label class="cfg-sw" title="实时上屏开关"><input type="checkbox" id="cRtEnabled"><span class="track"></span></label>
+              </div>
+            </div>
+
+            <div class="prov-grid" data-cap="rt">
+              <button type="button" class="prov" data-p="tencent"><span class="top"><img class="ico" src="prov-tencent.png" alt=""><span class="nm">腾讯云</span></span><span class="feat">最稳 · 按量付费</span></button>
+              <button type="button" class="prov" data-p="local"><span class="top"><img class="ico" src="fnos-icon.png" alt=""><span class="nm">本地模型</span></span><span class="feat">自有算力 · 不计费</span></button>
+              <button type="button" class="prov" data-p="qwen"><span class="top"><img class="ico" src="prov-qwen.png" alt=""><span class="nm">Qwen</span></span><span class="feat">高准确率 · 按 token</span></button>
+              <button type="button" class="prov" data-p="workbuddy"><span class="top"><img class="ico" src="workbuddy-icon.png" alt=""><span class="nm">WorkBuddy</span></span><span class="feat">免密钥 · 无说话人分离</span></button>
             </div>
             <select id="cRtProvider" class="cfg-hidden" tabindex="-1" aria-hidden="true">
               <option value="tencent">腾讯云</option><option value="local">本地模型</option><option value="qwen">Qwen</option><option value="workbuddy">WorkBuddy</option>
             </select>
+
+            <div class="cfg-params">
+              <div class="cfg-params-head" data-head="rt"></div>
+              <div class="cfg-prov-params" data-prov="tencent">
+                <div class="cfg-fields">
+                  <div data-slot="boxTc"></div>
+                  <div class="cfg-field" data-need="rt">
+                    <div class="lab">实时识别引擎</div>
+                    <select id="cRtEngine">
+                      <option value="bigmodel">bigmodel（推荐）</option>
+                      <option value="16k_zh">16k_zh（旧版）</option>
+                    </select>
+                    <div class="hint">录音过程中边录边出字用</div>
+                  </div>
+                </div>
+              </div>
+              <div class="cfg-prov-params" data-prov="local">
+                <div class="cfg-fields"><div data-slot="boxLocal"></div></div>
+              </div>
+              <div class="cfg-prov-params" data-prov="qwen">
+                <div class="cfg-fields">
+                  <div data-slot="boxQwen"></div>
+                  <div class="cfg-field" data-need="qw_rt">
+                    <div class="lab">实时上屏模型</div>
+                    <input id="cQwenModelRt" placeholder="qwen-audio-3.1-asr-flash-streaming">
+                    <div class="hint">WebSocket 流式（服务端代理，API Key 不下发浏览器）；不支持说话人分离，约 1 元/小时量级</div>
+                  </div>
+                </div>
+              </div>
+              <div class="cfg-prov-params" data-prov="workbuddy">
+                <div class="cfg-fields">
+                  <div data-slot="boxWb"></div>
+                  <div class="cfg-field" data-need="llm_wb">
+                    <div class="lab">识别模型</div>
+                    <input value="cloud-asr-3（固定）" data-ro disabled>
+                    <div class="hint">容器内直连云端，不另配密钥</div>
+                  </div>
+                  <div data-slot="boxWbChecks"></div>
+                </div>
+              </div>
+            </div>
           </div>
-          <div class="cfg-pk">
-            <span class="k">整段识别</span>
-            <div class="cfg-seg" id="segOff">
-              <button type="button" data-v="tencent">腾讯云</button>
-              <button type="button" data-v="local">本地模型</button>
-              <button type="button" data-v="qwen">Qwen</button>
-              <button type="button" data-v="workbuddy">WorkBuddy</button>
+
+          <!-- ========== 分区 2：整段识别 ========== -->
+          <div class="card cfg-panel hidden" data-sec="off">
+            <div class="cfg-panel-head">
+              <div>
+                <h3>整段识别</h3>
+                <span class="desc">会议结束后对整段录音做转写，决定最终逐字稿、说话人分离与纪要质量</span>
+              </div>
+            </div>
+
+            <div class="prov-grid" data-cap="off">
+              <button type="button" class="prov" data-p="tencent"><span class="top"><img class="ico" src="prov-tencent.png" alt=""><span class="nm">腾讯云</span></span><span class="feat">最稳 · 按量付费</span></button>
+              <button type="button" class="prov" data-p="local"><span class="top"><img class="ico" src="fnos-icon.png" alt=""><span class="nm">本地模型</span></span><span class="feat">自有算力 · 不计费</span></button>
+              <button type="button" class="prov" data-p="qwen"><span class="top"><img class="ico" src="prov-qwen.png" alt=""><span class="nm">Qwen</span></span><span class="feat">高准确率 · 按 token</span></button>
+              <button type="button" class="prov" data-p="workbuddy"><span class="top"><img class="ico" src="workbuddy-icon.png" alt=""><span class="nm">WorkBuddy</span></span><span class="feat">免密钥 · 无说话人分离</span></button>
             </div>
             <select id="cOffProvider" class="cfg-hidden" tabindex="-1" aria-hidden="true">
               <option value="tencent">腾讯云</option><option value="local">本地模型</option><option value="qwen">Qwen</option><option value="workbuddy">WorkBuddy</option>
             </select>
-          </div>
-          <div class="cfg-pk-note">实时上屏关掉后不再连流，只在结束后整段识别一次</div>
-        </div>
 
-        <div class="cfg-cols c3">
-          <!-- 腾讯云 -->
-          <div class="cfg-col" id="cfgColTc">
-            <div class="cfg-colhead">
-              <span class="nm">腾讯云</span><span class="en">TRTC 录音识别</span>
-              <span class="tag" id="cfgTagTc">在用</span>
+            <div class="cfg-alert" id="cfgAlertWbOff" style="margin-top:12px;margin-bottom:0">
+              <span>⚠</span>
+              <span><b>WorkBuddy 整段接口只返回一整段纯文本</b>：没有逐句时间戳，也没有说话人分离，逐字稿按句拆行但不区分说话人（无 spk 标记），
+                声纹自动认人会跳过（「声纹认人」已停用），纪要里也不会按发言人区分。
+                中继地址与令牌在下方「AI 纪要 → WorkBuddy」里配置；对分人/溯源要求高时，建议切回本地模型、腾讯云或 Qwen。</span>
             </div>
-            <div class="cfg-colbody">
-              <div class="cfg-field" data-need="tc">
-                <div class="lab">SDKAppID <span class="must">*</span></div>
-                <input id="cSdkappid" placeholder="如 1600176832" inputmode="numeric">
-                <div class="hint" id="hSdk"></div>
-              </div>
-              <div class="cfg-field" data-need="tc">
-                <div class="lab">SecretKey <span class="must">*</span></div>
-                <input id="cSdkKey" type="password" placeholder="留空不修改" autocomplete="new-password">
-                <div class="hint" id="hSdkKey"></div>
-              </div>
-              <div class="cfg-field" data-need="off">
-                <div class="lab">整段识别引擎</div>
-                <select id="cEngine">
-                  <option value="bigmodel">bigmodel（识别 2.0）</option>
-                  <option value="16k_zh">16k_zh（旧版）</option>
-                </select>
-                <div class="hint">决定最终逐字稿与说话人分离</div>
-              </div>
-              <div class="cfg-field" data-need="rt">
-                <div class="lab">实时识别引擎</div>
-                <select id="cRtEngine">
-                  <option value="bigmodel">bigmodel（推荐）</option>
-                  <option value="16k_zh">16k_zh（旧版）</option>
-                </select>
-                <div class="hint">录音过程中边录边出字用</div>
-              </div>
-              <div class="cfg-field" data-need="tc">
-                <div class="lab">识别语言</div>
-                <input id="cLanguage" placeholder="zh">
-                <div class="hint">中文 zh，英文 en，中英混合 zh_en</div>
-              </div>
+            <div class="cfg-alert" id="cfgAlertSep">
+              <span>⚠</span>
+              <span>整段识别走本地时，说话人分离由本地 wespeaker 模型聚类完成（分离前自动降噪，约 0.3 倍音频时长）：
+                能分出多人，但远场/嘈杂录音里偶尔会把同一个人拆成两个或把两人并成一个，整体也比腾讯云慢一些。
+                对分人准确度要求高时建议继续用腾讯云或 Qwen。</span>
             </div>
-          </div>
+            <div class="cfg-alert" id="cfgAlertSepQwen" style="display:none">
+              <span>⚠</span>
+              <span>整段识别走 Qwen（qwen-audio-3.1-asr-flash-filetrans）时，说话人分离由 Qwen 完成（diarization_enabled）：
+                音频先转 16k mp3 上传到百炼临时存储（48 小时有效），再异步提交、轮询、下载结果。
+                声纹认人不受影响，仍走「声纹认人」里选的来源（推荐本地 wespeaker），已有本地声纹库不用重建；
+                语言、模型名等以本页 Qwen 参数为准。实时上屏走 qwen-audio-3.1-asr-flash-streaming（不支持说话人分离），
+                由本应用后端代理 WebSocket，API Key 不会下发到浏览器。</span>
+            </div>
 
-          <!-- 本地模型 -->
-          <div class="cfg-col" id="cfgColLocal">
-            <div class="cfg-colhead">
-              <span class="nm">本地模型</span><span class="en">sherpa-onnx</span>
-              <span class="tag ok" id="cfgTagLocal">在用</span>
-            </div>
-            <div class="cfg-colbody">
-              <div class="cfg-field" data-need="lo">
-                <div class="lab">本地识别服务地址</div>
-                <input id="cLocalUrl" placeholder="http://127.0.0.1:8099">
-                <div class="hint">speech-lab 容器地址，点下方按钮测连通性</div>
-              </div>
-              <div class="cfg-field" data-need="lo">
-                <div class="lab">本地模型</div>
-                <input id="cLocalModel" placeholder="paraformer">
-                <div class="hint">实时识别用流式模型：paraformer 最准（226MB）；zh-14m 最快（24MB）。整段识别自动走离线 paraformer（speech-lab 部署后）</div>
-              </div>
-              <div class="cfg-field" data-need="lo_off">
-                <div class="lab">说话人分离
-                  <label class="cfg-sw" style="margin-left:auto"><input type="checkbox" id="cLocalDiarize"><span class="track"></span></label>
-                </div>
-                <div class="hint">整段走本地时用本地声纹模型分人（wespeaker，分离前自动降噪，约 0.3 倍音频时长）；关闭后整篇记为「说话人1」</div>
-              </div>
-              <div class="cfg-field" data-need="lo">
-                <div class="lab">计费</div>
-                <input value="不计费（自有算力）" data-ro disabled>
-                <div class="hint">流水里会记 provider=local、cost=0</div>
-              </div>
-              <div class="cfg-field" data-need="lo">
-                <button class="btn" id="checkLocal" style="padding:6px 12px;font-size:12px">检测本地识别服务</button>
-                <div class="hint" id="hLocal">还没探测过</div>
-              </div>
-              <div class="cfg-ph" id="cfgLocalOff" style="display:none">
-                <b>本地模型未启用</b><br>实时与整段都不走本地，speech-lab 不参与识别。
-              </div>
-            </div>
-          </div>
-
-          <!-- Qwen（阿里云百炼） -->
-          <div class="cfg-col off" id="cfgColQwen">
-            <div class="cfg-colhead">
-              <span class="nm">Qwen</span><span class="en">阿里云百炼 · Qwen-Audio-ASR</span>
-              <span class="tag gray" id="cfgTagQwen">未使用</span>
-            </div>
-            <div class="cfg-colbody">
-              <div class="cfg-field" data-need="qw">
-                <div class="lab">接口地址</div>
-                <input id="cQwenBase" placeholder="https://dashscope.aliyuncs.com">
-                <div class="hint">默认 dashscope.aliyuncs.com；若控制台给的是业务空间域名（https://{WorkspaceId}.cn-beijing.maas.aliyuncs.com）就整段填这里</div>
-              </div>
-              <div class="cfg-field" data-need="qw">
-                <div class="lab">API Key <span class="must">*</span></div>
-                <input id="cQwenKey" type="password" placeholder="sk-..." autocomplete="new-password">
-                <div class="hint" id="hQwenKey"></div>
-              </div>
-              <div class="cfg-field" data-need="qw_off">
-                <div class="lab">整段识别模型</div>
-                <input id="cQwenModelOff" placeholder="qwen-audio-3.1-asr-flash-filetrans">
-              </div>
-              <div class="cfg-field" data-need="qw_off">
-                <div class="lab">说话人分离
-                  <label class="cfg-sw" style="margin-left:auto"><input type="checkbox" id="cQwenDiarize"><span class="track"></span></label>
+            <div class="cfg-params">
+              <div class="cfg-params-head" data-head="off"></div>
+              <div class="cfg-prov-params" data-prov="tencent">
+                <div class="cfg-fields">
+                  <div data-slot="boxTc"></div>
+                  <div class="cfg-field" data-need="off">
+                    <div class="lab">整段识别引擎</div>
+                    <select id="cEngine">
+                      <option value="bigmodel">bigmodel（识别 2.0）</option>
+                      <option value="16k_zh">16k_zh（旧版）</option>
+                    </select>
+                    <div class="hint">决定最终逐字稿与说话人分离</div>
+                  </div>
                 </div>
               </div>
-              <div class="cfg-field" data-need="qw_rt">
-                <div class="lab">实时上屏模型</div>
-                <input id="cQwenModelRt" placeholder="qwen-audio-3.1-asr-flash-streaming">
-                <div class="hint">WebSocket 流式（服务端代理，API Key 不下发浏览器）；不支持说话人分离，约 1 元/小时量级</div>
+              <div class="cfg-prov-params" data-prov="local">
+                <div class="cfg-fields">
+                  <div data-slot="boxLocal"></div>
+                  <div class="cfg-field" data-need="lo_off">
+                    <div class="lab">说话人分离
+                      <label class="cfg-sw" style="margin-left:auto"><input type="checkbox" id="cLocalDiarize"><span class="track"></span></label>
+                    </div>
+                    <div class="hint">整段走本地时用本地声纹模型分人（wespeaker，分离前自动降噪，约 0.3 倍音频时长）；关闭后整篇记为「说话人1」</div>
+                  </div>
+                </div>
               </div>
-              <div class="cfg-field" data-need="qw">
-                <div class="lab">识别语言</div>
-                <input id="cQwenLang" placeholder="zh">
-                <div class="hint">zh / en / ja 等，多个用英文逗号分隔（最多 4 个）；填 auto 自动识别</div>
+              <div class="cfg-prov-params" data-prov="qwen">
+                <div class="cfg-fields">
+                  <div data-slot="boxQwen"></div>
+                  <div class="cfg-field" data-need="qw_off">
+                    <div class="lab">整段识别模型</div>
+                    <input id="cQwenModelOff" placeholder="qwen-audio-3.1-asr-flash-filetrans">
+                  </div>
+                  <div class="cfg-field" data-need="qw_off">
+                    <div class="lab">说话人分离
+                      <label class="cfg-sw" style="margin-left:auto"><input type="checkbox" id="cQwenDiarize"><span class="track"></span></label>
+                    </div>
+                  </div>
+                </div>
               </div>
-              <div class="cfg-field" data-need="qw">
-                <button class="btn" id="checkQwen" style="padding:6px 12px;font-size:12px">检测 Qwen 配置</button>
-                <div class="hint" id="hQwen">还没探测过</div>
-              </div>
-              <div class="cfg-ph" id="cfgQwenOff" style="display:none">
-                <b>Qwen 未启用</b><br>实时与整段都不走百炼，不产生 Qwen 费用。
+              <div class="cfg-prov-params" data-prov="workbuddy">
+                <div class="cfg-fields">
+                  <div data-slot="boxWb"></div>
+                  <div class="cfg-field" data-need="llm_wb">
+                    <div class="lab">识别模型</div>
+                    <input value="cloud-asr-3（固定）" data-ro disabled>
+                    <div class="hint">输入 16k WAV 每段 ≤ 80 秒（自动切片）</div>
+                  </div>
+                  <div data-slot="boxWbChecks"></div>
+                </div>
               </div>
             </div>
           </div>
-        </div>
 
-        <div class="cfg-alert" id="cfgAlertSep">
-          <span>⚠</span>
-          <span>整段识别走本地时，说话人分离由本地 wespeaker 模型聚类完成（分离前自动降噪，约 0.3 倍音频时长）：
-            能分出多人，但远场/嘈杂录音里偶尔会把同一个人拆成两个或把两人并成一个，整体也比腾讯云慢一些。
-            对分人准确度要求高时建议继续用腾讯云或 Qwen。</span>
-        </div>
-        <div class="cfg-alert" id="cfgAlertSepQwen" style="display:none">
-          <span>⚠</span>
-          <span>整段识别走 Qwen（qwen-audio-3.1-asr-flash-filetrans）时，说话人分离由 Qwen 完成（diarization_enabled）：
-            音频先转 16k mp3 上传到百炼临时存储（48 小时有效），再异步提交、轮询、下载结果。
-            声纹认人不受影响，仍走「声纹认人」里选的来源（推荐本地 wespeaker），已有本地声纹库不用重建；
-            语言、模型名等以「参数配置 → Qwen」为准。实时上屏走 qwen-audio-3.1-asr-flash-streaming（不支持说话人分离），
-            由本应用后端代理 WebSocket，API Key 不会下发到浏览器。</span>
-        </div>
-        <div class="cfg-alert" id="cfgAlertWbOff" style="display:none">
-          <span>⚠</span>
-          <span>整段识别走 WorkBuddy（中继 cloud-asr-3 整段接口 /agenttool/v1/asr）时，接口只返回一整段纯文本：
-            <b>没有逐句时间戳，也没有说话人分离</b>，逐字稿按句拆行但不区分说话人（无 spk 标记），
-            声纹自动认人会跳过（提取不出各说话人的声音片段），纪要里也不会按发言人区分。
-            整段的腾讯云引擎、本地模型与 Qwen 参数，以及下方「声纹认人」配置已置灰；
-            中继地址与令牌在下方「AI 纪要 → WorkBuddy」里配置。对分人/溯源要求高时建议继续用本地模型、腾讯云或 Qwen。</span>
-        </div>
-      </div>
+          <!-- ========== 分区 3：声纹认人 ========== -->
+          <div class="card cfg-panel hidden" id="cardVp" data-sec="vp">
+            <div class="cfg-panel-head">
+              <div>
+                <h3>声纹认人</h3>
+                <span class="desc">跨会议自动认人 · 1:N 比对取最高分 · 只使用当前来源的声纹库</span>
+              </div>
+            </div>
 
-      <div class="card" id="cardVp">
-        <div class="cfg-ch">
-          <h3>声纹认人</h3>
-          <span class="desc">跨会议自动认人 · 1:N 比对取最高分</span>
-        </div>
-        <div class="cfg-ph" id="cfgVpWbOff" style="display:none;margin-bottom:12px">
-          <b>整段识别当前为 WorkBuddy，声纹自动认人不可用</b><br>
-          WorkBuddy 整段接口只返回纯文本（无时间轴、无说话人分离），提取不出各说话人的声音片段，无法做声纹比对；
-          下方配置已置灰保留，把「整段识别」切回本地模型 / 腾讯云 / Qwen 后自动恢复。
-        </div>
-        <div class="cfg-pick">
-          <div class="cfg-pk">
-            <span class="k">声纹来源</span>
-            <div class="cfg-seg" id="segVp">
-              <button type="button" data-v="tencent">腾讯云</button>
-              <button type="button" data-v="local">本地模型</button>
+            <div class="cfg-ph" id="cfgVpWbOff" style="display:none;margin-bottom:12px">
+              <b>整段识别当前为 WorkBuddy，声纹自动认人不可用</b><br>
+              WorkBuddy 整段接口只返回纯文本（无时间轴、无说话人分离），提取不出各说话人的声音片段，无法做声纹比对；
+              下方配置已置灰保留，把「整段识别」切回本地模型 / 腾讯云 / Qwen 后自动恢复。
+            </div>
+
+            <div class="prov-grid two" data-cap="vp">
+              <button type="button" class="prov" data-p="tencent"><span class="top"><img class="ico" src="prov-tencent.png" alt=""><span class="nm">腾讯云</span></span><span class="feat">账号级 API 密钥</span></button>
+              <button type="button" class="prov" data-p="local"><span class="top"><img class="ico" src="fnos-icon.png" alt=""><span class="nm">本地模型</span></span><span class="feat">speech-lab · 向量存本地</span></button>
             </div>
             <select id="cVpProvider" class="cfg-hidden" tabindex="-1" aria-hidden="true">
               <option value="tencent">腾讯云</option><option value="local">本地模型</option>
             </select>
-          </div>
-          <div class="cfg-pk-note">只认当前来源的声纹库；另一边的模版保留但不再参与比对</div>
-        </div>
 
-        <div class="cfg-cols">
-          <!-- 腾讯云 -->
-          <div class="cfg-col" id="cfgColVpTc">
-            <div class="cfg-colhead">
-              <span class="nm">腾讯云</span><span class="en">账号级 API 密钥</span>
-              <span class="tag" id="cfgTagVpTc">在用</span>
-            </div>
-            <div class="cfg-colbody">
-              <div class="cfg-field" data-need="vp_tc">
-                <div class="lab">SecretId</div>
-                <input id="cSid" placeholder="AKID..." autocomplete="off">
-                <div class="hint" id="hSid"></div>
+            <div class="cfg-params">
+              <div class="cfg-params-head" data-head="vp"></div>
+              <div class="cfg-prov-params" data-prov="tencent">
+                <div class="cfg-fields">
+                  <div class="cfg-field" data-need="vp_tc">
+                    <div class="lab">SecretId</div>
+                    <input id="cSid" placeholder="AKID..." autocomplete="off">
+                    <div class="hint" id="hSid"></div>
+                  </div>
+                  <div class="cfg-field" data-need="vp_tc">
+                    <div class="lab">SecretKey</div>
+                    <input id="cSkey" type="password" placeholder="留空不修改" autocomplete="new-password">
+                    <div class="hint" id="hSkey"></div>
+                  </div>
+                  <div class="cfg-field full" data-need="vp_tc">
+                    <div class="lab">声纹判定阈值
+                      <span id="thrVal" style="color:var(--primary);font-weight:600">70</span></div>
+                    <input id="cThr" type="range" min="50" max="99" step="1" value="70" style="width:100%">
+                    <div class="hint">越高越保守：不容易认错，但可能认不出。默认 70</div>
+                  </div>
+                </div>
               </div>
-              <div class="cfg-field" data-need="vp_tc">
-                <div class="lab">SecretKey</div>
-                <input id="cSkey" type="password" placeholder="留空不修改" autocomplete="new-password">
-                <div class="hint" id="hSkey"></div>
-              </div>
-              <div class="cfg-field" data-need="vp_tc">
-                <div class="lab">声纹判定阈值
-                  <span id="thrVal" style="color:var(--primary);font-weight:600">70</span></div>
-                <input id="cThr" type="range" min="50" max="99" step="1" value="70" style="width:100%">
-                <div class="hint">越高越保守：不容易认错，但可能认不出。默认 70</div>
-              </div>
-              <div class="cfg-ph" id="cfgVpTcOff" style="display:none">
-                <b>腾讯云声纹未启用</b><br>
-                当前用本地声纹库认人，腾讯云声纹不参与比对，也不产生声纹费用。
-              </div>
-            </div>
-          </div>
-
-          <!-- 本地声纹 -->
-          <div class="cfg-col off" id="cfgColVpLocal">
-            <div class="cfg-colhead">
-              <span class="nm">本地声纹</span><span class="en">speech-lab · 向量存本地</span>
-              <span class="tag gray" id="cfgTagVpLocal">未使用</span>
-            </div>
-            <div class="cfg-colbody">
-              <div class="cfg-field" data-need="vp_lo">
-                <div class="lab">本地模型</div>
-                <select id="cVpLocalModel">
-                  <option value="wespeaker">wespeaker（推荐 · 25MB）</option>
-                  <option value="campplus">campplus（最快 · 27MB）</option>
-                  <option value="eres2netv2">eres2netv2（68MB）</option>
-                  <option value="eres2net_large">eres2net_large（111MB · 最慢）</option>
-                </select>
-                <div class="hint">与本地识别共用 speech-lab 地址（见上方语音识别）</div>
-              </div>
-              <div class="cfg-field" data-need="vp_lo">
-                <div class="lab">相似度阈值
-                  <span id="vpThrVal" style="color:var(--primary);font-weight:600">0.55</span></div>
-                <input id="cVpThr" type="range" min="30" max="95" step="1" value="55" style="width:100%">
-                <div class="hint">实测同人最低 0.74 / 异人最高 0.33，建议 0.50~0.60</div>
-              </div>
-              <div class="cfg-field" data-need="vp_lo">
-                <button class="btn" id="checkVpLocal" style="padding:6px 12px;font-size:12px">检测本地声纹服务</button>
-                <div class="hint" id="hVpLocal">还没探测过</div>
-              </div>
-              <div class="cfg-ph" id="cfgVpLocalOff" style="display:none">
-                <b>本地声纹未启用</b><br>
-                当前用腾讯云声纹库认人，本地模型不参与比对。
+              <div class="cfg-prov-params" data-prov="local">
+                <div class="cfg-fields">
+                  <div class="cfg-field full" data-need="vp_lo">
+                    <div class="lab">本地模型</div>
+                    <select id="cVpLocalModel">
+                      <option value="wespeaker">wespeaker（推荐 · 25MB）</option>
+                      <option value="campplus">campplus（最快 · 27MB）</option>
+                      <option value="eres2netv2">eres2netv2（68MB）</option>
+                      <option value="eres2net_large">eres2net_large（111MB · 最慢）</option>
+                    </select>
+                    <div class="hint">与本地识别共用 speech-lab 地址（见「实时上屏 / 整段识别 → 本地模型」）</div>
+                  </div>
+                  <div class="cfg-field full" data-need="vp_lo">
+                    <div class="lab">相似度阈值
+                      <span id="vpThrVal" style="color:var(--primary);font-weight:600">0.55</span></div>
+                    <input id="cVpThr" type="range" min="30" max="95" step="1" value="55" style="width:100%">
+                    <div class="hint">实测同人最低 0.74 / 异人最高 0.33，建议 0.50~0.60</div>
+                  </div>
+                  <div class="cfg-field full" data-need="vp_lo">
+                    <button class="btn" id="checkVpLocal" style="padding:6px 12px;font-size:12px">检测本地声纹服务</button>
+                    <div class="hint" id="hVpLocal">还没探测过</div>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
-        </div>
-      </div>
 
-      <div class="card">
-        <div class="cfg-ch">
-          <h3>AI 纪要</h3>
-          <span class="desc">OpenAI 兼容接口或 WorkBuddy 本机通道，与识别链路完全独立</span>
-        </div>
-        <div class="cfg-pick">
-          <div class="cfg-pk">
-            <span class="k">纪要来源</span>
-            <div class="cfg-seg" id="segLlm">
-              <button type="button" data-v="api">云端 API</button>
-              <button type="button" data-v="workbuddy">WorkBuddy</button>
+          <!-- ========== 分区 4：AI 纪要 ========== -->
+          <div class="card cfg-panel hidden" data-sec="llm">
+            <div class="cfg-panel-head">
+              <div>
+                <h3>AI 纪要</h3>
+                <span class="desc">OpenAI 兼容接口或 WorkBuddy 中继，与识别链路完全独立</span>
+              </div>
+            </div>
+
+            <div class="prov-grid three" data-cap="llm">
+              <button type="button" class="prov" data-p="api"><span class="top"><img class="ico" src="prov-deepseek.png" alt=""><span class="nm">云端 API</span></span><span class="feat">DeepSeek / 百炼 / 任意兼容端点</span></button>
+              <button type="button" class="prov" data-p="workbuddy"><span class="top"><img class="ico" src="workbuddy-icon.png" alt=""><span class="nm">WorkBuddy</span></span><span class="feat">NAS 客户端中继 · 免密钥</span></button>
+              <button type="button" class="prov" data-p="local" disabled><span class="top"><img class="ico" src="fnos-icon.png" alt=""><span class="nm">本地大模型</span></span><span class="feat">Ollama / llama.cpp · 当前 NAS 无可用推理服务</span><span class="no">未部署</span></button>
             </div>
             <select id="cLlmProvider" class="cfg-hidden" tabindex="-1" aria-hidden="true">
               <option value="api">云端 API</option><option value="workbuddy">WorkBuddy</option>
             </select>
-          </div>
-        </div>
-        <div class="cfg-cols c3">
-          <div class="cfg-col" id="cfgColLlmApi">
-            <div class="cfg-colhead"><span class="nm">云端 API</span>
-              <span class="en">DeepSeek / 百炼 / 任意兼容端点</span><span class="tag" id="cfgTagLlmApi">在用</span></div>
-            <div class="cfg-colbody">
-              <div class="cfg-field" data-need="llm_api">
-                <div class="lab">接口地址</div>
-                <input id="cLlmUrl" placeholder="https://api.deepseek.com/v1">
-              </div>
-              <div class="cfg-field" data-need="llm_api">
-                <div class="lab">模型名</div>
-                <input id="cLlmModel" placeholder="deepseek-chat">
-              </div>
-              <div class="cfg-field" data-need="llm_api">
-                <div class="lab">API Key</div>
-                <input id="cLlmKey" type="password" placeholder="留空不修改" autocomplete="new-password">
-                <div class="hint" id="hLlmKey"></div>
-              </div>
-            </div>
-          </div>
-          <div class="cfg-col off" id="cfgColLlmWb">
-            <div class="cfg-colhead"><span class="nm">WorkBuddy</span>
-              <span class="en">NAS 客户端中继 · 纪要 / 实时 / 整段语音识别</span><span class="tag gray" id="cfgTagLlmWb">未使用</span></div>
-            <div class="cfg-colbody">
-              <div class="cfg-field" data-need="llm_wb">
-                <div class="lab">中继地址</div>
-                <input id="cWbLlmUrl" placeholder="http://127.0.0.1:23882">
-              </div>
-              <div class="cfg-field" data-need="llm_wb">
-                <div class="lab">中继令牌</div>
-                <input id="cWbLlmToken" type="password" placeholder="留空不修改" autocomplete="new-password">
-                <div class="hint" id="hWbLlmToken"></div>
-              </div>
-              <div class="cfg-field" data-need="llm_wb">
-                <div class="lab">纪要模型名</div>
-                <input id="cWbLlmModel" placeholder="deepseek-v4.1-flash">
-                <div class="hint">实时上屏与整段识别用同一中继的 cloud-asr-3（容器内直连云端，不另配密钥）；整段识别无说话人分离</div>
-              </div>
-              <div class="cfg-field" data-need="llm_wb">
-                <div style="display:flex;gap:8px;flex-wrap:wrap">
-                  <button class="btn" id="checkWbLlm" style="padding:6px 12px;font-size:12px">检测 WorkBuddy 通道</button>
-                  <button class="btn" id="checkWbCredits" style="padding:6px 12px;font-size:12px">查询积分</button>
+
+            <div class="cfg-params">
+              <div class="cfg-params-head" data-head="llm"></div>
+              <div class="cfg-prov-params" data-prov="api">
+                <div class="cfg-fields">
+                  <div class="cfg-field full" data-need="llm_api">
+                    <div class="lab">接口地址</div>
+                    <input id="cLlmUrl" placeholder="https://api.deepseek.com/v1">
+                  </div>
+                  <div class="cfg-field" data-need="llm_api">
+                    <div class="lab">模型名</div>
+                    <input id="cLlmModel" placeholder="deepseek-chat">
+                  </div>
+                  <div class="cfg-field" data-need="llm_api">
+                    <div class="lab">API Key</div>
+                    <input id="cLlmKey" type="password" placeholder="留空不修改" autocomplete="new-password">
+                    <div class="hint" id="hLlmKey"></div>
+                  </div>
                 </div>
-                <div class="hint" id="hWbLlm">还没探测过</div>
-                <div class="hint" id="hWbCredits" style="display:none"></div>
+              </div>
+              <div class="cfg-prov-params" data-prov="workbuddy">
+                <div class="cfg-fields">
+                  <div data-slot="boxWb"></div>
+                  <div class="cfg-field" data-need="llm_wb">
+                    <div class="lab">纪要模型名</div>
+                    <input id="cWbLlmModel" placeholder="deepseek-v4.1-flash">
+                    <div class="hint">实时上屏与整段识别用同一中继的 cloud-asr-3（容器内直连云端，不另配密钥）；整段识别无说话人分离</div>
+                  </div>
+                  <div data-slot="boxWbChecks"></div>
+                </div>
               </div>
             </div>
           </div>
-          <div class="cfg-col off">
-            <div class="cfg-colhead"><span class="nm">本地大模型</span>
-              <span class="en">Ollama / llama.cpp</span><span class="tag gray">未部署</span></div>
-            <div class="cfg-colbody">
-              <div class="cfg-ph">
-                <b>当前 NAS 没有可用推理服务</b>
-                N150 / 16GB 跑 7B 级量化模型，纪要质量明显低于 DeepSeek，
-                只建议给「不允许外发」的会议开本地摘要。
+
+          <!-- ========== 分区 5：费用估算单价 ========== -->
+          <div class="card cfg-panel hidden" data-sec="price">
+            <div class="cfg-panel-head">
+              <div>
+                <h3>费用估算单价 <span class="badge">可选 · 低频</span></h3>
+                <span class="desc">只影响「AI 调用」页的费用折算，不是账单口径；改后不重算历史流水</span>
               </div>
             </div>
+            <div class="cfg-fields four">
+              <div class="cfg-field"><div class="lab">录音识别（元/小时）</div><input id="cPriceAsr" inputmode="decimal" placeholder="1.5"></div>
+              <div class="cfg-field"><div class="lab">声纹比对（元/千次）</div><input id="cPriceVp" inputmode="decimal" placeholder="4.2"></div>
+              <div class="cfg-field"><div class="lab">纪要输入（元/百万 token）</div><input id="cPriceIn" inputmode="decimal" placeholder="2"></div>
+              <div class="cfg-field"><div class="lab">纪要输出（元/百万 token）</div><input id="cPriceOut" inputmode="decimal" placeholder="8"></div>
+              <div class="cfg-field"><div class="lab">Qwen 整段输入（元/百万 token）</div><input id="cPriceQwenOffIn" inputmode="decimal" placeholder="0.8"></div>
+              <div class="cfg-field"><div class="lab">Qwen 整段输出（元/百万 token）</div><input id="cPriceQwenOffOut" inputmode="decimal" placeholder="2.7"></div>
+              <div class="cfg-field"><div class="lab">Qwen 实时输入（元/百万 token）</div><input id="cPriceQwenRtIn" inputmode="decimal" placeholder="6"></div>
+              <div class="cfg-field"><div class="lab">Qwen 实时输出（元/百万 token）</div><input id="cPriceQwenRtOut" inputmode="decimal" placeholder="4.5"></div>
+            </div>
+          </div>
+
+          <!-- 保存条：跟在右侧配置卡片下方 -->
+          <div class="cfg-foot">
+            <span class="msg" id="cfgMsg"></span>
+            <button class="btn" id="reloadCfg">重新读取</button>
+            <button class="btn primary" id="saveCfg">保存配置</button>
           </div>
         </div>
       </div>
 
-      <div class="card">
-        <div class="cfg-ch">
-          <h3>费用估算单价</h3>
-          <span class="desc">只影响「AI 调用」页的折算，不是账单口径；改后不重算历史流水</span>
-        </div>
-        <div class="cfg-grid4">
-          <div class="cfg-field">
-            <div class="lab">录音识别（元/小时）</div>
-            <input id="cPriceAsr" inputmode="decimal" placeholder="1.5">
+      <!-- 共用的参数块：按当前选中的来源搬进对应分区的参数面板 -->
+      <div id="cfgBoxHome" class="hidden">
+        <div id="boxTc" class="cfg-slot-box">
+          <div class="cfg-field" data-need="tc">
+            <div class="lab">SDKAppID <span class="must">*</span></div>
+            <input id="cSdkappid" placeholder="如 1600176832" inputmode="numeric">
+            <div class="hint" id="hSdk"></div>
           </div>
-          <div class="cfg-field">
-            <div class="lab">声纹比对（元/千次）</div>
-            <input id="cPriceVp" inputmode="decimal" placeholder="4.2">
-            <div class="hint">腾讯云后付费 0~299 千次/日 档约 4.2</div>
+          <div class="cfg-field" data-need="tc">
+            <div class="lab">SecretKey <span class="must">*</span></div>
+            <input id="cSdkKey" type="password" placeholder="留空不修改" autocomplete="new-password">
+            <div class="hint" id="hSdkKey"></div>
           </div>
-          <div class="cfg-field">
-            <div class="lab">纪要输入（元/百万 token）</div>
-            <input id="cPriceIn" inputmode="decimal" placeholder="2">
-          </div>
-          <div class="cfg-field">
-            <div class="lab">纪要输出（元/百万 token）</div>
-            <input id="cPriceOut" inputmode="decimal" placeholder="8">
+          <div class="cfg-field" data-need="tc">
+            <div class="lab">识别语言</div>
+            <input id="cLanguage" placeholder="zh">
+            <div class="hint">中文 zh，英文 en，中英混合 zh_en</div>
           </div>
         </div>
-        <div class="cfg-grid4" style="margin-top:12px">
-          <div class="cfg-field">
-            <div class="lab">Qwen 整段输入（元/百万 token）</div>
-            <input id="cPriceQwenOffIn" inputmode="decimal" placeholder="0.8">
-          </div>
-          <div class="cfg-field">
-            <div class="lab">Qwen 整段输出（元/百万 token）</div>
-            <input id="cPriceQwenOffOut" inputmode="decimal" placeholder="2.7">
-          </div>
-          <div class="cfg-field">
-            <div class="lab">Qwen 实时输入（元/百万 token）</div>
-            <input id="cPriceQwenRtIn" inputmode="decimal" placeholder="6">
-          </div>
-          <div class="cfg-field">
-            <div class="lab">Qwen 实时输出（元/百万 token）</div>
-            <input id="cPriceQwenRtOut" inputmode="decimal" placeholder="4.5">
-          </div>
-        </div>
-      </div>
 
-      <div class="cfg-foot">
-        <button class="btn primary" id="saveCfg">保存配置</button>
-        <button class="btn" id="reloadCfg">重新读取</button>
-        <span class="msg" id="cfgMsg"></span>
+        <div id="boxLocal" class="cfg-slot-box">
+          <div class="cfg-field full" data-need="lo">
+            <div class="lab">本地识别服务地址</div>
+            <input id="cLocalUrl" placeholder="http://127.0.0.1:8099">
+            <div class="hint">speech-lab 容器地址，点下方按钮测连通性</div>
+          </div>
+          <div class="cfg-field full" data-need="lo">
+            <div class="lab">本地模型</div>
+            <input id="cLocalModel" placeholder="paraformer">
+            <div class="hint">实时识别用流式模型：paraformer 最准（226MB）；zh-14m 最快（24MB）。整段识别自动走离线 paraformer（speech-lab 部署后）</div>
+          </div>
+          <div class="cfg-field" data-need="lo">
+            <div class="lab">计费</div>
+            <input value="不计费（自有算力）" data-ro disabled>
+            <div class="hint">流水里会记 provider=local、cost=0</div>
+          </div>
+          <div class="cfg-field" data-need="lo">
+            <button class="btn" id="checkLocal" style="padding:6px 12px;font-size:12px">检测本地识别服务</button>
+            <div class="hint" id="hLocal">还没探测过</div>
+          </div>
+        </div>
+
+        <div id="boxQwen" class="cfg-slot-box">
+          <div class="cfg-field full" data-need="qw">
+            <div class="lab">接口地址</div>
+            <input id="cQwenBase" placeholder="https://dashscope.aliyuncs.com">
+            <div class="hint">默认 dashscope.aliyuncs.com；若控制台给的是业务空间域名（https://{WorkspaceId}.cn-beijing.maas.aliyuncs.com）就整段填这里</div>
+          </div>
+          <div class="cfg-field" data-need="qw">
+            <div class="lab">API Key <span class="must">*</span></div>
+            <input id="cQwenKey" type="password" placeholder="sk-..." autocomplete="new-password">
+            <div class="hint" id="hQwenKey"></div>
+          </div>
+          <div class="cfg-field" data-need="qw">
+            <div class="lab">识别语言</div>
+            <input id="cQwenLang" placeholder="zh">
+            <div class="hint">zh / en / ja 等，多个用英文逗号分隔（最多 4 个）；填 auto 自动识别</div>
+          </div>
+          <div class="cfg-field full" data-need="qw">
+            <button class="btn" id="checkQwen" style="padding:6px 12px;font-size:12px">检测 Qwen 配置</button>
+            <div class="hint" id="hQwen">还没探测过</div>
+          </div>
+        </div>
+
+        <div id="boxWb" class="cfg-slot-box">
+          <div class="cfg-field full" data-need="llm_wb">
+            <div class="lab">中继地址 <span class="tagline">共用</span></div>
+            <input id="cWbLlmUrl" placeholder="http://127.0.0.1:23882">
+            <div class="hint">NAS 容器内 WorkBuddy 客户端中继（纪要 / 实时 / 整段共用）</div>
+          </div>
+          <div class="cfg-field" data-need="llm_wb">
+            <div class="lab">中继令牌 <span class="must">*</span></div>
+            <input id="cWbLlmToken" type="password" placeholder="留空不修改" autocomplete="new-password">
+            <div class="hint" id="hWbLlmToken"></div>
+          </div>
+        </div>
+
+        <div id="boxWbChecks" class="cfg-slot-box">
+          <div class="cfg-field full" data-need="llm_wb">
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <button class="btn" id="checkWbLlm" style="padding:6px 12px;font-size:12px">检测 WorkBuddy 通道</button>
+              <button class="btn" id="checkWbCredits" style="padding:6px 12px;font-size:12px">查询积分</button>
+            </div>
+            <div class="hint" id="hWbLlm">还没探测过</div>
+            <div class="hint" id="hWbCredits" style="display:none"></div>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -1087,6 +1210,36 @@
           <button class="btn-xs" id="tmPrev">上一页</button>
           <button class="btn-xs" id="tmNext">下一页</button>
         </div>
+      </div>
+    </section>
+
+    <!-- 运行日志 -->
+    <section id="tab-logs" class="hidden">
+      <div class="card">
+        <div class="cfg-ch">
+          <h3>运行日志</h3>
+          <span class="desc">服务端最近输出，排查识别 / 纪要 / 网关问题用；只读</span>
+        </div>
+        <div class="log-tools">
+          <div class="log-seg" id="logFiles">
+            <button type="button" data-file="server.log" class="on">server.log</button>
+            <button type="button" data-file="info.log">info.log</button>
+          </div>
+          <select id="logLevel">
+            <option value="all">全部级别</option>
+            <option value="ERROR">ERROR</option>
+            <option value="WARN">WARN</option>
+            <option value="INFO">INFO</option>
+          </select>
+          <button class="btn" id="logRefresh" style="padding:6px 12px;font-size:12px">刷新</button>
+          <label class="log-auto"><input type="checkbox" id="logAuto"> 自动刷新（5 秒）</label>
+          <span class="spacer"></span>
+          <span class="log-meta" id="logMeta"></span>
+          <button class="btn" id="logDownload" style="padding:6px 12px;font-size:12px">下载当前日志</button>
+        </div>
+        <div class="logbox" id="logBox"><div class="ln empty">加载中…</div></div>
+        <p class="note" style="margin:10px 0 0">显示末尾 300 行：<code>server.log</code> 是服务输出（请求与识别/纪要日志），
+          <code>info.log</code> 是启动脚本记录的启停信息；超过 256KB 时只读取文件尾部。</p>
       </div>
     </section>
   </main>

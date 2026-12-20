@@ -419,9 +419,94 @@ function setHint(id, text, cls) {
   el.className = 'hint' + (cls ? ' ' + cls : '');
 }
 
-/* ---------- 参数配置：提供方联动 ----------
-   选「本地」就把腾讯云那半边灰掉，反之亦然。
-   腾讯云凭证由实时 + 整段共用，只有两边都走本地，整列才算没用上。 */
+/* ---------- 参数配置（B 方案）：左侧常驻导航 + 右侧单分区编辑 ---------- */
+
+let CFG_SAVED = null;   // 服务端已保存的配置快照（「当前生效链路」只读它，保存后才刷新）
+let cfgDirty = false;   // 表单有未保存改动（只提示，不影响生效链路显示）
+let cfgSec = 'rt';      // 当前配置分区
+
+const CFG_PROV = {
+  tencent: { name: '腾讯云', en: 'TRTC 录音识别', icon: 'prov-tencent.png', feat: '最稳 · 按量付费' },
+  local: { name: '本地模型', en: 'sherpa-onnx · 飞牛 NAS', icon: 'fnos-icon.png', feat: '自有算力 · 不计费' },
+  qwen: { name: 'Qwen', en: '阿里云百炼', icon: 'prov-qwen.png', feat: '高准确率 · 按 token' },
+  workbuddy: { name: 'WorkBuddy', en: 'NAS 客户端中继', icon: 'workbuddy-icon.png', feat: '免密钥 · 无说话人分离' },
+  api: { name: '云端 API', en: 'OpenAI 兼容', icon: 'prov-deepseek.png', feat: 'DeepSeek / 百炼 / 任意兼容端点' },
+};
+
+/* 「当前生效链路」只按已保存的配置渲染，保存/重新读取后才会变化 */
+function cfgChainHTML(c) {
+  const asr = (v) => (v === 'local' ? 'local'
+    : (v === 'qwen' ? 'qwen' : (v === 'workbuddy' ? 'workbuddy' : 'tencent')));
+  const rtOn = c.rt_enabled !== false;
+  const rt = asr(c.rt_provider);
+  const off = asr(c.off_provider);
+  const vp = c.vp_provider === 'local' ? 'local' : 'tencent';
+  const llm = c.llm_provider === 'workbuddy' ? 'workbuddy' : 'api';
+  const rtModel = rt === 'local' ? '本地 paraformer'
+    : (rt === 'qwen' ? ('Qwen ' + (c.qwen_model_rt || 'qwen-audio-3.1-asr-flash-streaming'))
+      : (rt === 'workbuddy' ? 'WorkBuddy cloud-asr-3' : '腾讯云 bigmodel'));
+  const offModel = off === 'local' ? '本地 paraformer'
+    : (off === 'qwen' ? ('Qwen ' + (c.qwen_model_off || 'qwen-audio-3.1-asr-flash-filetrans'))
+      : (off === 'workbuddy' ? 'WorkBuddy cloud-asr-3' : '腾讯云 bigmodel'));
+  const prov = (key) => CFG_PROV[key] || { name: key, icon: '' };
+  const rows = [
+    rtOn
+      ? { k: '实时', icon: prov(rt).icon, name: prov(rt).name, tip: rtModel }
+      : { k: '实时', off: true, name: '已关闭', tip: '实时上屏已关闭，录音结束后只做整段识别' },
+    { k: '整段', icon: prov(off).icon, name: prov(off).name, tip: offModel },
+    off === 'workbuddy'
+      ? { k: '声纹', warn: true, name: '已停用', tip: '整段识别为 WorkBuddy（纯文本），声纹自动认人不可用' }
+      : { k: '声纹', icon: prov(vp).icon, name: prov(vp).name,
+        tip: vp === 'local' ? ('本地声纹 ' + (c.vp_local_model || 'wespeaker')) : '腾讯云声纹' },
+    llm === 'workbuddy'
+      ? { k: '纪要', icon: prov('workbuddy').icon, name: 'WorkBuddy', tip: c.wb_llm_model || 'deepseek-v4.1-flash' }
+      : { k: '纪要', icon: prov('api').icon, name: '云端 API', tip: c.llm_model || '未配置' },
+  ];
+  return rows.map((r) => `<div class="cfg-chain-row${r.off ? ' off' : ''}" title="${esc(r.tip || '')}">`
+    + `<span class="k">${r.k}</span>`
+    + (r.icon ? `<img src="${r.icon}" alt="">` : '')
+    + (r.warn ? `<b class="warn">${esc(r.name)}</b>` : `<b>${esc(r.name)}</b>`)
+    + '</div>').join('');
+}
+
+function cfgRenderChain() {
+  const box = $('cfgChips');
+  if (!box) return;
+  box.innerHTML = CFG_SAVED ? cfgChainHTML(CFG_SAVED)
+    : '<div class="cfg-chain-row off"><span class="k">—</span><b>读取中…</b></div>';
+}
+
+function cfgParamsHTML(cap, prov) {
+  const p = CFG_PROV[prov] || { name: prov, en: '', icon: '' };
+  return `<img class="ico" src="${p.icon}" alt=""><b>${esc(p.name)}</b>`
+    + `<span class="sub">${esc(p.en || '')}</span>`
+    + '<span class="right badge done">当前选用</span>';
+}
+
+/* 共用参数块（腾讯云凭证 / 本地服务 / Qwen / WorkBuddy 中继）按当前分区与来源搬进对应面板 */
+function cfgPlaceShared() {
+  const panel = document.querySelector('.cfg-panel:not(.hidden)')
+    || document.querySelector('.cfg-panel[data-sec="' + cfgSec + '"]');
+  const slots = {};
+  if (panel) {
+    panel.querySelectorAll('.cfg-prov-params:not(.hidden) [data-slot]').forEach((s) => {
+      slots[s.dataset.slot] = s;
+    });
+  }
+  const home = $('cfgBoxHome');
+  ['boxTc', 'boxLocal', 'boxQwen', 'boxWb', 'boxWbChecks'].forEach((id) => {
+    const box = $(id);
+    if (!box) return;
+    const slot = slots[id];
+    if (slot) {
+      if (box.parentNode !== slot) slot.appendChild(box);
+    } else if (home && box.parentNode !== home) {
+      home.appendChild(box);
+    }
+  });
+}
+
+/* ---------- 参数配置：提供方联动 ---------- */
 
 function cfgProviders() {
   const rtOn = $('cRtEnabled').checked;
@@ -447,21 +532,24 @@ function cfgRefresh() {
   const p = cfgProviders();
   const tc = p.tcRt || p.tcOff;
   const lo = p.loRt || p.loOff;
-  // WorkBuddy 中继同时服务「纪要 / 实时识别 / 整段识别」，任一在用这一列都可编辑
+  // WorkBuddy 中继同时服务「纪要 / 实时识别 / 整段识别」，任一在用都可编辑
   const need = { tc: tc, rt: p.tcRt, off: p.tcOff, lo: lo, lo_off: p.loOff,
     qw: p.qw, qw_rt: p.qwRt, qw_off: p.qwOff, vp_tc: p.vpTc, vp_lo: p.vpLo,
     llm_api: p.llmApi, llm_wb: p.wb };
 
   // 字段级：data-need 声明这一项归谁用（tc 凭证/语言、rt 实时引擎、off 整段引擎、lo 本地、lo_off 本地说话人分离、qw Qwen）
-  document.querySelectorAll('#tab-config .cfg-field[data-need]').forEach((f) => {
-    const on = !!need[f.dataset.need];
-    f.classList.toggle('off', !on);
-    f.querySelectorAll('input,select,button').forEach((el) => {
-      el.disabled = el.dataset.ro !== undefined ? true : !on;
+  const tab = $('tab-config');
+  if (tab) {
+    tab.querySelectorAll('.cfg-field[data-need]').forEach((f) => {
+      const on = !!need[f.dataset.need];
+      f.classList.toggle('off', !on);
+      f.querySelectorAll('input,select,button').forEach((el) => {
+        el.disabled = el.dataset.ro !== undefined ? true : !on;
+      });
     });
-  });
+  }
 
-  // 整段识别走 WorkBuddy：无说话人分离 → 声纹认人卡片整体置灰（配置保留，切回自动恢复）
+  // 整段识别走 WorkBuddy：无说话人分离 → 声纹认人分区整体置灰（配置保留，切回自动恢复）
   const vpBlocked = p.off === 'workbuddy';
   const vpCard = $('cardVp');
   if (vpCard) {
@@ -475,92 +563,62 @@ function cfgRefresh() {
   }
   if ($('cfgVpWbOff')) $('cfgVpWbOff').style.display = vpBlocked ? 'block' : 'none';
 
-  // 分段选择器：实时关掉时整条禁用，不能还让人选来源
-  [['segRt', p.rtOn ? p.rt : null], ['segOff', p.off], ['segVp', p.vp],
-    ['segLlm', p.llm]].forEach((pair) => {
-    const seg = $(pair[0]);
-    if (!seg) return;
-    const v = pair[1];
-    const locked = (pair[0] === 'segVp' && vpBlocked);
-    seg.classList.toggle('off', v === null || locked);
-    seg.querySelectorAll('button').forEach((b) => {
-      b.classList.toggle('on', b.dataset.v === v);
-      b.disabled = (v === null) || locked;
+  // 模型选择卡：选中态与禁用态
+  const valOf = { rt: p.rtOn ? p.rt : null, off: p.off, vp: vpBlocked ? null : p.vp, llm: p.llm };
+  document.querySelectorAll('#tab-config .prov-grid[data-cap]').forEach((grid) => {
+    const cap = grid.dataset.cap;
+    const v = valOf[cap];
+    grid.querySelectorAll('.prov').forEach((b) => {
+      const staticOff = cap === 'llm' && b.dataset.p === 'local';   // 本地大模型未部署
+      b.classList.toggle('on', !!v && b.dataset.p === v);
+      if (cap === 'rt') b.disabled = !p.rtOn;
+      else if (cap === 'vp') b.disabled = vpBlocked;
+      else b.disabled = staticOff;
     });
   });
 
-  // 列级：整列都没被用到时虚化 + 说明
-  const colTc = $('cfgColTc');
-  const colLo = $('cfgColLocal');
-  const colQw = $('cfgColQwen');
-  if (colTc) colTc.classList.toggle('off', !tc);
-  if (colLo) colLo.classList.toggle('off', !lo);
-  if (colQw) colQw.classList.toggle('off', !p.qw);
+  // 分区参数面板：只显示当前选中来源的参数，并更新「当前选用」头部
+  [['rt', p.rt], ['off', p.off], ['vp', p.vp], ['llm', p.llm]].forEach((pair) => {
+    const cap = pair[0];
+    const prov = pair[1];
+    const panel = document.querySelector('.cfg-panel[data-sec="' + cap + '"]');
+    if (!panel) return;
+    panel.querySelectorAll('.cfg-prov-params').forEach((blk) => {
+      blk.classList.toggle('hidden', blk.dataset.prov !== prov);
+    });
+    const head = panel.querySelector('.cfg-params-head[data-head="' + cap + '"]');
+    if (head) head.innerHTML = cfgParamsHTML(cap, prov);
+  });
 
-  const tagTc = $('cfgTagTc');
-  if (tagTc) {
-    tagTc.textContent = tc
-      ? (p.tcRt && p.tcOff ? '在用（实时+整段）' : (p.tcRt ? '在用（仅实时）' : '在用（仅整段）'))
-      : '未使用';
-    tagTc.className = 'tag' + (tc ? '' : ' gray');
+  // 实时开关状态徽标
+  if ($('rtBadge')) {
+    $('rtBadge').textContent = p.rtOn ? '已开启' : '已关闭';
+    $('rtBadge').className = 'badge' + (p.rtOn ? ' done' : '');
   }
-  const tagLo = $('cfgTagLocal');
-  if (tagLo) {
-    tagLo.textContent = lo
-      ? ((p.loRt && p.loOff) ? '在用（实时+整段）'
-        : (p.loRt ? '在用（仅实时）' : '在用（仅整段）'))
-      : '未使用';
-    tagLo.className = 'tag' + (lo ? ' ok' : ' gray');
-  }
-  if ($('cfgLocalOff')) $('cfgLocalOff').style.display = lo ? 'none' : 'block';
-  const tagQw = $('cfgTagQwen');
-  if (tagQw) {
-    tagQw.textContent = p.qw
-      ? ((p.qwRt && p.qwOff) ? '在用（实时+整段）'
-        : (p.qwRt ? '在用（仅实时）' : '在用（仅整段）'))
-      : '未使用';
-    tagQw.className = 'tag' + (p.qw ? ' ok' : ' gray');
-  }
-  if ($('cfgQwenOff')) $('cfgQwenOff').style.display = p.qw ? 'none' : 'block';
-  if ($('cfgAlertSep')) $('cfgAlertSep').style.display = p.off === 'local' ? 'flex' : 'none';
-  if ($('cfgAlertSepQwen')) $('cfgAlertSepQwen').style.display = p.off === 'qwen' ? 'flex' : 'none';
-  if ($('cfgAlertWbOff')) $('cfgAlertWbOff').style.display = p.off === 'workbuddy' ? 'flex' : 'none';
 
-  // 声纹认人：选腾讯云则本地列整列灰，反之亦然
-  const colVpTc = $('cfgColVpTc');
-  const colVpLo = $('cfgColVpLocal');
-  if (colVpTc) colVpTc.classList.toggle('off', !p.vpTc);
-  if (colVpLo) colVpLo.classList.toggle('off', !p.vpLo);
-  const tagVpTc = $('cfgTagVpTc');
-  if (tagVpTc) {
-    tagVpTc.textContent = p.vpTc ? '在用' : '未使用';
-    tagVpTc.className = 'tag' + (p.vpTc ? ' ok' : ' gray');
-  }
-  const tagVpLo = $('cfgTagVpLocal');
-  if (tagVpLo) {
-    tagVpLo.textContent = p.vpLo ? '在用' : '未使用';
-    tagVpLo.className = 'tag' + (p.vpLo ? ' ok' : ' gray');
-  }
-  if ($('cfgVpTcOff')) $('cfgVpTcOff').style.display = p.vpTc ? 'none' : 'block';
-  if ($('cfgVpLocalOff')) $('cfgVpLocalOff').style.display = p.vpLo ? 'none' : 'block';
+  // 把共用参数块搬进当前分区的当前来源面板
+  cfgPlaceShared();
 
-  // AI 纪要来源：云端 API 与 WorkBuddy 互斥
-  if ($('cfgColLlmApi')) $('cfgColLlmApi').classList.toggle('off', !p.llmApi);
-  if ($('cfgColLlmWb')) $('cfgColLlmWb').classList.toggle('off', !p.wb);
-  const tagLlmApi = $('cfgTagLlmApi');
-  if (tagLlmApi) {
-    tagLlmApi.textContent = p.llmApi ? '在用' : '未使用';
-    tagLlmApi.className = 'tag' + (p.llmApi ? ' ok' : ' gray');
-  }
-  const tagLlmWb = $('cfgTagLlmWb');
-  if (tagLlmWb) {
-    const wbUses = [];
-    if (p.llmWb) wbUses.push('纪要');
-    if (p.wbRt) wbUses.push('实时');
-    if (p.wbOff) wbUses.push('整段');
-    tagLlmWb.textContent = p.wb ? ('在用（' + wbUses.join('+') + '）') : '未使用';
-    tagLlmWb.className = 'tag' + (p.wb ? ' ok' : ' gray');
-  }
+  // 左侧「配置分区」每项后面的当前选择（图标 + 名称，跟随本页表单里的选择）
+  const navSet = (id, provKey, text) => {
+    const el = $(id);
+    if (!el) return;
+    if (text) { el.textContent = text; return; }
+    const info = CFG_PROV[provKey] || { name: provKey, icon: '' };
+    el.innerHTML = (info.icon ? `<img src="${info.icon}" alt="">` : '') + `<span>${esc(info.name)}</span>`;
+  };
+  navSet('cfgNavStRt', p.rt, p.rtOn ? null : '已关闭');
+  navSet('cfgNavStOff', p.off);
+  navSet('cfgNavStVp', p.vp, vpBlocked ? '已停用' : null);
+  navSet('cfgNavStLlm', p.llm);
+  const navVp = document.querySelector('.cfg-nav-item[data-sec="vp"]');
+  if (navVp) navVp.classList.toggle('blocked', vpBlocked);
+
+  // 整段识别分区内的警示条
+  const show = (id, on) => { const el = $(id); if (el) el.style.display = on ? 'flex' : 'none'; };
+  show('cfgAlertSep', p.off === 'local');
+  show('cfgAlertSepQwen', p.off === 'qwen');
+  show('cfgAlertWbOff', p.off === 'workbuddy');
 
   // 费用按 1 小时会议粗算，只做「这么改值不值」的参考
   const perHour = parseFloat($('cPriceAsr').value) || 1.5;
@@ -571,66 +629,53 @@ function cfgRefresh() {
       + (p.qw ? '（Qwen 按 token 粗估）' : '')
       + (cost ? '' : '（全本地）');
   }
+}
 
-  // 顶部摘要
-  const box = $('cfgChips');
-  if (box) {
-    const rtName = p.rt === 'local' ? '本地 paraformer'
-      : (p.rt === 'qwen'
-        ? ('Qwen ' + ($('cQwenModelRt') ? ($('cQwenModelRt').value || 'streaming') : 'streaming'))
-        : (p.rt === 'workbuddy' ? 'WorkBuddy cloud-asr-3' : '腾讯云 bigmodel'));
-    const offName = p.off === 'local' ? '本地 paraformer'
-      : (p.off === 'qwen'
-        ? ('Qwen ' + ($('cQwenModelOff') ? ($('cQwenModelOff').value || 'filetrans') : 'filetrans'))
-        : (p.off === 'workbuddy' ? 'WorkBuddy cloud-asr-3' : '腾讯云 bigmodel'));
-    const rtCls = p.rt === 'local' ? 'local'
-      : (p.rt === 'qwen' ? 'qwen' : (p.rt === 'workbuddy' ? 'wb' : ''));
-    const offCls = p.off === 'local' ? 'local'
-      : (p.off === 'qwen' ? 'qwen' : (p.off === 'workbuddy' ? 'wb' : ''));
-    const rows = [
-      ['实时上屏', p.rtOn ? rtName : '已关闭', p.rtOn ? rtCls : 'none'],
-      ['整段识别', offName, offCls],
-      ['声纹', p.vp === 'local'
-        ? ('本地 ' + ($('cVpLocalModel') ? $('cVpLocalModel').value : 'wespeaker'))
-        : '腾讯云', p.vp === 'local' ? 'local' : ''],
-      ['纪要', (p.llmWb ? ($('cWbLlmModel').value || 'deepseek-v4.1-flash')
-        : ($('cLlmModel').value || '未配置')) + (p.llmWb ? '（WorkBuddy）' : '（云端）'),
-      p.llmWb ? 'wb' : ''],
-    ];
-    box.innerHTML = rows.map((r) =>
-      '<span class="cfg-chip"><i class="' + r[2] + '"></i>' + esc(r[0]) + ' · ' + esc(r[1]) + '</span>'
-    ).join('');
+function cfgSwitchSec(sec) {
+  cfgSec = sec;
+  document.querySelectorAll('.cfg-nav-item').forEach((b) => b.classList.toggle('on', b.dataset.sec === sec));
+  document.querySelectorAll('.cfg-panel').forEach((pn) => pn.classList.toggle('hidden', pn.dataset.sec !== sec));
+  cfgRefresh();
+}
+
+function cfgMarkDirty() {
+  cfgDirty = true;
+  const msg = $('cfgMsg');
+  if (msg) {
+    msg.textContent = '有未保存的更改，保存后才会生效（左侧「当前生效链路」仍是已保存的配置）';
+    msg.classList.add('dirty');
   }
 }
 
 (function bindCfgUI() {
-  const bind = (segId, selId) => {
-    const seg = $(segId);
-    if (!seg) return;
-    seg.addEventListener('click', (e) => {
-      const b = e.target.closest('button');
-      if (!b || b.disabled) return;
-      $(selId).value = b.dataset.v;
-      cfgRefresh();
-    });
-  };
-  bind('segRt', 'cRtProvider');
-  bind('segOff', 'cOffProvider');
-  bind('segVp', 'cVpProvider');
-  bind('segLlm', 'cLlmProvider');
-  if ($('cRtEnabled')) $('cRtEnabled').addEventListener('change', cfgRefresh);
-  if ($('cLlmModel')) $('cLlmModel').addEventListener('input', cfgRefresh);
-  if ($('cWbLlmModel')) $('cWbLlmModel').addEventListener('input', cfgRefresh);
-  if ($('cPriceAsr')) $('cPriceAsr').addEventListener('input', cfgRefresh);
-  if ($('cVpLocalModel')) $('cVpLocalModel').addEventListener('change', cfgRefresh);
-  if ($('cLocalDiarize')) $('cLocalDiarize').addEventListener('change', cfgRefresh);
-  if ($('cQwenModelOff')) $('cQwenModelOff').addEventListener('input', cfgRefresh);
-  if ($('cQwenModelRt')) $('cQwenModelRt').addEventListener('input', cfgRefresh);
-  if ($('cVpThr')) {
-    $('cVpThr').addEventListener('input', () => {
-      $('vpThrVal').textContent = (Number($('cVpThr').value) / 100).toFixed(2);
-    });
-  }
+  const tab = $('tab-config');
+  if (!tab) return;
+  tab.addEventListener('click', (e) => {
+    const nav = e.target.closest('.cfg-nav-item');
+    if (nav && nav.dataset.sec) { cfgSwitchSec(nav.dataset.sec); return; }
+    const b = e.target.closest('.prov-grid .prov');
+    if (b && !b.disabled && b.dataset.p) {
+      const grid = b.closest('.prov-grid');
+      const cap = grid && grid.dataset.cap;
+      const sel = cap === 'rt' ? $('cRtProvider') : cap === 'off' ? $('cOffProvider')
+        : cap === 'vp' ? $('cVpProvider') : cap === 'llm' ? $('cLlmProvider') : null;
+      if (sel) { sel.value = b.dataset.p; cfgMarkDirty(); cfgRefresh(); }
+    }
+  });
+  tab.addEventListener('input', (e) => {
+    const t = e.target;
+    if (!t || !t.matches) return;
+    if (t.matches('input,select')) cfgMarkDirty();
+    if (t.id === 'cPriceAsr') cfgRefresh();
+    if (t.id === 'cThr') $('thrVal').textContent = $('cThr').value;
+    if (t.id === 'cVpThr') $('vpThrVal').textContent = (Number($('cVpThr').value) / 100).toFixed(2);
+  });
+  tab.addEventListener('change', (e) => {
+    const t = e.target;
+    if (!t || !t.matches) return;
+    if (t.matches('input,select')) cfgMarkDirty();
+    if (['cRtEnabled', 'cVpLocalModel', 'cLocalDiarize'].includes(t.id)) cfgRefresh();
+  });
 })();
 
 async function loadCfg() {
@@ -639,6 +684,7 @@ async function loadCfg() {
     c = await api('api/config');
   } catch (e) {
     $('cfgMsg').textContent = '读取失败：' + e.message;
+    if ($('cfgChips')) $('cfgChips').innerHTML = '<div class="cfg-chain-row off"><span class="k">—</span><b>读取失败</b></div>';
     return;
   }
   if (!c.admin) {
@@ -731,8 +777,12 @@ async function loadCfg() {
   $('cPriceQwenRtIn').value = pr.qwen_rt_in != null ? pr.qwen_rt_in : '';
   $('cPriceQwenRtOut').value = pr.qwen_rt_out != null ? pr.qwen_rt_out : '';
 
+  CFG_SAVED = c;
+  cfgDirty = false;
+  $('cfgMsg').classList.remove('dirty');
   $('cfgMsg').textContent = c.override_keys && c.override_keys.length
     ? `已在页面覆盖：${c.override_keys.join('、')}` : '当前使用安装向导的配置';
+  cfgRenderChain();
   cfgRefresh();
 }
 
@@ -824,7 +874,7 @@ $('checkQwen').onclick = async () => {
   const btn = $('checkQwen');
   const el = $('hQwen');
   if ($('cQwenKey').value.trim()) {
-    el.textContent = 'API Key 还没保存：请先点页面底部「保存配置」，再点检测';
+    el.textContent = 'API Key 还没保存：请先点下方「保存配置」，再点检测';
     el.style.color = 'var(--danger, #c33)';
     return;
   }
@@ -857,7 +907,7 @@ $('checkWbLlm').onclick = async () => {
   const btn = $('checkWbLlm');
   const el = $('hWbLlm');
   if ($('cWbLlmToken').value.trim()) {
-    el.textContent = '中继令牌还没保存：请先点页面底部「保存配置」，再点检测';
+    el.textContent = '中继令牌还没保存：请先点下方「保存配置」，再点检测';
     el.style.color = 'var(--danger, #c33)';
     return;
   }
@@ -894,7 +944,7 @@ $('checkWbCredits').onclick = async () => {
   const el = $('hWbCredits');
   if ($('cWbLlmToken').value.trim()) {
     el.style.display = '';
-    el.textContent = '中继令牌还没保存：请先点页面底部「保存配置」，再查询';
+    el.textContent = '中继令牌还没保存：请先点下方「保存配置」，再查询';
     el.style.color = 'var(--danger, #c33)';
     return;
   }
@@ -1869,11 +1919,87 @@ async function loadTmeetItems() {
 $('tmPrev').onclick = () => { if (tmd.page > 1) { tmd.page -= 1; loadTmeetItems(); } };
 $('tmNext').onclick = () => { if (tmd.page < tmd.pages) { tmd.page += 1; loadTmeetItems(); } };
 
+/* ---------- 运行日志 ---------- */
+
+const lg = { file: 'server.log', level: 'all', timer: null, data: null };
+
+function logFiltered() {
+  const d = lg.data;
+  if (!d) return [];
+  return (d.lines || []).filter((l) => lg.level === 'all' || (l.lv || 'INFO') === lg.level);
+}
+
+function logRender() {
+  const box = $('logBox');
+  if (!box) return;
+  const d = lg.data;
+  if (!d) return;
+  const lines = logFiltered();
+  if (!lines.length) {
+    box.innerHTML = `<div class="ln empty">${d.exists === false ? (esc(d.file) + ' 还不存在（还没产生日志）')
+      : '没有匹配的日志行'}</div>`;
+    return;
+  }
+  box.innerHTML = lines.map((l) => `<div class="ln ${esc(String(l.lv || 'INFO').toLowerCase())}">`
+    + `<span class="t">${esc(l.t || '')}</span>`
+    + `<span class="lv">${esc(l.lv || 'INFO')}</span>`
+    + `<span class="m">${esc(l.m || '')}</span></div>`).join('');
+  box.scrollTop = box.scrollHeight;
+}
+
+async function loadLogs() {
+  const meta = $('logMeta');
+  const box = $('logBox');
+  if (!meta || !box) return;
+  try {
+    const d = await api('api/admin/logs?file=' + encodeURIComponent(lg.file) + '&lines=300');
+    lg.data = d;
+    meta.textContent = d.exists === false
+      ? d.file + ' 不存在'
+      : `${d.path} · ${fmtBytes(d.size)} · 更新于 ${fmtTime(d.mtime)} · ${(d.lines || []).length} 行`;
+    logRender();
+  } catch (e) {
+    lg.data = null;
+    meta.textContent = '读取失败';
+    box.innerHTML = `<div class="ln empty">读取失败：${esc(e.message)}</div>`;
+  }
+}
+
+function stopLogTimer() {
+  if (lg.timer) { clearInterval(lg.timer); lg.timer = null; }
+}
+function startLogTimer() {
+  stopLogTimer();
+  lg.timer = setInterval(() => {
+    if (!$('tab-logs').classList.contains('hidden')) loadLogs();
+  }, 5000);
+}
+
+$('logFiles').addEventListener('click', (e) => {
+  const b = e.target.closest('button');
+  if (!b || !b.dataset.file) return;
+  lg.file = b.dataset.file;
+  $('logFiles').querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b));
+  lg.data = null;
+  $('logBox').innerHTML = '<div class="ln empty">加载中…</div>';
+  loadLogs();
+});
+$('logLevel').onchange = () => { lg.level = $('logLevel').value; logRender(); };
+$('logRefresh').onclick = () => { loadLogs(); };
+$('logAuto').onchange = () => {
+  if ($('logAuto').checked) startLogTimer(); else stopLogTimer();
+};
+$('logDownload').onclick = () => {
+  const lines = logFiltered();
+  if (!lines.length) { toast('当前没有可下载的日志行'); return; }
+  downloadText(lg.file, lines.map((l) => `${l.t || ''} ${l.lv || 'INFO'} ${l.m || ''}`.trim()).join('\n') + '\n');
+};
+
 /* ---------- Tab ---------- */
 
 function switchTab(tab) {
   document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
-  ['history', 'ai', 'config', 'speakers', 'tmeet'].forEach((k) => {
+  ['history', 'ai', 'config', 'speakers', 'tmeet', 'logs'].forEach((k) => {
     $('tab-' + k).classList.toggle('hidden', k !== tab);
   });
   // 概览只在历史记录页显示，其他页留出干净的版面
@@ -1886,6 +2012,8 @@ function switchTab(tab) {
     loadTmeet();
     loadTmeetItems();
   }
+  if (tab === 'logs') loadLogs();
+  if (tab !== 'logs') stopLogTimer();
   if (tab === 'history') loadList();
   if (tab === 'ai') { loadAiTitles(); loadAiStats(); loadAiCalls(); }
   if (location.hash !== '#' + tab) history.replaceState(null, '', '#' + tab);
@@ -1943,7 +2071,7 @@ $('nextPage').onclick = () => {
   loadOverview();
   loadList();
   const hash = (location.hash || '').replace('#', '');
-  if (['config', 'speakers', 'ai', 'tmeet'].includes(hash)) switchTab(hash);
+  if (['config', 'speakers', 'ai', 'tmeet', 'logs'].includes(hash)) switchTab(hash);
 })();
 
 $('spkMigrate').onclick = async () => {
