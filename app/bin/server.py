@@ -46,7 +46,7 @@ from urllib.error import HTTPError, URLError
 
 # ---------------- 路径与配置 ----------------
 
-VERSION = "1.15.0"
+VERSION = "1.15.1"
 
 APP_PORT = int(os.environ.get("APP_PORT", "12770"))
 WEBROOT = Path(os.environ.get("WEBROOT", "./web")).resolve()
@@ -3438,7 +3438,8 @@ def enroll_meeting_speakers(meeting_id: str, audio_path: Path, owner_uid: str, p
 
     三条护栏不变：
       · 同一场会议同一个人只加一次（重复点保存不会重复计费）；
-      · 每人最多 MAX_VP_TEMPLATES 份，超了不再注册（原有模版照常参与比对）；
+      · 腾讯云模式每人最多 MAX_VP_TEMPLATES 份，超了不再注册（原有模版照常参与比对）；
+        本地库不设份数上限（向量只占数据库空间，不占云端名额），同一场会议只入一次，其余场景可一直追加；
       · 腾讯云一个 group 最多 20 个说话人 ID，满了跳过并提示去后台清理。
     返回 {"ok": 新增模版数, "skip": 跳过数, "full": 是否撞到容量上限, "last": 最后一条说明}。
     """
@@ -3495,7 +3496,9 @@ def enroll_meeting_speakers(meeting_id: str, audio_path: Path, owner_uid: str, p
                 out["last"] = (f"声纹库里已经找不到「{name}」（可能刚被删除），"
                                "这次没有入库；要新建请在名字框里重新输入")
                 continue
-            if vp_template_count(owner_uid, name) >= MAX_VP_TEMPLATES:
+            # 份数上限只针对腾讯云（每个说话人 ID 都占云端 20 个名额之一）；
+            # 本地库向量存在自己库里，不设上限，想追加多少份都行。
+            if provider == "tencent" and vp_template_count(owner_uid, name) >= MAX_VP_TEMPLATES:
                 out["skip"] += 1
                 out["last"] = (f"「{name}」已有 {MAX_VP_TEMPLATES} 份模版，"
                                "本次不再追加（后台声纹库可删掉旧模版）")

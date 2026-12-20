@@ -1074,8 +1074,8 @@
           按「声纹来源」分成两个库：<strong>腾讯云声纹库</strong> 与 <strong>本地声纹库</strong>，
           当前只使用其中一个（在「参数配置 → 声纹认人」里切换），另一个整块置灰、不参与比对也不产生费用。
           一个人可以有多份<strong>模版</strong>：会议详情里给新面孔起名字会建新分组，或从声纹库选一个已有的人追加模版；
-          会议里自动认出的名字不再重复入库。1:N 比对取最高分，默认每人最多 3 份模版
-          （环境变量 <code>VP_MAX_TEMPLATES</code> 可调）；腾讯云一个分组最多 20 个说话人 ID，本地库不限人数。
+          会议里自动认出的名字不再重复入库。1:N 比对取最高分，腾讯云每人默认最多 3 份模版
+          （环境变量 <code>VP_MAX_TEMPLATES</code> 可调），一个分组最多 20 个说话人 ID；本地库每人份数与人数都不设上限。
         </p>
         <div class="filters">
           <input id="spkOwner" class="grow" placeholder="按用户筛选（姓名或 uid）" list="ownerList">

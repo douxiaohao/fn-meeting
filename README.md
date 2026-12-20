@@ -440,7 +440,7 @@ access token 6 小时、refresh token 30 天，**每次调用自动续期**，�
   会一起参与 `VoicePrintGroupVerify`（TopN 调到 5），取最高分。
   注册入口还是「保存说话人」，但语义变了：不再按名字复用唯一一份，而是**追加一份模版**。
   三条护栏都在 `enroll_meeting_speakers`：同 `(owner_uid,name,meeting_id)` 只入一次；
-  每人最多 `VP_MAX_TEMPLATES`（默认 3）；组内已达 `VP_GROUP_CAP=20` 直接跳过并回传 `full: true`。
+  腾讯云每人最多 `VP_MAX_TEMPLATES`（默认 3）、组内已达 `VP_GROUP_CAP=20` 直接跳过并回传 `full: true`；本地库不设人数与份数上限。
   保存接口改为同步执行注册，把结果放进响应的 `vp_enroll`（ok/skip/full/last），前端据此提示
   「入库了几份 / 撞到上限了 / 已经入过库」。
 - 会议详情说话人交互（1.8.0）：未匹配到声纹（且还没命名）的说话人显示两个互斥控件——
@@ -506,7 +506,7 @@ access token 6 小时、refresh token 30 天，**每次调用自动续期**，�
   关掉后只有「保存说话人 / 从声纹库选择」才会追加。**这一条修的是语义反了的问题**：
   1.8.0 的注册入口只有保存说话人，而自动命中（相似度达标）的人不需要保存，于是模版只在
   「认不出来 → 手补名字」的场景里增长，认得出的人永远停在 1 份，多模版的价值等于没用上。
-  护栏不变：同 `(owner_uid,name,meeting_id)` 只入一次、每人 ≤ `VP_MAX_TEMPLATES`、组内 ≤ 20 个 ID。
+  护栏不变：同 `(owner_uid,name,meeting_id)` 只入一次；腾讯云每人 ≤ `VP_MAX_TEMPLATES`、组内 ≤ 20 个 ID，本地库不设上限。
 - 声纹库模版行口径（1.8.3）：展开后的子行是「一份模版」，不是「一个人」，所以
   「引用次数」显示 `—`、「最后项目」跟分组行走（灰色 + 悬停说明这份模版注册时的项目），
   「更新时间」列改为这份模版的注册时间。旧写法直接拿 `voiceprints.project` 填子行，
@@ -517,7 +517,7 @@ access token 6 小时、refresh token 30 天，**每次调用自动续期**，�
   `updated_at` = max(最后使用, 模版最后注册)，并额外回传 `enrolled_project / enrolled_at / last_used_at` 供悬停说明。
   旧口径只看 `voiceprints.project/updated_at`（= 最后注册模版时），自动命中或没有音频无法注册时永远停在旧值。
 - 声纹入库结果可见性（1.8.2）：`enroll_meeting_speakers` 的每条 `continue` 都补了 `out["last"]`
-  （无音频/无逐字稿、逐字稿里没这个人的片段、切不出声音、这场已入过库、每人 3 份、组内 20 个），
+  （无音频/无逐字稿、逐字稿里没这个人的片段、切不出声音、这场已入过库、腾讯云每人 3 份 / 组内 20 个），
   保存说话人后底部浮层 `toast()` 再提示一次——详情页很长，写在顶部的提示会被滚走。
 - 调用明细时间段筛选（1.8.1）：`/api/admin/ai-calls` 支持 `ts_from` / `ts_to`（Unix 秒，闭合区间，
   顺序传反会自动对调，非数字或空值忽略）。前端给的是两个 `input[type=datetime-local][step=60]`
