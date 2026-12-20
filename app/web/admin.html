@@ -73,11 +73,8 @@
       color: var(--primary); }
     .badge.done { background: #e6f6ef; color: var(--ok); }
     .badge.failed { background: #fdecee; color: var(--danger); }
-    /* 本地模型标识：跟在模型名左边，和「成功/失败」这类状态徽标区分开 */
-    .badge.local { background: #eaf1fd; color: #2f6fd0; margin-right: 6px;
-      font-weight: 500; }
-    /* WorkBuddy 来源标识：模型名前的客户端小图标（与本地徽标同位置） */
-    .wb-ico { width: 15px; height: 15px; border-radius: 3px; vertical-align: -3px;
+    /* 调用来源标识：模型名前的小图标（WorkBuddy 客户端 / 飞牛NAS 本地模型） */
+    .prov-ico { width: 15px; height: 15px; border-radius: 3px; vertical-align: -3px;
       margin-right: 5px; }
     .badge.pending, .badge.transcribing, .badge.summarizing, .badge.recording {
       background: #fff1e6; color: var(--warn); }
