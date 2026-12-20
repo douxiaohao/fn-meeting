@@ -1425,6 +1425,32 @@ function aiRangeParams() {
   return { from, to };
 }
 
+/* 调用来源的小图标与名称：免费的本地/WorkBuddy 用产品 logo，收费的按厂商用官方 logo；
+   云端大模型（provider=llm）按模型名识别厂商，认不出就给通用云端图标 */
+function provMeta(it) {
+  const p = it.provider;
+  if (p === 'local') return { icon: 'fnos-icon.png', name: '本地模型 · 飞牛NAS' };
+  if (p === 'workbuddy') return { icon: 'workbuddy-icon.png', name: 'WorkBuddy' };
+  if (p === 'tencent') return { icon: 'prov-tencent.png', name: '腾讯云 · 计费' };
+  if (p === 'qwen') return { icon: 'prov-qwen.png', name: '通义千问 · 计费' };
+  if (p === 'llm') {
+    const m = String(it.model || '').toLowerCase();
+    const vendors = [
+      [/deepseek/, 'prov-deepseek.png', 'DeepSeek · 计费'],
+      [/qwen|qwq|tongyi|通义/, 'prov-qwen.png', '通义千问 · 计费'],
+      [/doubao|豆包/, 'prov-doubao.png', '豆包 · 计费'],
+      [/glm|chatglm|zhipu|智谱/, 'prov-zhipu.png', '智谱 GLM · 计费'],
+      [/kimi|moonshot/, 'prov-kimi.png', 'Kimi · 计费'],
+      [/gpt|chatgpt|openai|(^|[^a-z])o[134](-|$)/, 'prov-openai.png', 'OpenAI · 计费'],
+    ];
+    for (const [re, icon, name] of vendors) {
+      if (re.test(m)) return { icon, name };
+    }
+    return { icon: 'prov-cloud.svg', name: '云端大模型 · 计费' };
+  }
+  return null;
+}
+
 async function loadAiCalls() {
   const tbody = $('aiRows');
   tbody.innerHTML = '<tr><td colspan="9" style="color:#8a9099">加载中…</td></tr>';
@@ -1454,16 +1480,16 @@ async function loadAiCalls() {
   if (!d.items.length) {
     tbody.innerHTML = '<tr><td colspan="9" style="color:#8a9099">没有匹配的调用记录</td></tr>';
   } else {
-    tbody.innerHTML = d.items.map((it) => `
+    tbody.innerHTML = d.items.map((it) => {
+      const pm = provMeta(it);
+      const tip = (it.model || '') + (pm ? `（${pm.name}）` : '');
+      return `
       <tr>
         <td>${fmtTime(it.ts)}</td>
         <td>${esc(AI_KIND[it.kind] || it.kind)}</td>
         <td>${esc(it.action)}</td>
-        <td title="${esc(it.model)}${it.provider === 'local' ? '（本地模型 · 飞牛NAS）' : ''}${it.provider === 'workbuddy' ? '（WorkBuddy）' : ''}">${
-          it.provider === 'local'
-            ? '<img class="prov-ico" src="fnos-icon.png" alt="飞牛NAS" title="本地模型 · 飞牛NAS">'
-            : (it.provider === 'workbuddy'
-              ? '<img class="prov-ico" src="workbuddy-icon.png" alt="WorkBuddy" title="WorkBuddy">' : '')}${
+        <td title="${esc(tip)}">${
+          pm ? `<img class="prov-ico" src="${pm.icon}" alt="${esc(pm.name)}" title="${esc(pm.name)}">` : ''}${
           esc(it.model || '—')}</td>
         <td class="title" title="${esc(it.title || it.meeting_id)}">${
           it.meeting_id
@@ -1477,7 +1503,8 @@ async function loadAiCalls() {
           (!it.ok && it.detail) ? `<div style="font-size:11px;color:#e34d59;max-width:220px;overflow:hidden;
             text-overflow:ellipsis;white-space:nowrap"
             title="${esc(it.detail)}">${esc(String(it.detail).slice(0, 48))}…</div>` : ''}</td>
-      </tr>`).join('');
+      </tr>`;
+    }).join('');
   }
   $('aiPagerInfo').textContent = d.total
     ? `共 ${d.total} 条 · 第 ${d.page}/${d.pages} 页 · 合计 ${fmtMoney(d.cost)}`
