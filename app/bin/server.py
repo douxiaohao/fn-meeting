@@ -18,6 +18,7 @@ from __future__ import annotations
 import base64
 import bisect
 import hashlib
+import io
 import hmac
 import json
 import os
@@ -35,6 +36,7 @@ import traceback
 import uuid
 import wave
 import zlib
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -44,7 +46,7 @@ from urllib.error import HTTPError, URLError
 
 # ---------------- 路径与配置 ----------------
 
-VERSION = "1.14.5"
+VERSION = "1.14.6"
 
 APP_PORT = int(os.environ.get("APP_PORT", "12770"))
 WEBROOT = Path(os.environ.get("WEBROOT", "./web")).resolve()
@@ -4016,8 +4018,13 @@ WB_ASR_MODEL = "cloud-asr-3"
 # 云端整段接口只返回一整段纯文本（没有逐句时间轴、也没有 speaker 字段），所以：
 #   · 逐字稿按句末标点拆行，每行不带 [开始,结束,spk:N] 前缀 → 不分说话人；
 #   · 声纹自动认人在 process_meeting 里跳过（提取不出各说话人的声音片段）。
-# 长音频按 WB_ASR_CHUNK_SECONDS 切成 16k 单声道 WAV 分段依次送识别，再把文本拼回。
-WB_ASR_CHUNK_SECONDS = int(os.environ.get("WB_ASR_CHUNK_SECONDS", "600"))
+# 长音频按 WB_ASR_CHUNK_SECONDS 切成 16k 单声道 WAV 分段送识别，再把文本拼回。
+# 云端 /agenttool/v1/asr 单次上传上限 3MB（整个 multipart 请求体），16k/16bit 单声道
+# WAV 每秒 32000 字节 → 单段最多约 80 秒（2.56MB）；给大就会 502
+# "failed to parse multipart form, ensure file size is under 3MB"，所以这里硬性封顶 80 秒。
+WB_ASR_CHUNK_SECONDS = int(os.environ.get("WB_ASR_CHUNK_SECONDS", "80"))
+WB_ASR_MAX_CHUNK_SECONDS = 80
+WB_ASR_PARALLEL = 3  # 分段并发数（保序拼回）
 _WB_SENT_SPLIT = re.compile(r"(?<=[。！？!?；;])")
 _WB_ASR_STATUS = {"at": 0.0, "data": {}}
 
@@ -4155,8 +4162,8 @@ def _wb_split_sentences(text: str) -> list[str]:
 
 
 def transcribe_workbuddy(audio_path: Path, meeting_id: str = "") -> str:
-    """整段识别走 WorkBuddy：ffmpeg 解码成 16k 单声道 PCM，按时间切 WAV 分段，
-    逐段 POST 中继 /api/v1/asr（Bearer 令牌），把返回的纯文本按句拼成逐字稿。
+    """整段识别走 WorkBuddy：ffmpeg 解码成 16k 单声道 PCM，按时间切 WAV 分段（每段 ≤ 80 秒），
+    并发 POST 中继 /api/v1/asr（Bearer 令牌），按顺序把返回的纯文本按句拼成逐字稿。
 
     WorkBuddy 云端整段接口只给整段文本，没有逐句时间戳与说话人分离，
     所以逐字稿不带 [开始,结束,spk:N] 前缀（parse_transcript_lines 会当成
@@ -4166,52 +4173,93 @@ def transcribe_workbuddy(audio_path: Path, meeting_id: str = "") -> str:
     sec = 0.0
     err = ""
     tmp_pcm = UPLOAD_DIR / f".wb_{uuid.uuid4().hex}.pcm"
-    chunk_path = UPLOAD_DIR / f".wb_{uuid.uuid4().hex}.wav"
-    chunk_sec = max(30, WB_ASR_CHUNK_SECONDS)
+    chunk_sec = max(10, min(WB_ASR_CHUNK_SECONDS, WB_ASR_MAX_CHUNK_SECONDS))
     chunks = 0
     out_lines: list[str] = []
+
+    def _post_chunk(idx: int, raw: bytes) -> str:
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(16000)
+            w.writeframes(raw)
+        wav = buf.getvalue()
+        last_err = ""
+        for attempt in range(2):
+            try:
+                d = wb_asr_http(
+                    "POST", "/api/v1/asr", raw=wav,
+                    timeout=max(180, chunk_sec), content_type="audio/wav",
+                    headers={"X-Audio-Mime": "audio/wav",
+                             "X-Audio-Name": f"chunk{idx:03d}.wav"})
+            except Exception as e:  # noqa: BLE001
+                last_err = str(e)
+                if attempt == 0:
+                    time.sleep(0.8)
+                    continue
+                raise
+            if not isinstance(d, dict) or not d.get("ok"):
+                msg = (d.get("error") if isinstance(d, dict) else "") or "中继未返回识别结果"
+                last_err = f"WorkBuddy 整段识别失败：{msg}"
+                if attempt == 0:
+                    time.sleep(0.8)
+                    continue
+                raise RuntimeError(last_err)
+            return str(d.get("text") or "")
+        raise RuntimeError(last_err or "WorkBuddy 整段识别失败")
+
     try:
         _decode_to_pcm(audio_path, tmp_pcm)
         size = tmp_pcm.stat().st_size
         sec = size / 32000.0
         step = chunk_sec * 32000
         total_chunks = max(1, (size + step - 1) // step)
-        with tmp_pcm.open("rb") as fh:
-            idx = 0
-            while True:
-                raw = fh.read(step)
-                if not raw:
-                    break
-                idx += 1
-                with wave.open(str(chunk_path), "wb") as w:
-                    w.setnchannels(1)
-                    w.setsampwidth(2)
-                    w.setframerate(16000)
-                    w.writeframes(raw)
-                d = wb_asr_http(
-                    "POST", "/api/v1/asr", raw=chunk_path.read_bytes(),
-                    timeout=max(180, chunk_sec), content_type="audio/wav",
-                    headers={"X-Audio-Mime": "audio/wav",
-                             "X-Audio-Name": f"chunk{idx:03d}.wav"})
-                if not isinstance(d, dict) or not d.get("ok"):
-                    msg = (d.get("error") if isinstance(d, dict) else "") or "中继未返回识别结果"
-                    raise RuntimeError(f"WorkBuddy 整段识别失败：{msg}")
-                chunks += 1
-                seg_lines = _wb_split_sentences(str(d.get("text") or ""))
-                if not seg_lines:
-                    continue
-                if total_chunks > 1:
-                    out_lines.append(f"[第 {idx} 段]")
-                out_lines.extend(seg_lines)
+        results: dict[int, str] = {}
+        pending: dict = {}
+        idx = 0
+
+        def _collect(done):
+            for f in done:
+                i = pending.pop(f)
+                results[i] = f.result()
+
+        with tmp_pcm.open("rb") as fh, ThreadPoolExecutor(max_workers=WB_ASR_PARALLEL) as ex:
+            try:
+                while True:
+                    raw = fh.read(step)
+                    if not raw:
+                        break
+                    idx += 1
+                    fut = ex.submit(_post_chunk, idx, raw)
+                    pending[fut] = idx
+                    if len(pending) >= WB_ASR_PARALLEL:
+                        done, _ = wait(list(pending), return_when=FIRST_COMPLETED)
+                        _collect(done)
+                while pending:
+                    done, _ = wait(list(pending), return_when=FIRST_COMPLETED)
+                    _collect(done)
+            except Exception:
+                for f in list(pending):
+                    f.cancel()
+                raise
+
+        for i in range(1, idx + 1):
+            chunks += 1
+            seg_lines = _wb_split_sentences(results.get(i, ""))
+            if not seg_lines:
+                continue
+            if total_chunks > 1:
+                out_lines.append(f"[第 {i} 段]")
+            out_lines.extend(seg_lines)
     except Exception as e:  # noqa: BLE001
         err = str(e)
         raise
     finally:
-        for p in (tmp_pcm, chunk_path):
-            try:
-                p.unlink(missing_ok=True)
-            except OSError:
-                pass
+        try:
+            tmp_pcm.unlink(missing_ok=True)
+        except OSError:
+            pass
         log_ai_call("asr", "录音文件识别", provider="workbuddy",
                     model=WB_ASR_MODEL, meeting_id=meeting_id, ok=not err,
                     ms=(time.time() - t0) * 1000, amount=sec if not err else 0.0,
