@@ -1,573 +1,845 @@
-# AI 会议助手 · 飞牛 fnOS 原生应用（fn-meeting）
+<div align="center">
 
-把原来的 Docker 版会议助手改造成 fnOS 原生 FPK 应用：接入飞牛统一网关，复用 NAS 登录态，
-通过 `https://{fnid}.fnos.net/app/fn-meeting/` 直接访问，iPhone 可正常调麦克风录音。
+<img src="ICON_256.PNG" alt="fn-meeting" width="120" />
 
-## 为什么用 gatewaySocket 而不是端口模式
+# fn-meeting · AI 会议助手
 
-飞牛有两套入口机制，差别很关键：
+**飞牛 fnOS 原生会议纪要应用** —— 录音、实时转写、说话人分离、声纹认人、AI 纪要，
+以及腾讯会议同步与多来源导入，一套跑在自己 NAS 上的会议知识流水线。
 
-| 入口 | 配置 | 是否注入身份头 | 结论 |
-|---|---|---|---|
-| 端口服务 | `port` + `type:url` | **不会**，只有 `X-Trim-Host/Port/Source` | 显示「未识别用户」，做不了用户隔离 |
-| 统一网关 | `gatewayPrefix` + `gatewaySocket` | 会注入 `X-Trim-Userid / Username / Isadmin` | 正确做法 |
+[![License](https://img.shields.io/badge/License-Non--Commercial-orange.svg)](LICENSE)
+[![Platform](https://img.shields.io/badge/Platform-fnOS%20FPK-1f6feb.svg)](https://www.fnnas.com/)
+[![Version](https://img.shields.io/badge/Version-1.15.1-2ea043.svg)](manifest)
+[![Backend](https://img.shields.io/badge/Backend-Python%20stdlib-3776AB?logo=python&logoColor=white)](app/bin/server.py)
+[![Frontend](https://img.shields.io/badge/Frontend-Vanilla%20JS-F7DF1E?logo=javascript&logoColor=black)](app/web)
+[![PRs](https://img.shields.io/badge/PRs-Welcome-brightgreen.svg)](#贡献与反馈)
 
-本项目用 Unix Socket（`${TRIM_APPDEST}/app.sock`）接入统一网关，所以：
+</div>
 
-- HTTPS 由飞牛证书负责，不用折腾 Tailscale Funnel / 反代
-- 登录由网关强制校验（未登录直接 `invalid token`），应用内不写登录逻辑
-- 应用端口被防火墙挡住局域网直连，外部只能走网关，暴露面更小
+> [!IMPORTANT]
+> 本项目以 **非商业开源许可** 发布：个人 / 学习 / 研究 / 非营利使用免费，**禁止商业用途**；
+> 二次开发或分发必须保留版权声明并注明原始仓库地址
+> <https://github.com/douxiaohao/fn-meeting>。详见 [开源许可](#开源许可与二次开发)。
 
-实测（用一个临时探测应用验证后即卸载）：经网关访问时，应用收到的请求头包含
-`X-Trim-Userid: 1000`、`X-Trim-Username: douxiaohao`、`X-Trim-Isadmin: true`。
+---
+
+## 目录
+
+- [项目简介](#项目简介)
+- [功能特性](#功能特性)
+- [技术路线总览](#技术路线总览)
+- [快速开始](#快速开始)
+- [使用指南](#使用指南)
+- [技术实现详解](#技术实现详解)
+  - [1. 飞牛网关接入与身份隔离](#1-飞牛网关接入与身份隔离)
+  - [2. 录音与识别链路](#2-录音与识别链路)
+  - [3. 说话人分离、编号与合并](#3-说话人分离编号与合并)
+  - [4. 声纹认人：双声纹库与多模版](#4-声纹认人双声纹库与多模版)
+  - [5. AI 纪要：提示词与渲染](#5-ai-纪要提示词与渲染)
+  - [6. 数据模型](#6-数据模型)
+  - [7. 管理后台与 AI 调用统计](#7-管理后台与-ai-调用统计)
+  - [8. 腾讯会议同步与多来源导入](#8-腾讯会议同步与多来源导入)
+- [本地模型库 speech-lab](#本地模型库-speech-lab)
+- [本地 WorkBuddy 通道 workbuddy-relay](#本地-workbuddy-通道-workbuddy-relay)
+- [配置项参考](#配置项参考)
+- [API 概览](#api-概览)
+- [目录结构](#目录结构)
+- [已知限制与常见问题](#已知限制与常见问题)
+- [更新日志](#更新日志)
+- [开源许可与二次开发](#开源许可与二次开发)
+- [免责声明](#免责声明)
+- [致谢](#致谢)
+
+---
+
+## 项目简介
+
+fn-meeting 是一个运行在 **飞牛 fnOS** 上的原生 FPK 应用：通过飞牛统一网关接入 NAS 登录态，
+用手机或浏览器直接录音，结束（或导入音频）后自动完成
+**语音识别 → 说话人分离 → 声纹认人 → 结构化纪要 → 归档检索** 全流程。
+
+和「把音频丢给某个云端 SaaS」不同，这个项目的设计取向是 **本地优先、引擎可插拔**：
+
+- **识别、声纹、纪要都可以选云端或本地**：腾讯云、通义千问 Qwen-Audio、NAS 本地的 `speech-lab`
+  （sherpa-onnx 流式 / 离线模型 + 声纹 + 说话人分离）、以及 WorkBuddy 桌面客户端中继；
+- **数据落在自己的 NAS**：SQLite + 本地录音文件，按 NAS 用户隔离，录音与声纹不出内网即可完成全流程；
+- **后端零第三方依赖**：`app/bin/server.py` 只用 Python 标准库（HTTP、SQLite、HMAC、多线程、ffmpeg 子进程），
+  前端是原生 HTML/CSS/JS，没有构建步骤，方便在 NAS 上直接热修；
+- **可观测**：每一次 ASR / 声纹 / 大模型调用都写入 `ai_calls` 流水，能看调用量、耗时、估算费用与失败原因。
+
+> 项目从 1.0.0 迭代到 1.15.1，经历了「腾讯云单引擎 → 本地模型 → Qwen → WorkBuddy 中继 → 管理后台改版」
+> 多轮演进。这份 README 描述的是 **1.15.1 的完整形态与技术路线**，历史细节见 [更新日志](#更新日志) 与 `manifest`。
+
+---
+
+## 功能特性
+
+### 录制与转写
+
+- **网页 / 手机录音**：同源 HTTPS（飞牛网关证书），iPhone 可直接调麦克风；录音时每 15 秒上传分片落盘，
+  结束后 ffmpeg 合并为整段音频统一识别。
+- **实时上屏**：边录边出字（腾讯云 v3 WebSocket / 本地流式 / Qwen 流式 / WorkBuddy 实时），可总开关。
+- **多引擎识别**：实时与整段识别可分别选择来源：
+
+  | 来源 | 实时上屏 | 整段识别 | 说话人分离 | 费用 |
+  | --- | --- | --- | --- | --- |
+  | 腾讯云 | v3 WebSocket | 录音文件识别 V3 `bigmodel` | ✅ | 按量计费 |
+  | 本地模型 `speech-lab` | sherpa-onnx 流式 | 分离 + Silero VAD + 离线 paraformer | ✅ | 0 |
+  | 通义千问 Qwen-Audio | 流式代理 WS | 异步 filetrans | ✅ | 按 token 计费 |
+  | WorkBuddy 中继 | `cloud-asr-3` 实时 | `/agenttool/v1/asr` 纯文本 | ❌ | 0（复用桌面端会话） |
+
+- **静音检测**：ffmpeg 单次解码同时取峰值 / 均值 / 有声时长，全程无声不产生识别调用。
+- **长录音**：超 3MB 先转 16k 单声道低码率，仍超限再切片识别（腾讯云 15 分钟/片；WorkBuddy 80 秒/片、3 路并发）。
+
+### 说话人与声纹
+
+- **说话人分离**：整段识别自动分人，逐字稿按 `[m:ss.sss,m:ss.sss,spk:N] 文本` 落库。
+- **编号归一化与合并**：`spk` 按首次出现顺序压成 `0..n-1`；被拆开的同一人可勾选合并，并自动重写纪要。
+- **声纹认人（双库）**：腾讯云声纹库 / 本地声纹库二选一。每个登录账号独立一组，
+  一个人可有多份**模版**；自动认人按最高分匹配，阈值可调（腾讯云默认 70，本地余弦×100 默认 55）。
+- **人工入库规则**：只有「给新面孔起名」或「从声纹库选已有的人」才写入声纹，自动命中只留痕不加模版。
+- **本地库无上限**：本地向量存 SQLite，每人可追加无限份模版；腾讯云保留每人 3 份、每组 20 个说话人 ID 的限制。
+- **会议追溯**：后台可看每个人 / 每份模版命中过哪些会议、当时相似度，以及命中流水 `vp_matches`。
+
+### 纪要与知识管理
+
+- **AI 纪要**：五段式结构化纪要（会议概要 / 讨论要点 / 决议 / 待办与负责人 / 风险），
+  支持云端 OpenAI 兼容接口（DeepSeek 等）或 WorkBuddy 中继（`deepseek-v4.1-flash`）。
+- **纯文本兜底提示词**：逐字稿没有 `spk` 时间轴（文本导入、WorkBuddy 整段）时自动切换纯文本提示词。
+- **人工校对**：纪要 Markdown 与逐字稿均可在线编辑，标「已人工修改」；改名 / 合并后自动重写纪要。
+- **多来源**：本系统录音、语音导入（m4a/mp3/wav/…）、文本导入、腾讯会议元宝纪要同步，统一列表与筛选。
+- **回放与导出**：内嵌播放器支持 Range 拖动；录音、纪要 Markdown、逐字稿均可下载。
+
+### 管理与运维
+
+- **管理后台**（仅管理员，`/admin`）：概览统计、全量检索、AI 调用统计与明细、参数配置、声纹库、腾讯会议、运行日志。
+- **参数配置**：左侧「当前生效链路 + 配置分区」，右侧单分区编辑；模型来源带图标卡片选择，
+  选中哪个来源只展开该来源参数；**保存后才刷新生效链路**；密钥留空不修改，永不回显明文。
+- **运行日志页**：只读查看 `server.log` / `info.log` 末尾 300 行，按级别筛选、自动刷新、下载。
+- **权限**：只信任飞牛网关注入的 `X-Trim-Userid / Username / Isadmin`，普通用户只能看到自己的会议，
+  管理员看全部；静态资源与接口同样校验。
+
+---
+
+## 技术路线总览
+
+### 系统架构
+
+```mermaid
+flowchart LR
+  subgraph Client["浏览器 / 飞牛 App"]
+    UI["index.html + app.js<br/>admin.html + admin.js<br/>report-md.js"]
+  end
+
+  subgraph Gateway["fnOS 统一网关"]
+    GW["Unix Socket app.sock<br/>注入 X-Trim-Userid / Username / Isadmin"]
+  end
+
+  subgraph App["fn-meeting 应用进程（Python 标准库）"]
+    S["server.py<br/>路由 · 鉴权 · 业务 · 调度<br/>SQLite · 线程池 · ffmpeg"]
+    DB[("data/fnm.db<br/>data/uploads/")]
+  end
+
+  subgraph Local["NAS 本地容器（可选）"]
+    SL["speech-lab :8099<br/>sherpa-onnx 流式/离线 ASR<br/>声纹嵌入 · 说话人分离"]
+    WB["workbuddy-client :23882<br/>workbuddy-relay<br/>→ 桌面端已登录会话"]
+  end
+
+  subgraph Cloud["云端服务（可选）"]
+    TC["腾讯云<br/>ASR V3 · 声纹"]
+    QW["通义千问<br/>Qwen-Audio-ASR"]
+    LLM["OpenAI 兼容 LLM<br/>DeepSeek 等"]
+  end
+
+  UI -->|HTTPS| GW --> S
+  S --> DB
+  S -->|HTTP 内网| SL
+  S -->|Bearer| WB
+  S -->|HTTPS| TC
+  S -->|HTTPS| QW
+  S -->|HTTPS| LLM
+```
+
+### 一条录音的处理流水线
+
+```mermaid
+sequenceDiagram
+  participant U as 浏览器
+  participant S as server.py
+  participant E as 识别引擎
+  participant V as 声纹库
+  participant L as 纪要模型
+
+  U->>S: 录音分片（每 15s，只落盘 + 人声检测）
+  U->>S: 结束录音
+  S->>S: ffmpeg concat 合并 → 16k 单声道
+  S->>S: 人声检测（静音则跳过）
+  S->>E: 整段识别（带说话人分离）
+  E-->>S: 逐字稿 [时间, spk:N]
+  S->>V: 每个 spk 切片 → 1:N 声纹检索
+  V-->>S: 命中姓名 / 分数 / 模版 ID
+  S->>S: speaker_map + vp_matches 落库
+  S->>L: 带说话人姓名的逐字稿 → 生成纪要
+  L-->>S: 五段式 Markdown
+  S-->>U: 详情页（逐字稿 / 纪要 / 录音回放）
+```
+
+### 设计取舍
+
+| 决策 | 原因 |
+| --- | --- |
+| 后端只用 Python 标准库 | NAS 环境不装依赖也能跑；升级只需替换文件 |
+| 前端原生 JS、无构建 | 通过网关子路径访问，改完即生效；避免 Node 工具链 |
+| 飞牛统一网关 + Unix Socket | 网关注入身份头、HTTPS 由飞牛负责，应用不写登录逻辑，端口不暴露局域网 |
+| 识别结果以「整段识别」为准 | 实时只负责上屏不写库；整段有说话人分离与时间轴，纪要更稳 |
+| 声纹按登录账号分组 | 同一个人换项目不再重复注册，比对只查 1 组，账号间互不可见 |
+| 外部调用全部记账 | 云厂商按量计费，流水能定位「哪场会花了多少钱」 |
+| 本地模型独立容器 | 与 fn-meeting 进程隔离，CPU / 内存可单独限额，升级模型不重启应用 |
+
+---
+
+## 快速开始
+
+### 环境要求
+
+- 飞牛 fnOS（NAS），已启用应用中心与统一网关；
+- 打包需要 `fnpack`（fnOS FPK 打包工具）；
+- 运行期无需额外 Python 包；长录音处理依赖包内自带的 `app/bin/ffmpeg`（x86_64 静态版，GPLv3）；
+- 可选：Docker（部署 `speech-lab` 本地模型库、`workbuddy-client` 中继容器）。
+
+### 构建 FPK
+
+```bash
+cd fn-meeting
+./pack.sh          # 产出 fn-meeting-<version>.fpk（约 33MB，主要是内置 ffmpeg 与 tmeet）
+```
+
+### 安装
+
+在飞牛应用中心上传 fpk 安装；或使用 `fnos-cli`：
+
+```bash
+fnos-cli file upload '/vol2/1000/04_软件与工具' ./fn-meeting-1.15.1.fpk --overwrite replace --yes
+
+fnos-cli app install-fpk --remote-path '/vol2/1000/04_软件与工具/fn-meeting-1.15.1.fpk' \
+  --volume-id 2 --data-volume-id 2 \
+  --custom-parameters '[{"key":"APP_PORT","value":"12770"}]' --yes
+```
+
+> [!NOTE]
+> 升级时若应用中心提示已安装（错误 `10236`），请先在应用中心卸载（**数据保留**）再安装新包；
+> 包内刻意不带 `wizard/uninstall`，因此也可用 `fnos-cli app uninstall fn-meeting` 卸载。
+
+### 首次配置
+
+1. 浏览器打开 `https://{fnid}.fnos.net/app/fn-meeting/`（或飞牛 App 内打开）；
+2. 首次安装向导可填腾讯云 `SDKAppID / SecretKey`、AI 纪要 API Key，**均可留空**，装好后在
+   「右上角 → 管理后台 → 参数配置」里补；
+3. 在「参数配置」里选择识别来源、声纹来源、纪要来源，点「保存配置」即时生效，无需重启。
+
+### 本地开发 / 调试
+
+```bash
+DATA_DIR=/tmp/fnm/data APP_VAR=/tmp/fnm CONFIG_FILE=/tmp/fnm/config.json \
+APP_PORT=12770 WEBROOT=./app/web python3 app/bin/server.py
+# 浏览器打开 http://127.0.0.1:12770/  （本地 TCP 入口按 Host 视为本地管理员）
+```
+
+---
+
+## 使用指南
+
+### 会议首页
+
+- **录音**：填写标题 / 项目 / 级别，点开始录音；录音区有 20 段电平条与静音提示。
+- **历史记录**：按项目、级别、来源、关键字筛选；点开看详情。
+- **详情页**：录音回放、逐字稿、说话人命名（输入新名字或从声纹库下拉选人）、合并说话人、
+  重新识别声纹、编辑逐字稿 / 纪要、重新生成纪要、下载。
+- **导入**：语音导入（音频文件走完整识别流程）、文本导入（贴入逐字稿 / 聊天记录直接生成纪要）。
+
+### 管理后台
+
+入口：`{网关前缀}/admin`，仅管理员可访问。
+
+| 页签 | 作用 |
+| --- | --- |
+| 历史记录 | 概览统计 + 全量会议检索、详情、下载、删除、重新生成 |
+| AI 调用 | 调用量 / 估算费用 / 识别时长 / 失败率 / 每日趋势 / 明细筛选 |
+| 参数配置 | 实时上屏、整段识别、声纹认人、AI 纪要、费用估算单价 |
+| 声纹库 | 腾讯云 / 本地两个库，按人分组、展开模版、会议追溯、删除、检测服务 |
+| 腾讯会议 | 授权、手动 / 定时同步、历史回溯、同步记录 |
+| 运行日志 | `server.log` / `info.log` 查看、筛选、下载 |
+
+### 声纹怎么用
+
+1. 在「参数配置 → 声纹认人」选声纹来源（腾讯云 / 本地模型），保存；
+2. 会议结束后，未命名说话人输入新名字，或从右侧下拉选一个已有的人，点「保存说话人」；
+3. 保存时后端切出该说话人的音频并注册声纹，返回「入库了几份 / 跳过原因」；
+4. 之后同账号的会议会自动认人并写名字；识别不准可在详情页「重新识别声纹」或后台删除旧模版。
+
+---
+
+## 技术实现详解
+
+### 1. 飞牛网关接入与身份隔离
+
+飞牛有两套入口：端口服务（`port` + `type:url`）**不会注入身份头**，只有统一网关
+（`gatewayPrefix` + `gatewaySocket`）会注入 `X-Trim-Userid / X-Trim-Username / X-Trim-Isadmin`。
+
+- 进程同时监听 Unix Socket `${TRIM_APPDEST}/app.sock`（网关）与 `127.0.0.1:APP_PORT`（健康检查 / 排障）；
+- 请求路径先剥离 `/app/fn-meeting` 前缀；入口不带结尾斜杠时 302 到带斜杠版本，保证相对资源不 404；
+- 身份只取自网关 Header，不信任请求体或查询参数里的 uid；普通用户按 `owner_uid` 隔离，管理员可看全部；
+- 本地 TCP 调试时（无身份头）按 Host 判断，`127.0.0.1 / localhost` 视为本地管理员。
+
+### 2. 录音与识别链路
+
+**录音阶段**：浏览器 `MediaRecorder` 每 15 秒上传一个分片（`/api/meetings/{id}/chunk`），
+后端只落盘并做算法人声检测（1.11.3 起分片不再送识别，避免与整段识别重复计费）。
+实时上屏由独立链路负责：浏览器抽 16k/16bit PCM，经服务端代理或票据直连推送。
+
+**结束阶段**（`process_meeting`）：
+
+1. ffmpeg `concat` 合并分片，必要时转 16k 单声道 24kbps；
+2. 人声检测（峰值 ≤ -45dB / 有声 < 0.6s / 均值 ≤ -55dB 任一命中即静音）；
+3. 按 `ASR_OFF_PROVIDER` 整段识别；
+4. 按声纹来源自动认人（`auto_identify_speakers`）；
+5. 用姓名替换逐字稿并生成纪要（`summarize_transcript`）；
+6. 写库、记 `ai_calls`。
+
+**四个识别引擎的实现要点**：
+
+| 引擎 | 实时 | 整段 | 关键实现 |
+| --- | --- | --- | --- |
+| 腾讯云 | 浏览器连 `wss://asr.cloud-rtc.com/asr/v3`，后端只签 UserSig 票据；首帧 3 秒内必须发 `start` | 录音文件识别 V3 `bigmodel` + `speaker_diarization`；≤5MB 内联 Base64，超限压缩 / 切片 | 签名用 SDKAppID + SecretKey；SecretKey 不出后端 |
+| 本地 `speech-lab` | 浏览器每 1s 把 PCM POST `/api/asr/live` → 后端转 `/api/live` | ffmpeg 解码 → `POST /api/sv/diarize`（默认 wespeaker，降噪 + 聚类）→ `POST /api/asr/offline`（Silero VAD 切句 + 离线 paraformer，按说话人切换点切句）→ 按时间重叠归并 | 分离失败退回全篇 `spk:0`；旧版 speech-lab 无离线接口时回退 60s 流式分片 |
+| 通义千问 Qwen | 后端代理 DashScope 流式 WebSocket | 上传 → 提交 `filetrans` → 轮询 → 解析带 `spk` 的结果 | 说话人分离开关、语言提示；按 token 记账 |
+| WorkBuddy 中继 | 中继 `/api/v1/asr/live/{start,push,end}` 连 `wss://www.workbuddy.cn/v2/audio/asr?model=cloud-asr-3` | 中继 `POST /api/v1/asr` 转发云端 `/agenttool/v1/asr`（multipart）；长音频按 80 秒切片、3 路并发、失败重试 1 次，按句末标点拆行 | 整段只返回纯文本，无时间戳 / 无说话人；单次上传上限 3MB（约 80 秒 16k WAV） |
+
+> WorkBuddy 整段识别没有 `spk` 时间轴，因此选中后声纹认人整卡置灰、纪要自动改用纯文本提示词。
+
+### 3. 说话人分离、编号与合并
+
+- 逐字稿格式固定为 `[m:ss.sss,m:ss.sss,spk:N] 文本`，前后端、本地模型、腾讯会议导入共用；
+- `renumber_speakers()` 按首次出现顺序把 `spk` 压成 `0..n-1`，长录音分段之间整体平移不撞号；
+- 本地分离使用 UPGMA 平均连接聚类（默认 `merge=0.5`）避免远场低信噪比录音把多人并成一人，
+  分离前用 ffmpeg `afftdn` 降噪，默认模型 `wespeaker`；
+- 合并说话人（`POST /api/meetings/{id}/merge-speakers`）：改写逐字稿中的 `spk`、合并
+  `speaker_map / spk_auto / vp_debug`、重排编号并触发纪要重写；
+- 展示统一从「说话人1」起算（`spk + 1`），提示词与界面一致。
+
+### 4. 声纹认人：双声纹库与多模版
+
+**数据与分组**：
+
+- `voiceprints` 表一行 = 一份模版（`provider` 为 `tencent` 或 `local`，`group_id` 按登录账号哈希生成 `u_…`）；
+- 同一姓名可有多份模版，1:N 比对时一起参与、取最高分；
+- 删除模版时同步删云端声纹（本地库直接删行）；删掉最后一份后分组与占位行一起消失。
+
+**自动认人**（`auto_identify_speakers`）：
+
+1. 解析逐字稿得到每个 `spk`，用 `speaker_spans()` 合并连续发言区间（间隔 ≤1.2s 合并，丢弃 <3s），按长度降序取最多 3 段；
+2. ffmpeg 切 16k 单声道 WAV（单段最长 20s）；
+3. 腾讯云：`VoicePrintGroupVerify`（TopN=5，按阈值默认 70）；本地：`/api/sv/embed` 算向量，与库内 `provider='local'` 向量做余弦相似度 ×100（阈值默认 55）；
+4. 命中写入 `speaker_map` 与 `spk_auto`，并在 `vp_matches` 留痕（会议、说话人、模版 ID、分数）；
+5. 诊断信息落 `meetings.vp_debug`，详情页解释「未达阈值 / 未开通 / 无额度」等原因。
+
+**人工入库**（`enroll_meeting_speakers`，保存说话人时同步执行）：
+
+| 入口 | `mode` | 行为 |
+| --- | --- | --- |
+| 输入新名字 | `new` | 库里没有则建新分组；已有同名（含占位行）则追加模版，不会产生第二个同名组 |
+| 下拉选已有的人 | `pick` | 给该人追加一份模版；名字若刚被删则跳过并提示 |
+
+护栏：
+
+- 同一场会议 + 同一个人只入一次（重复保存不重复计费）；
+- 腾讯云：每人最多 `VP_MAX_TEMPLATES`（默认 3）份、每组最多 `VP_GROUP_CAP=20` 个说话人 ID；
+- 本地库：**人数与份数均不设上限**（向量只占本地 SQLite 空间）；
+- 自动命中不入库，只写流水。
+
+**本地声纹模型**：由 `speech-lab` 的 `/api/sv/embed` 计算，默认 `wespeaker`（也可选 `campplus`、`eres2netv2`、`eres2net_large`），
+输出归一化向量（float32）直接存 `voiceprints.embedding`。注册、比对、自动认人全部本地完成，零费用。
+
+> 腾讯云注意：`VoicePrintEnroll` 开箱即用，但 `VoicePrintGroupVerify`（1:N）属于增值服务，
+> 需在控制台开通「声纹识别 / 说话人识别」并购买资源包或开通后付费，否则会出现「库里有人但认不出」。
+> 后台「检测声纹服务」会直接回显原始报错；探针结果缓存 7 天，避免重启反复计费。
+
+### 5. AI 纪要：提示词与渲染
+
+- 纪要来源二选一：`LLM_PROVIDER=api`（OpenAI 兼容 `/chat/completions`，默认 DeepSeek）或
+  `workbuddy`（中继 `/api/v1/llm/completions`，默认 `deepseek-v4.1-flash`，复用桌面端会话、费用 0）；
+- 提示词区分三类逐字稿：带 `[m:ss,spk]` 时间轴、纯文本（文本导入 / WorkBuddy 整段）、腾讯会议元宝纪要；
+- 输出为五段式 Markdown；前端 `report-md.js` 做结构化渲染（要点卡片、编号、分节），
+  并对元宝纪要那种「一、…1.…」无换行长文按序号 / 条 / 句拆层；
+- 人工修改纪要或逐字稿后保存 `report_edited_at / transcript_edited_at`，AI 重写时清空人工标记；
+- 逐字稿编辑按行号增量替换正文，时间戳一律保留（声纹切样本与回放定位依赖时间轴）。
+
+### 6. 数据模型
+
+SQLite 数据库位于 `$TRIM_PKGVAR/data/fnm.db`，主要表：
+
+| 表 | 用途 |
+| --- | --- |
+| `meetings` | 会议主表：标题、项目、级别、来源、`owner_uid`、录音文件、逐字稿、纪要、状态、`speaker_map`、`spk_auto`、`vp_debug`、`todos` 等 |
+| `voiceprints` | 声纹模版：`owner_uid`、`name`、`provider`、`group_id`、`voiceprint_id`、`meeting_id`、`seconds`、`embedding` |
+| `vp_matches` | 自动认人流水：会议、说话人、命中姓名、模版 ID、分数、时间 |
+| `speakers` | 旧版声纹登记（已迁移，保留兼容） |
+| `ai_calls` | 每次外部 AI 调用：能力、动作、来源、模型、会议、耗时、用量、费用、成功 / 失败、原始报错 |
+| `tmeet_sync` | 腾讯会议同步记录与去重（会议号 + 纪要 ID） |
+| `kv` | 键值状态：迁移标记、探针缓存、腾讯会议绑定、回溯游标等 |
+
+数据目录：
+
+```
+$TRIM_PKGVAR/data/
+├── fnm.db               # SQLite
+├── config.override.json # 管理后台保存的配置覆盖（0600）
+├── uploads/             # 录音分片、合并后的音频
+├── logs/                # server.log / info.log
+└── tmeet/               # 腾讯会议 CLI 登录态与配置
+```
+
+### 7. 管理后台与 AI 调用统计
+
+- **记账**：`log_ai_call()` 统一写 `ai_calls`，失败只打日志不上抛，不影响主流程；
+  会议归属通过线程级 `ai_bind(meeting_id)` 传递；
+- **费用口径**：只是折算参考值，单价可在「参数配置 → 费用估算单价」调整，不重算历史流水：
+
+  | 能力 | 用量口径 | 默认单价 |
+  | --- | --- | --- |
+  | 录音识别 | 音频秒数 | 1.5 元/小时 |
+  | 声纹比对 | 调用次数 | 4.2 元/千次 |
+  | 纪要 | 输入 / 输出 token | 输入 2 元/百万、输出 8 元/百万 |
+  | Qwen 整段 / 实时 | 输入 / 输出 token | 0.8/2.7、6/4.5 元/百万 |
+
+- **本地 / WorkBuddy 调用**照常留痕（`provider=local / workbuddy`，`cost=0`），用于统计与排障；
+- **参数配置页**（1.15.0 改版）：左侧常驻「当前生效链路 + 配置分区」，右侧一次只编辑一个分区；
+  模型来源为带图标的卡片按钮；未保存改动不影响生效链路；保存条位于右侧卡片下方；
+- **运行日志**：`GET /api/admin/logs?file=server.log|info.log&lines=300`，仅管理员可访问。
+
+### 8. 腾讯会议同步与多来源导入
+
+- **腾讯会议**：内置官方 Linux CLI（`app/bin/tmeet`），管理后台扫码 / 打开授权链接登录，
+  同步已结束会议的**元宝纪要**（无逐字稿与音频）；access token 6 小时、refresh token 30 天自动续期；
+  去重键「会议号 + 纪要 ID」；默认每天 21:00 拉近 7 天；
+  历史回溯按 30 天一段游标推进，撞到「20 篇/天/人」额度后次日自动从断点继续；
+- **语音导入**：`POST /api/import/audio`，与录音走同一套 `process_meeting`（识别 → 声纹 → 纪要）；
+- **文本导入**：`POST /api/import/text`，跳过识别直接存原文并生成纪要，使用独立纯文本提示词；
+- 记录带 `source`（`record / audio / text / tmeet`）与 `source_ref`（会议号或来源备注），列表与后台均可按来源筛选。
+
+---
+
+## 本地模型库 speech-lab
+
+`speech-lab` 是配套的 **本地语音模型容器**（默认 `http://<NAS>:8099`，`ASR_LOCAL_URL` 指向它），
+一个容器同时提供流式识别、离线整段识别、声纹嵌入与说话人分离，全部基于 `sherpa-onnx`，
+供 fn-meeting 在「本地模型」来源下调用，也提供独立评测接口。
+
+### 能力与模型
+
+| 能力 | 接口 | 模型 | 说明 |
+| --- | --- | --- | --- |
+| 流式识别（实时上屏） | `POST /api/live?sid=&model=`、`/api/live/end?sid=` | `zh-14m`、`paraformer`（在线） | 返回增量句子 `{lines, text}` |
+| 离线整段识别 | `POST /api/asr/offline?model=&threads=&framed=1` | `paraformer-offline`（+ `silero_vad.onnx`） | VAD 切句、句级时间戳；`framed=1` 时 body 前带 JSON meta（说话人 turns），按说话人切换点切句 |
+| 说话人分离 | `POST /api/sv/diarize?model=&threads=&merge=` | `wespeaker`（默认）、`campplus`、`eres2netv2`、`eres2net_large` | 子进程运行（`diarize_worker.py`），避免长任务持 GIL 卡住 uvicorn；先 `afftdn` 降噪，UPGMA 合并 |
+| 声纹嵌入 | `POST /api/sv/embed?model=` | 同上（`models/sv/*.onnx`） | 输入 16k 单声道 PCM，返回 192 维归一化向量 |
+| 模型清单 / 探活 | `GET /api/health`、`GET /api/sv/models` | — | 回显模型列表、线程数、CPU 预算 |
+| 评测 | `GET /api/sv/db`、`POST /api/sv/eval?model=` | — | 只读挂载 fn-meeting 数据，做本地 vs 腾讯效果对照 |
+
+模型目录结构（模型文件需自行下载后放入，不随代码仓库分发）：
+
+```
+speech-lab/
+├── server.py            # FastAPI 入口：流式 / 离线识别 / 健康检查
+├── sv.py                # 声纹嵌入、说话人分离、评测路由（/api/sv/*）
+├── asr_worker.py        # 离线识别子进程（Silero VAD + 离线 paraformer）
+├── diarize_worker.py    # 说话人分离子进程
+├── cpu_guard.py         # CPU 预算守卫：sched_setaffinity 绑核 + 线程数收口
+├── entrypoint.sh        # 首次启动离线安装 wheels，启动 uvicorn :8099
+├── deploy.sh            # 一键上传并部署到 fnOS（fnos-cli）
+├── wheels/              # 离线 Python wheel 包
+└── models/
+    ├── zh-14m/          # 流式 transducer（encoder/decoder/joiner int8 + tokens）
+    ├── paraformer/      # 流式 paraformer（encoder/decoder int8 + tokens）
+    ├── paraformer-offline/  # 离线 paraformer + silero_vad.onnx + tokens
+    └── sv/              # 声纹 ONNX 模型（wespeaker / campplus / eres2net*）
+```
+
+### 部署
+
+```bash
+cd speech-lab
+./deploy.sh              # 上传到 /vol2/@appdata/speech-lab，创建并启动 speech-lab 容器
+# 可选：./deploy.sh --fresh
+```
+
+`deploy.sh` 做的事：
+
+1. 通过 `fnos-cli` 上传代码、模型、wheels 到 `/vol2/@appdata/speech-lab`，并把属主改为容器 uid `959`；
+2. 创建容器 `speech-lab`（镜像 `python:3.11-slim`，映射 `8099`，内存上限 4GB）；
+3. 挂载 `/vol2/@appdata/fn-meeting/data` 到 `/fnm-data:ro`（仅评测读取，服务本身不依赖）；
+4. 等待 `/api/health` 就绪并回显模型清单。
+
+### 资源占用与性能（N150 实测）
+
+- 资源预算：2 逻辑核 / 4GB 内存；fnOS 容器只支持 CPU shares，因此由 `cpu_guard.py` 用
+  `sched_setaffinity` 把进程及所有子进程绑到 2 个核，并把 ORT / OpenBLAS / OMP 线程数收口为 `NUM_THREADS=2`；
+- 流式识别：`zh-14m` RTF ≈ 0.03，`paraformer` RTF ≈ 0.19，首字约 0.65 秒；
+- 说话人分离：子进程运行，约 0.2 倍音频时长量级；离线整段识别随后串行执行，可吃满 2 核；
+- 整段链路内存峰值与音频长度相关，超长会议建议仍用云端或分段处理。
+
+### 在 fn-meeting 中启用
+
+| 配置项 | 建议值 | 说明 |
+| --- | --- | --- |
+| `ASR_LOCAL_URL` | `http://192.168.200.41:8099`（或容器内地址） | fn-meeting 与 speech-lab 的连通地址 |
+| `ASR_RT_PROVIDER` / `ASR_OFF_PROVIDER` | `local` | 实时 / 整段分别可独立选择 |
+| `ASR_LOCAL_MODEL` | `paraformer`（流式回退用） | 离线整段自动使用 `paraformer-offline` |
+| `ASR_LOCAL_DIARIZE` / `ASR_LOCAL_DIARIZE_MODEL` | `1` / `wespeaker` | 关闭或失败时退回全篇 `spk:0` |
+| `VP_PROVIDER` | `local` | 声纹切到本地库 |
+| `VP_LOCAL_MODEL` | `wespeaker` | 本地声纹模型 |
+| `VP_LOCAL_THRESHOLD` | `55` | 余弦 ×100 阈值（对应 0.55） |
+
+保存后可在「参数配置」点「检测本地识别服务 / 检测本地声纹服务」确认模型清单与可用性。
+
+---
+
+## 本地 WorkBuddy 通道 workbuddy-relay
+
+`workbuddy-relay` 是配套的 **Node.js 单文件中继**（无第三方依赖），部署在运行 WorkBuddy 桌面客户端的容器内，
+把客户端的本地网关与云端能力封装成带 Bearer 鉴权的 HTTP 接口，供 fn-meeting 复用：
+
+- **AI 纪要**：转发到桌面端本地网关的 `/api/v1/llm/completions`（默认 `deepseek-v4.1-flash`）；
+- **语音识别**：云端 `cloud-asr-3` 实时接口与 `/agenttool/v1/asr` 整段接口；
+- **积分任务**（可选）：Buddy 加油站签到 + Buddy 旅行派猫猫。
+
+### 工作方式
+
+```mermaid
+flowchart LR
+  F["fn-meeting<br/>server.py"] -->|Bearer RELAY_TOKEN<br/>:23882| R["relay.mjs<br/>容器 workbuddy-client 内"]
+  R -->|本地网关 /api/v1/llm/completions| G["WorkBuddy 桌面端<br/>--serve 本地网关"]
+  R -->|读 workbuddy-desktop.info<br/>AES-256-GCM 解密| S["桌面端登录会话<br/>自动续期"]
+  R -->|HTTPS| C["WorkBuddy 云端<br/>/v2/audio/asr · /agenttool/v1/asr<br/>积分接口"]
+  R --> R2["rewards.sh / 容器自动化"]
+```
+
+### 令牌来源：只读桌面端会话
+
+1. 桌面端把登录会话写到容器内
+   `/opt/wb/home/.local/share/CodeBuddyExtension/Data/Public/auth/workbuddy-desktop.info`，
+   内容为 `$wbEncrypted` 信封（AES-256-GCM）；
+2. 中继通过 Electron 原生绑定拿静态密钥：
+   `ELECTRON_RUN_AS_NODE=1 HOME=/opt/wb/home /opt/wb/app/workbuddy -e "process._linkedBinding('electron_browser_workbuddy_storage').loggerGet()"`，
+   取出 `atRestSecretKey`（缓存 30 分钟）；
+3. 以 `sha256(secretStr)` 为密钥、按固定 AAD 格式解密信封，得到 access / refresh token（必要时二次 JSON 解析）；
+4. **中继绝不自行调 token/refresh**：桌面端自己会定时刷新并原子重写文件（refreshToken 会轮换），
+   中继每次取令牌都重读文件（30 秒缓存），避免与桌面端轮换冲突；
+5. 桌面端被登出或会话失效时，中继返回 401 并提示重新在远程桌面登录；旧托管文件
+   `/opt/wb/state/asr-token.json` 仅作兜底，已不再使用。
+
+### 接口
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/v1/asr/status` | 会话状态（脱敏：uid 尾号、昵称、到期时间、来源 `desktop-session`） |
+| POST | `/api/v1/asr/token/refresh` | 强制重读桌面端会话（排障用） |
+| POST | `/api/v1/asr` | 整段识别：请求体为音频（如 16k WAV），转发 `/agenttool/v1/asr`；上限 3MB，超限回 413 |
+| POST | `/api/v1/asr/live/start` / `push?sid=` / `end?sid=` | 实时识别会话（推 16k PCM，回增量文字） |
+| POST | `/api/v1/llm/completions` | 经本地网关生成纪要文本（`systemPrompt / userPrompt / model / temperature`） |
+| GET | `/api/v1/rewards/status` | 积分账号与旅行状态 |
+| GET | `/api/v1/rewards/credits` | 积分余额汇总（只读） |
+| POST | `/api/v1/rewards/run` | 签到 + 派猫 / 领奖（幂等状态机） |
+| * | `/api/...` | 其余请求带鉴权转发到同容器桌面端本地网关（含 SSE 流式） |
+
+### 部署与配置
+
+1. 在 NAS 上准备运行 WorkBuddy 桌面端的容器（如 `workbuddy-client`，含远程桌面与持久化目录）；
+2. 把 `relay.mjs` 放到容器挂载目录（如 `/opt/wb/relay/relay.mjs`），设置环境变量：
+
+   | 变量 | 说明 |
+   | --- | --- |
+   | `RELAY_PORT` | 监听端口，默认 `23882` |
+   | `RELAY_TOKEN` | 必填，Bearer 令牌（与 fn-meeting 的 `WB_LLM_TOKEN` 一致） |
+   | `WB_ASR_TOKEN_FILE` | 旧兜底令牌文件路径，默认 `/opt/wb/state/asr-token.json` |
+
+3. 启动中继（如 `node /opt/wb/relay/relay.mjs`，由容器 entrypoint / compose 守护），映射 23882；
+4. 通过远程桌面登录 WorkBuddy 账号（建议单独账号，避免影响个人主号），确认 `workbuddy-desktop.info` 已生成；
+5. 验证：
+
+   ```bash
+   curl -s -H "Authorization: Bearer $RELAY_TOKEN" http://192.168.200.41:23882/api/v1/asr/status
+   # 期望：ok=true, token_source="desktop-session", desktop_session.uid_tail=...
+   ```
+
+6. 在 fn-meeting「参数配置」中填写：
+
+   | 配置项 | 示例 | 说明 |
+   | --- | --- | --- |
+   | `LLM_PROVIDER` | `workbuddy` | 纪要走 WorkBuddy |
+   | `WB_LLM_BASE_URL` | `http://192.168.200.41:23882` | 中继地址（容器内可用 `http://127.0.0.1:23882`） |
+   | `WB_LLM_TOKEN` | `<RELAY_TOKEN>` | 中继 Bearer 令牌，留空不修改 |
+   | `WB_LLM_MODEL` | `deepseek-v4.1-flash` | 纪要模型 |
+   | `ASR_RT_PROVIDER` / `ASR_OFF_PROVIDER` | `workbuddy` | 实时 / 整段识别走中继 |
+
+   保存后可点「检测 WorkBuddy 通道」回显网关与语音识别令牌状态，点「查询积分」查看账号积分余额。
+
+7. **整段识别注意**：云端接口单次上传上限 3MB，fn-meeting 已自动按 80 秒切片（16k 单声道 WAV ≈ 2.56MB）、
+   3 路并发并重试；中继对超限请求直接回 413。整段结果只有纯文本（无时间戳 / 无说话人分离），
+   声纹自动认人会自动跳过，纪要走纯文本提示词。
+
+### 容器内定时任务（可选）
+
+`container-rewards.sh` 提供 `/opt/wb/state/rewards.sh [run|checkin|travel|status]`，通过中继的积分接口
+完成「签到 + 派猫 / 领奖」，每次运行只做一个动作（到站→领奖；闲置→派去咖啡馆；旅行中不重复派）。
+可在容器内的 WorkBuddy 客户端里创建每天 00:10（签到 + 派猫）与 05:00（补领奖）两条自动化任务，
+任务由容器内调度器执行，结果写入 `/opt/wb/state/rewards-last.json`。该能力与会议功能相互独立，不需要可忽略。
+
+> [!WARNING]
+> WorkBuddy 相关能力依赖对桌面客户端行为的逆向 / 互操作，**并非官方开放 API**，详见 [免责声明](#免责声明)。
+
+---
+
+## 配置项参考
+
+配置来源优先级：环境变量 / 安装向导 → `data/config.override.json`（管理后台保存，0600）→ 代码默认值。
+后台保存后立即更新内存配置，无需重启；密钥字段留空表示不修改。
+
+### 识别
+
+| 配置项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `RT_ENABLED` | `1` | 实时上屏总开关 |
+| `ASR_RT_PROVIDER` / `ASR_OFF_PROVIDER` | `tencent` | 实时 / 整段来源：`tencent / local / qwen / workbuddy` |
+| `TC_SDKAPPID` / `TC_SECRETKEY` | — | 腾讯云语音识别凭证（实时与录音识别共用） |
+| `TC_ENGINE` / `TC_RT_ENGINE` | `bigmodel` | 腾讯云识别引擎 |
+| `TC_LANGUAGE` | `zh` | 识别语言 |
+| `ASR_LOCAL_URL` | `http://127.0.0.1:8099` | speech-lab 地址 |
+| `ASR_LOCAL_MODEL` | `paraformer` | 本地流式模型（回退用） |
+| `ASR_LOCAL_DIARIZE` / `ASR_LOCAL_DIARIZE_MODEL` | `1` / `wespeaker` | 本地说话人分离 |
+| `QWEN_API_KEY` / `QWEN_BASE_URL` | — / `https://dashscope.aliyuncs.com` | 通义千问凭证与地址 |
+| `QWEN_MODEL_OFF` / `QWEN_MODEL_RT` | `qwen-audio-3.1-asr-flash-filetrans` / `…-streaming` | Qwen 模型名 |
+| `QWEN_DIARIZE` / `QWEN_LANGUAGE` | `1` / `zh` | Qwen 说话人分离与语言提示 |
+| `WB_ASR_CHUNK_SECONDS`（环境变量） | `80` | WorkBuddy 整段切片秒数（硬顶 80） |
+| `WB_ASR_PARALLEL`（常量） | `3` | WorkBuddy 整段并发数 |
+
+### 声纹
+
+| 配置项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `VP_PROVIDER` | `tencent` | `tencent` 腾讯云 / `local` 本地库 |
+| `TC_API_SECRETID` / `TC_API_SECRETKEY` | — | 腾讯云账号级 API 密钥（声纹注册 / 比对） |
+| `VP_THRESHOLD` | `70` | 腾讯云 1:N 阈值（0~100） |
+| `VP_LOCAL_MODEL` | `wespeaker` | 本地声纹模型 |
+| `VP_LOCAL_THRESHOLD` | `55` | 本地阈值（余弦 ×100） |
+| `VP_MAX_TEMPLATES`（环境变量） | `3` | 仅腾讯云：每人最多模版数（本地库无上限） |
+| `VP_GROUP_CAP`（常量） | `20` | 仅腾讯云：每组说话人 ID 上限 |
+
+### 纪要与费用
+
+| 配置项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `LLM_PROVIDER` | `api` | `api` 云端 OpenAI 兼容 / `workbuddy` 中继 |
+| `LLM_BASE_URL` / `LLM_MODEL` / `LLM_API_KEY` | `https://api.deepseek.com/v1` / `deepseek-chat` / — | 云端纪要 |
+| `WB_LLM_BASE_URL` / `WB_LLM_TOKEN` / `WB_LLM_MODEL` | `http://127.0.0.1:23882` / — / `deepseek-v4.1-flash` | WorkBuddy 纪要 |
+| `AI_PRICE_ASR_HOUR` | `1.5` | 录音识别（元/小时） |
+| `AI_PRICE_VP_KCALL` | `4.2` | 声纹比对（元/千次） |
+| `AI_PRICE_LLM_IN` / `AI_PRICE_LLM_OUT` | `2` / `8` | 纪要（元/百万 token） |
+| `AI_PRICE_QWEN_OFF_IN/OUT`、`AI_PRICE_QWEN_RT_IN/OUT` | `0.8/2.7`、`6/4.5` | Qwen（元/百万 token） |
+
+### 腾讯会议
+
+| 配置项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `TMEET_AUTO_SYNC` | `on` | 是否自动同步 |
+| `TMEET_SYNC_HOUR` | `21` | 每天同步时刻（0~23） |
+| `TMEET_SYNC_DAYS` | `7` | 同步最近天数（1~400） |
+
+### 运行环境变量
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `APP_PORT` | `12770` | 本机回环监听端口（网关走 Unix Socket） |
+| `DATA_DIR` / `APP_VAR` / `CONFIG_FILE` / `WEBROOT` | 由 `cmd/main` 注入 | 本地调试可覆盖 |
+
+---
+
+## API 概览
+
+所有接口挂在网关前缀（如 `/app/fn-meeting`）下；身份取自网关注入的 Header。
+
+### 用户侧（节选）
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/me` / `/api/caps` | 当前用户、能力与配置开关 |
+| GET / POST | `/api/meetings` | 会议列表 / 新建录音 |
+| POST | `/api/meetings/{id}/chunk` | 上传录音分片（落盘 + 人声检测） |
+| POST | `/api/meetings/{id}/finish` | 结束录音并触发处理（或重跑） |
+| GET / POST | `/api/meetings/{id}` / `…/update` | 详情 / 改标题、说话人、纪要、逐字稿 |
+| POST | `/api/meetings/{id}/merge-speakers` | 合并说话人 / 整理编号 |
+| POST | `/api/meetings/{id}/vp-retry` | 重新识别声纹 |
+| POST | `/api/meetings/{id}/regenerate` | 重新生成纪要 |
+| GET | `/api/asr/ticket` | 签发实时识别票据 / 会话（按来源） |
+| POST | `/api/asr/live`、`/api/asr/live/end` | 本地 / WorkBuddy 实时识别代理 |
+| GET | `/api/speaker-groups` | 声纹库下拉（当前账号、当前来源） |
+| POST | `/api/import/audio`、`/api/import/text` | 语音 / 文本导入 |
+| GET | `/media/{file}` | 录音回放（Range）/ 下载 |
+
+### 管理员（`/api/admin/*`，需 `X-Trim-Isadmin`）
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/overview` / `/meetings` | 概览 / 全量检索 |
+| GET | `/speakers` / `/speakers/trace` | 声纹库分组列表 / 会议追溯 |
+| POST | `/speakers/delete` | 删除单份模版或整组 |
+| POST | `/vp-probe` / `/vp-migrate` | 声纹服务自检 / 旧声纹迁移 |
+| GET | `/ai-stats` / `/ai-calls` / `/ai-calls/titles` | AI 调用统计 / 明细 / 会议标题下拉 |
+| GET | `/logs` | 运行日志（只读） |
+| GET / POST | `/api/config` | 读取（脱敏）/ 保存配置 |
+| GET / POST | `/api/tmeet/*` | 腾讯会议状态、授权、同步、回溯、记录 |
+| POST | `/api/asr/wb/check`、`/api/asr/wb/credits` | WorkBuddy 通道检测 / 积分查询 |
+
+---
 
 ## 目录结构
 
 ```
 fn-meeting/
-├── manifest                 # service_port=12770，desktop_applaunchname=fn-meeting.main
-├── ICON.PNG / ICON_256.PNG  # 图标（build_icons.py 纯标准库生成）
-├── pack.sh                  # 干净目录打包
-├── build_icons.py
+├── manifest                 # FPK 元信息：版本、入口、权限、changelog
+├── ICON.PNG / ICON_256.PNG  # 图标
+├── pack.sh                  # 干净目录打包 fpk
+├── build_icons.py           # 图标生成脚本
 ├── app/
-│   ├── bin/server.py        # 后端：Python 标准库，无第三方依赖
-│   ├── bin/ffmpeg           # 静态 ffmpeg（x86_64，用于长录音压缩/切片）
-│   ├── bin/FFMPEG-GPLv3.txt
-│   ├── web/                 # 前端（相对路径，适配网关子路径）
-│   │   ├── report-md.js             # 纪要渲染（首页与后台共用一份）
-│   │   ├── index.html/app.js        # 会议首页：录音、实时上屏、历史、详情
-│   │   └── admin.html/admin.js      # 管理后台：概览、全量检索、参数、声纹库
+│   ├── bin/
+│   │   ├── server.py        # 后端全部逻辑（Python 标准库）
+│   │   ├── ffmpeg           # 静态 ffmpeg（x86_64，音频解码/合并/切片）
+│   │   ├── FFMPEG-GPLv3.txt # ffmpeg 许可证
+│   │   └── tmeet            # 腾讯会议官方 Linux CLI
+│   ├── web/
+│   │   ├── index.html/app.js      # 会议首页：录音、实时上屏、历史、详情
+│   │   ├── admin.html/admin.js    # 管理后台：概览、AI 调用、参数、声纹库、腾讯会议、日志
+│   │   ├── report-md.js           # 纪要渲染（首页与后台共用）
+│   │   └── *.png / *.svg          # 厂商图标与前端资源
 │   └── ui/config            # gatewayPrefix + gatewaySocket 入口
-├── cmd/                     # main / install_* / upgrade_* / uninstall_* / config_*
+├── cmd/                     # main / install / upgrade / uninstall / config 生命周期脚本
 ├── config/
 │   ├── privilege            # run-as: package，专用用户 fnmeeting
-│   └── resource             # 空（不需要文件授权、Docker、API Scope）
-└── wizard/
-    ├── install              # 首次安装填腾讯云与 AI 接口密钥
-    ├── config               # 后续可在应用设置里改密钥
-    └── upgrade
+│   └── resource             # 资源声明（空）
+├── wizard/                  # install / config / upgrade 安装向导
+└── tools/tmeet-sync.py      # 腾讯会议同步辅助脚本
+
+（配套仓库外组件，部署在 NAS 容器中）
+speech-lab/                  # 本地语音模型库：ASR + 声纹 + 说话人分离
+workbuddy-relay/             # WorkBuddy 桌面端中继：LLM / ASR / 积分
 ```
 
-> 刻意**不带** `wizard/uninstall`：带卸载向导会让 `appcenter-cli app uninstall` 要求额外参数，
-> 命令行就无法卸载，只能去应用中心界面点。
+---
+
+## 已知限制与常见问题
+
+- **升级**：应用中心直接覆盖安装可能报 `10236`，需先卸载（数据保留）再安装；纯代码改动可热替换 `server.py` / `web/*` 后重启应用。
+- **实时转写没有说话人**：腾讯云实时接口不返回 `speaker_id`，说话人分离只在整段识别结果里。
+- **WorkBuddy 整段识别**：只有纯文本，无时间戳、无说话人分离，单次上传 3MB 上限（自动按 80 秒切片）；
+  需要说话人 / 声纹时请用腾讯云、本地模型或 Qwen。
+- **腾讯云声纹**：`VoicePrintEnroll` 可用不代表 1:N 比对可用，后者需单独开通并购买资源包 / 后付费。
+- **本地模型**：说话人分离与离线识别串行执行，超长会议耗时较长；模型文件需自行下载放入 `models/`。
+- **声纹对短发言不敏感**：某人只说一两句、切不出 3 秒干净音频时不会自动认出，需要手动选人或补模版。
+- **腾讯会议**：只同步元宝纪要，没有逐字稿与音频，不能用「重新生成纪要」再加工；额度 20 篇/天/人。
+- **浏览器后台挂起**：手机 WebView 切后台可能挂起 WebSocket，回前台后实时断流，但录音与整段识别不受影响。
+- **语音导入**：大文件上传不支持断点续传（`MAX_BODY_BYTES` 默认 256MB）。
+- **数据与隐私**：录音、逐字稿、声纹均保存在 NAS 本地；若启用云端引擎或 WorkBuddy 通道，相应音频 / 文本会发送到对应服务，请自行评估合规要求。
+
+---
+
+## 更新日志
+
+完整逐版本 changelog 见 [`manifest`](manifest) 的 `changelog` 字段（1.0.0 → 1.15.1）。主要里程碑：
+
+| 版本 | 里程碑 |
+| --- | --- |
+| 1.0.x | 飞牛网关接入、录音识别、实时转写、AI 纪要、声纹认人基础版 |
+| 1.3.x | 管理后台、AI 调用流水、声纹自检与诊断、说话人合并与编号归一化 |
+| 1.4.0 | AI 调用统计页与费用估算 |
+| 1.5.0 | 声纹改为按登录账号存、启动自动迁移 |
+| 1.6.x | 腾讯会议元宝纪要同步（内置官方 CLI） |
+| 1.7.x | 语音 / 文本导入、来源标识、静音不扣费、实时开关 |
+| 1.8.x | 声纹多模版、模版追加与声纹库重构 |
+| 1.9.0 | 声纹入库只认人工动作、`vp_matches` 流水、会议追溯 |
+| 1.10.x | 纪要 / 逐字稿人工校对、腾讯会议整年回溯、纪要排版还原 |
+| 1.11.x | 本地模型 speech-lab（流式 / 离线 / 分离 / 声纹）、取消分片识别、声纹库按来源分库 |
+| 1.12.0 | 通义千问 Qwen-Audio 识别来源 |
+| 1.13.0 | 纪要来源切换（云端 API / WorkBuddy） |
+| 1.14.x | WorkBuddy 实时与整段识别、积分查询、502 修复（80 秒切片） |
+| 1.15.0 | 管理后台改版：参数配置按分区重排、模型图标卡片、生效链路仅保存后刷新、新增运行日志页 |
+| 1.15.1 | 本地声纹库取消每人 3 份模版上限（仅腾讯云保留 3 份 / 组 20 人限制） |
+
+---
+
+## 开源许可与二次开发
+
+本项目采用 **自定义非商业开源许可（fn-meeting Non-Commercial License 1.0）**，全文见 [`LICENSE`](LICENSE)：
+
+- ✅ **允许**：个人使用、学习研究、教学、非营利组织使用；修改源码、二次开发、分发副本；
+- ❌ **禁止**：任何形式的商业用途（包括但不限于付费服务、商业产品集成、企业内部生产经营使用、
+  以本项目为卖点接受付费定制 / 部署 / 培训），除非取得作者书面授权；
+- 📌 **二次开发 / 分发要求**：
+  1. 保留原始版权声明与 `LICENSE` 文件；
+  2. 在项目 README、文档或关于页面中**显著注明原始项目仓库地址**
+     <https://github.com/douxiaohao/fn-meeting>，并说明基于原始项目修改；
+  3. 衍生作品须继续采用相同许可，不得改用其他更宽松的许可；
+  4. 不得暗示原作者对衍生作品提供担保或背书。
+- 第三方组件（如内置 ffmpeg，GPLv3，见 `app/bin/FFMPEG-GPLv3.txt`；腾讯会议 CLI；sherpa-onnx 模型等）
+  遵循其各自许可，本许可不改变、不覆盖其条款。
+
+商业授权、企业部署或定制需求请通过 GitHub Issues 联系作者。
+
+---
+
+## 免责声明
+
+> [!CAUTION]
+> 请在使用前仔细阅读以下内容。使用本项目即视为你已知悉并接受全部风险与责任。
+
+1. **与官方无关**：本项目是个人独立开发的开源项目，与 **腾讯（腾讯云、腾讯会议、WorkBuddy）**、
+   **阿里巴巴（通义千问）**、**飞牛（fnOS）** 等任何公司均无关联，未获得其授权、认可或背书。
+2. **WorkBuddy 相关能力属于逆向 / 互操作实现**：
+   - 纪要、实时 / 整段语音识别、积分任务通过读取本机已登录 WorkBuddy 桌面客户端的会话文件
+     （AES-256-GCM 加密信封）、调用客户端本地网关或云端内部接口（如 `/v2/audio/asr`、
+     `/agenttool/v1/asr`、`/api/v1/llm/completions`、积分相关接口）实现；
+   - 这些接口并非官方公开 API，可能随客户端版本更新随时变更、限流或失效，本项目不保证持续可用；
+   - 使用前请自行确认是否符合 WorkBuddy 用户协议、服务条款及所在地区法律法规；
+     因使用本功能导致的账号限制、封禁、数据丢失或其他损失，由使用者自行承担；
+   - 请仅使用你本人合法拥有的账号与桌面端会话，不得用于批量注册、绕过计费或配额、恶意爬取等用途。
+3. **第三方服务费用与条款**：启用腾讯云、通义千问、DeepSeek 等云端引擎时，产生的费用、发票、
+   配额、数据出境与隐私责任均由使用者自行承担；本项目仅记录估算费用，**不代表云厂商账单**。
+4. **AI 输出仅供参考**：语音识别、说话人识别、声纹匹配、AI 纪要均可能出错或遗漏，
+   不得作为法律、医疗、财务等专业决策的唯一依据；重要会议请人工复核。
+5. **数据与隐私**：录音、逐字稿、声纹等属于个人信息，部署者应确保取得参会者知情同意，
+   按照《个人信息保护法》等要求妥善保管与访问控制；因部署不当造成的数据泄露由部署者负责。
+6. **无担保**：本项目按「现状（AS IS）」提供，不提供任何明示或默示担保，作者不对使用或无法使用
+   本项目造成的任何直接、间接损失承担责任。
+
+---
+
+## 致谢
+
+- [飞牛 fnOS](https://www.fnnas.com/) —— 原生应用框架与统一网关
+- [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) —— 本地流式 / 离线识别、声纹嵌入与说话人分离
+- [FFmpeg](https://ffmpeg.org/) —— 音频解码、合并、切片与降噪
+- [DeepSeek](https://www.deepseek.com/) / 通义千问 / 腾讯云 —— 提供可选云端能力
+- 所有提出建议、反馈问题与参与测试的使用者
+
+---
+
+## 贡献与反馈
+
+- 欢迎通过 GitHub Issues 提交 Bug、功能建议或技术讨论；
+- 提交 Pull Request 前请确保：不包含密钥 / 个人数据、本地测试通过、涉及许可与署名的信息保持完整；
+- 二次开发请遵守 [开源许可与二次开发](#开源许可与二次开发) 中的署名要求。
 
-## 关键实现
+<div align="center">
 
-| 点 | 做法 |
-|---|---|
-| 网关接入 | Unix Socket 监听 `${TRIM_APPDEST}/app.sock`（权限 666），同时保留 `127.0.0.1:APP_PORT` 供健康检查与排障 |
-| 网关前缀 | 请求路径先剥离 `/app/fn-meeting`；入口不带结尾斜杠时 302 到带斜杠版本，保证相对资源不 404 |
-| 静态资源 | 前端按 `/app/fn-meeting/...` 绝对前缀引用（与官方应用一致），避免 iframe 下相对路径解析错位 |
-| 用户身份 | 只信 `X-Trim-Userid` 等网关注入的 Header，不信任请求体/查询参数里的 uid |
-| 数据隔离 | `meetings.owner_uid` 落库；普通用户只查自己的，`X-Trim-Isadmin` 为真时看全部 |
-| 音频上传 | 腾讯云 V3 `source_type=1` 内联 Base64（≤5MB），**不依赖公网回源地址** |
-| 长录音 | 超过 3MB 先用内置 ffmpeg 转 16k 单声道 24kbps，仍超限再按 15 分钟切片逐段识别 |
-| 密钥存放 | 向导写入 `$TRIM_PKGETC/config.json`（0600，应用用户所有），运行时读取 |
-| 数据目录 | `$TRIM_PKGVAR/data`（SQLite + uploads），卸载不删除 |
-| 边录边转写 | 录音时每 15 秒切一段上传（只落盘 + 算法人声检测，不调识别），上屏由实时转写负责 |
-| 录音合并 | 结束后用内置 ffmpeg `concat` 合并分片，再整段识别（说话人编号连续、准确率更高） |
-| 录音回放 | `/media/{file}` 支持 HTTP Range（206），Safari 可拖动进度条 |
-| 录音下载 | `/media/{file}?download=1` 带 `Content-Disposition`，文件名取会议标题 |
-| 纪要下载 | 前端把 Markdown 转 Blob 下载；逐字稿另存为 txt（时间戳 + 说话人名） |
-| 说话人 | `speaker_map` JSON 落库，改完可一键按新名字重新生成纪要；名字记入项目发言人库 |
+**如果这个项目对你有帮助，欢迎点一个 ⭐ Star 支持一下。**
 
-## 构建
-
-```bash
-cd fn-meeting
-python3 ~/.workbuddy/skills/fnos-fpk-dev/scripts/validate_fnos_project.py .
-./pack.sh          # 产出 fn-meeting-<version>.fpk，约 29MB（含 ffmpeg）
-```
-
-## 安装
-
-```bash
-# 先传到 NAS
-fnos-cli file upload '/vol2/1000/04_软件与工具' ./fn-meeting-1.1.0.fpk --overwrite replace --yes
-
-# 安装（密钥用 --custom-parameters 传入，避免手输）
-fnos-cli app install-fpk --remote-path '/vol2/1000/04_软件与工具/fn-meeting-1.1.0.fpk' \
-  --volume-id 2 --data-volume-id 2 \
-  --custom-parameters '[{"key":"TC_SDKAPPID","value":"..."},{"key":"TC_SECRETKEY","value":"..."},{"key":"LLM_API_KEY","value":"..."},{"key":"APP_PORT","value":"12770"}]' \
-  --yes
-```
-
-## 验收清单
-
-```bash
-# 1. 网关鉴权生效：未登录访问应返回 invalid token（不是应用故障）
-curl --noproxy '*' -s http://192.168.200.41:5666/app/fn-meeting/    # -> invalid token
-
-# 2. 应用端口外部不可直连（防火墙拦截）
-curl --noproxy '*' -m 5 http://192.168.200.41:12770/api/health     # -> 连接失败
-
-# 3. 已登录浏览器/飞牛 APP 打开，确认身份头已注入
-#    https://{fnid}.fnos.net/app/fn-meeting/api/me
-#    -> {"uid":"1000","name":"douxiaohao","admin":true,"headers":["X-Trim-Userid",...]}
-
-# 4. 外网 HTTPS
-#    https://{fnid}.fnos.net/app/fn-meeting/
-```
-
-App 侧状态：`fnos-cli app list` 中 `fn-meeting` 应为 `running`；
-日志在 `/vol2/@appdata/fn-meeting/data/logs/server.log` 与 `info.log`。
-
-## 功能清单（1.7.0）
-
-- 实时转写：浏览器直连腾讯云实时识别 WebSocket，说话间 1~3 秒上屏（延迟 < 3s）
-- 兜底：实时连接失败/中途断开，录音照常继续，只是不再实时上屏，结束后用整段音频识别
-- 转写：腾讯云录音文件识别 V3 `bigmodel` + 说话人分离（最终稿以整段识别为准）
-- 声纹认人：说话人命名一次后注册声纹，**同一个登录账号**后续会议自动标名字并给出相似度
-  （1.5.0 起按账号存一份，换项目不用重新注册，也不会出现同名两条记录）
-- 纪要：DeepSeek 生成五段式结构化纪要（用真实姓名替换 Speaker N）
-- 分类：项目分类、级别标记（重要/一般/参考）；历史按项目/级别筛选
-- 编辑：标题、项目、级别随时改
-- 回放：内嵌播放器，支持拖动进度（Range）；录音、纪要、逐字稿都能下载
-- 权限：按 NAS 用户隔离，管理员可看全部
-- 管理后台：独立页面 `/admin`（仅管理员），含概览统计、全量历史查询、参数在线调整、声纹库管理
-- AI 用量：每次识别/声纹/纪要调用都留流水，可看调用量、估算费用、失败率与明细（1.4.0）
-- 腾讯会议：把已结束会议的**元宝纪要**同步进来统一管理，可手动立即同步，也可每天定时拉取（1.6.0）
-- 语音导入：选一个 m4a/mp3/wav/aac/ogg/flac/mp4 文件，走**和录音完全相同**的流程
-  （腾讯云识别 → 说话人分离 → 声纹认人 → AI 纪要），时长按文件真实长度自动读取（1.7.0）
-- 文本导入：把别处的逐字稿、聊天记录、速记贴进来，跳过识别直接由 AI 整理成五段式纪要（1.7.0）
-- 来源标识：每条记录都标「本系统 / 腾讯会议 / 语音导入 / 文本导入」，列表和详情有彩色徽标，
-  首页历史与后台列表都能按来源筛选；导入时可填来源备注（如「飞书妙记」），详情里显示具体出处
-
-## 实时转写与声纹的前置条件
-
-两者用的凭证不一样：
-
-| 用途 | 凭证 | 签名方式 |
-|---|---|---|
-| 录音文件识别 V3 | SDKAppID + SecretKey | UserSig |
-| 实时识别 v3（WebSocket） | SDKAppID + SecretKey（**同一套**） | UserSig，identifier = voice_id |
-| 声纹 Enroll / 1:N 比对 | 账号级 SecretId + SecretKey | TC3-HMAC-SHA256 |
-
-也就是说**实时转写不需要额外配置**；只有声纹认人才需要到
-腾讯云控制台 → 访问管理 → API 密钥管理 建一对账号密钥（建议单独建子账号，只授予「语音识别」权限），
-在管理员后台的「参数配置 → 声纹认人」里填入即可，立即生效。
-没配置时 `/api/caps` 返回 `voiceprint=false`，说话人仍需手动命名，其它功能不受影响。
-
-> 老版 v2 接口（`asr.cloud.tencent.com/asr/v2/{appid}`，URL 带 secretid+signature）在本账号下实测返回
-> `4002 鉴权失败`，故改走 2026 年 9 月起推荐的新版 v3 协议。
-
-## 实时转写的实现要点
-
-- 后端只签票据：`GET /api/asr/ticket` 生成 `wss://asr.cloud-rtc.com/asr/v3?voice_id=<uuid>`，
-  并用 UserSig（identifier 必须等于 voice_id）拼好首帧 `{"type":"start","auth":{...},"params":{...}}` 一并下发；
-  SecretKey 不出后端
-- 前端 `WebSocket` 连上后**先发这一帧文本**（3 秒内不发首帧会被判 4008），再开始推二进制音频
-- 前端用同一份 `getUserMedia` 流：`MediaRecorder` 照常录 15 秒分片留着当原始录音（这处分片不识别），
-  同时 `ScriptProcessor` 抽 16k/16bit 单声道 PCM，每 200ms（6400 字节）发一帧
-- 未做重采样库依赖：48000/44100 → 16000 用按比例分段平均（等效低通），足够 ASR 用
-- 引擎默认 `bigmodel`（语音识别 2.0），会把「百分之十二」直接输出成「12%」，断句更自然
-- 实测发送节奏 200ms/帧、1:1 实时率稳定，服务端未报 4000（发送过多）
-- 实时在跑时，分片上传带 `noasr=1`，只存音频不再调识别接口，省额度
-- 实时结果只做上屏展示，**不写库**；会议纪要仍来自整段识别（说话人编号更稳、准确率更高）
-- v3 支持 `speaker_diarization`，但实测同一路流里三个人说话也只给同一个 speaker_id，
-  实时说话人不可用，故不在界面上展示
-
-## 识别来源：腾讯云 / 本地模型（1.11.0）
-
-「参数配置 → 识别来源」里，**实时识别**和**整段识别**可以分别选，默认都是腾讯云。
-
-| 来源 | 实时识别（边录边上屏） | 整段识别（录音结束后） |
-|---|---|---|
-| 腾讯云 | 浏览器直连 `wss://asr.cloud-rtc.com/asr/v3` | 录音文件识别 V3，含说话人分离 |
-| 本地模型 | 前端每 1 秒把 PCM 片 `POST` 回本应用 → 后端转给 asr-lab | 后端 ffmpeg 解码后按 60 秒切片推给 asr-lab |
-
-选本地之后：
-
-- **不产生腾讯云费用**（`ai_calls` 里照常留痕，`provider=local`、`cost=0`）
-- **不用额外端口、不用装证书**：推流走 `/api/asr/live`，和页面同源、同一个网关链接
-- 页面上「实时」标签变成「本地」
-- 整段识别**没有说话人分离**，全篇记 `spk:0`（界面显示「说话人1」），并且跳过自动声纹认人
-  —— 本地模型没法分人，硬比对等于拿全场混音找人，只会认错
-
-本地识别服务由独立容器提供（默认 `http://127.0.0.1:8099`，可在参数里改）：
-
-```
-POST /api/live?sid=<会话>&model=<模型>   body=裸 PCM(s16le/16k/单声道)
-  -> {"lines":[[start,end,"文本"],…], "text":"当前这句的实时结果"}
-POST /api/live/end?sid=<会话>            -> 补 0.7 秒静音把尾字顶出来，然后释放会话
-```
-
-「参数配置」里的**检测本地识别服务**按钮会直接回显地址是否连通、有哪些模型可用。
-实测 N150（2 线程）：`zh-14m` RTF 0.03、`paraformer` RTF 0.19，首字约 0.65 秒。
-
-## 声纹认人的实现要点
-
-- **分组（1.5.0 变更）**：声纹按**登录账号**存一份，`GroupId = group_id_for_user(owner_uid)`
-  （`u_` + uid 哈希）。1.4.x 及更早是「一个项目一个组」，导致同一个人换项目再命名一次
-  就在云端多注册一份，声纹库里出现两条同名记录——这套已经废弃
-- 注册：用户给说话人命名并保存时，后台按该 spk 的发言区间（≥3s，取最长两段）用 ffmpeg 切出
-  16k 单声道 wav，调 `VoicePrintEnroll`（`SpeakerNick` 即人名），返回的 `VoicePrintId`
-  存进 `voiceprints.voiceprint_id`；**同账号下已有此人的声纹就直接复用**，不再重复注册
-- 识别：会议整段识别完成后，对每个 spk 切片调 `VoicePrintGroupVerify`（1:N，TopN=3），
-  最高分 ≥ 阈值（默认 70，`VP_THRESHOLD` 可调）就自动写入 `speaker_map`，并把
-  `{"0":{"name":"张三","score":82.1}}` 落到 `spk_auto` 供前端展示「声纹自动匹配」
-- 检索范围：只查会议归属人自己的组（`vp_groups_for_owner`），不再遍历账号下所有组。
-  好处是不同账号的声纹互相不可见，且一场会议的比对调用从「最多 5 组」降到 1 组；
-  迁移没跑完时，旧项目组里的声纹会作为兜底组一起查（`voiceprints.group_id` 记录声纹所在组）
-- 迁移：1.5.0 启动时后台自动把旧 `speakers` 表的记录按「会议归属人」重新注册到各账号的组，
-  然后用原录音重注册、再删掉旧项目组里的那一份（`VoicePrintDelete`），结果写进 `kv` 表只跑一次；
-  管理后台 → 声纹库 → 「重建声纹库」可手动重跑（幂等），对应 `POST /api/admin/vp-migrate`
-- 诊断：每次识别的组数、每个说话人的最高分与错误原因落到 `meetings.vp_debug`，
-  会议详情会显示「最接近某某·62 分，低于阈值」或「声纹比对接口未开通」这类具体原因
-- 补跑：`POST /api/meetings/{id}/vp-retry`，会议详情里的「重新识别声纹」按钮调它。
-  服务开通后不用重新注册，点一遍就把历史会议的名字补上
-- **顺序（重要）**：`process_meeting` 里是「整段识别 → 声纹认人 → 填 speaker_map →
-  用名字替换逐字稿 → 生成纪要」，所以认出来的名字会直接进纪要正文与待办负责人
-- 改名重写：手动改名或声纹自动认出后，如果 speaker_map 真的变了，后台自动重跑一次
-  `regenerate_report`（返回里带 `rewriting: true`，前端开始轮询），不再出现
-  「名字改了、纪要还是说话人1」；未命中的发言人统一写成「说话人N」
-- **编号归一化**：云端返回的 `spk:N` 不保证从 0 开始也不保证连续（实测出现过 1、2、3，
-  界面会显示成「说话人2/3/4」）。`renumber_speakers()` 按首次出现顺序压成 0..n-1，
-  转写时每段先各自压缩再整体平移，所以长录音分段之间也不会撞号
-- **合并说话人**：`POST /api/meetings/{id}/merge-speakers`
-  `{"sources":["1","3"],"target":"1"}` 把被拆开的同一个人并成一行——改写逐字稿里的
-  发言人、合并 speaker_map/spk_auto/vp_debug 的分数、再整体重排编号并重写纪要；
-  `sources` 传空数组则只做编号整理。前端在说话人区块给出勾选框 + 「合并选中」+「整理编号」
-- 计费（容易踩坑）：`VoicePrintGroupVerify` 属于**增值服务**，官方明确「增值类产品暂不发放免费调用额度」
-  - 后付费：`0~299 千次/日 → 4.2 元/千次`，约 **0.0042 元/次**；预付费包 100 千次 375 元起
-  - **后付费默认不开启**，得在语音识别控制台手动开通；也可以直接买资源包
-  - 调用次数 = 说话人数 × 检索组数（命中即停，见下），一场 3 人会议约 3~6 次 → 2~3 分钱
-  - 存储侧另有 1000 个声纹的额度，超出 0.05 元/个/月
-- **成本相关**：检索组数上限 5 组（`groups[:5]`），`vp_debug.calls` 记录本次真实调用次数；
-  分组里没有有效声纹（`NotExistentVoicePrintGroup`）视为正常跳过，不写入错误；
-  切片没人声（`NoHumanVoice`）会自动换下一段更长的区间重试，最多 3 段
-
-> **重要：注册和比对是两个能力。** `VoicePrintEnroll`、`VoicePrintCount`、`VoicePrintGroupList`
-> 开箱即用，但 `VoicePrintGroupVerify`（1:N）和 `VoicePrintVerify`（1:1）要过服务校验：
-> - `FailedOperation.UserNotRegistered: User is unopened` → 账号没开通声纹识别（说话人识别）服务
-> - `FailedOperation.UserHasNoFreeAmount: User no free amount` → 服务开了，但**资源包/后付费额度为 0**，
->   去语音识别控制台购买资源包或开通后付费即可（比开通服务容易，通常即时生效）
->
-> 未开通/无额度时注册照样成功、库里也能看到声纹，但自动认人永远不生效。服务端在启动时后台探一次
-> `vp_health()`（缓存 10 分钟），`/api/caps` 返回 `voiceprint_ready` 与 `voiceprint_error`，
-> 会议详情据此直接说明原因，不必等用户点按钮。管理后台 → 声纹库 → 「检测声纹服务」可强制复查。
-
-## 管理后台
-
-入口：应用首页右上角「管理后台」，或直接访问 `{网关前缀}/admin`（如 `https://xxx.fnos.net/app/fn-meeting/admin`）。
-后端会校验网关注入的 `X-Trim-Isadmin`，非管理员一律 403；页面与静态资源都做同样校验，
-猜路径也拿不到。没有身份头时（本地 TCP 调试）按 Host 判断，`127.0.0.1/localhost` 视为本地管理员。
-
-四个页签：
-
-| 页签 | 内容 |
-|---|---|
-| 历史记录 | 概览（会议数、总时长、存储、声纹数、状态/用户分布、近 30 天趋势）+ 全量会议检索 |
-| AI 调用 | 各 AI 能力的调用量、估算费用、识别时长、失败率与逐条流水（详见下节） |
-| 参数配置 | 录音识别 SDKAppID/SecretKey、识别引擎、语言、声纹密钥与阈值、LLM 地址/模型/Key、费用估算单价 |
-| 声纹库 | 按登录账号列出已登记说话人、注册状态（含 VoicePrintId 尾号）、被引用次数、最后使用的项目，可移除；「检测声纹服务」自检注册/比对是否可用；「重建声纹库」把旧项目声纹迁到账号名下 |
-
-历史记录支持按关键字（标题/项目/用户/逐字稿/纪要）、用户、项目、级别、状态、日期区间筛选，
-分页 20/50/100 条，可查看详情（内嵌播放、纪要、逐段逐字稿）、下载录音、删除整条、按当前逐字稿重新生成纪要。
-
-参数配置的规则：**输入框留空表示不修改**，页面永远不回显明文密钥，只显示「已配置（尾号 xxxx）」。
-保存后写 `data/config.override.json`（0600），并立即更新内存配置，不需要重启。
-阈值限制在 50~99，LLM 地址必须是 http(s)，SDKAppID 必须是纯数字，服务端会校验。
-
-接口一览（全部要求管理员）：
-
-```
-GET    /api/admin/overview          概览统计
-GET    /api/admin/meetings          分页检索（q/owner_uid/project/level/status/from/to/page/size）
-GET    /api/admin/speakers          声纹登记列表（?owner= 按用户筛选）
-GET    /api/admin/ai-stats          按能力/动作/每日聚合的 AI 调用统计（?days=1..365）
-GET    /api/admin/ai-calls          AI 调用明细（kind/ok/days/q/meeting_id/page/size）
-POST   /api/admin/speakers/delete   {"project":"...","name":"..."}
-POST   /api/admin/vp-probe          自检：组数/声纹数/1:N 比对是否可用（返回腾讯云原始报错）
-POST   /api/admin/vp-migrate        重跑「旧项目声纹 → 按账号声纹」迁移（幂等）
-GET    /api/config                  完整配置（只读密钥尾号；非管理员仅返回开关状态）
-POST   /api/config                  修改配置
-```
-
-## AI 调用记录与统计（1.4.0）
-
-每次真正打到外部的 AI 调用都会在 `ai_calls` 表留一条流水，记账逻辑包在
-`log_ai_call()` 里、失败只打日志不上抛，所以**记账永远不会影响主流程**。
-
-| 能力 | 触发点 | 用量口径 | 费用口径 |
-|---|---|---|---|
-| 录音文件识别 | `transcribe_file()`（整段/分片识别，每次会议一笔） | 音频秒数（ffmpeg 读时长） | 秒数 ÷ 3600 × 单价(元/小时) |
-| ~~分片识别~~ | 1.11.3 起取消：`_add_chunk()` 只落盘、不再调识别，此栏不再产生流水 | — | 0 |
-| 实时识别建连 | `gen_rt_ticket()`（边录边转写的票据） | 会话数，不计费 | 0 |
-| 实时识别 | `_finish_meeting()`（按会议时长补一笔，和整段识别是两笔开销） | 会议时长 | 同上 |
-| 声纹注册 / 比对 | `tc_api()` 统一拦截（`VoicePrintEnroll`/`VoicePrintGroupVerify`） | 调用次数 | 次数 × 单价(元/千次) ÷ 1000 |
-| 声纹查询类 | `VoicePrintGroupList`/`Count`/`Delete`/`List` | 调用次数 | 0（管理接口不计费） |
-| 纪要生成 / 重写 | `summarize()`（读接口返回的 `usage` 记账；网关不回 usage 时按字数估算并标注） | 输入/输出 token | 输入×元/百万 + 输出×元/百万 |
-
-会议归属通过线程级的 `ai_bind(meeting_id)` 传递，`tc_api()`/`summarize()` 不用改签名就能带上
-会议 ID、标题和归属用户；会议删除后流水仍保留冗余的标题快照，不会变成一堆裸 UUID。
-
-页面上能看到：四个统计卡（调用次数、估算费用、识别时长、失败次数与成功率）、
-按能力/按动作分布、每日趋势（悬停显示当天次数与费用）、费用最高的会议（可点开详情）、
-最近 5 条失败（附腾讯云/大模型原始报错），以及可筛选分页的调用明细。
-
-> **费用只是折算参考值**，不是账单口径：单价在「参数配置 → 费用估算单价」里可改
-> （默认录音识别 1.5 元/小时、声纹 4.2 元/千次、纪要输入 2 元/百万 token、输出 8 元/百万 token）。
-> 改价只影响之后的调用，已记录的流水不会重算。各云厂商调价、不同引擎不同档位的情况，
-> 请以控制台账单为准。
-
-> 注：声纹删除只清本地登记，云端声纹仍在腾讯云侧；要彻底删除需到控制台或用
-> `VoicePrintDelete`（1.3.1 起 `speakers.voiceprint_id` 已保存，可直接拿它调删除接口）。
-
-## 腾讯会议元宝纪要同步（1.6.0）
-
-### 为什么是这套方式
-
-个人免费版拿不到腾讯会议开放接口（REST 只对商业版/企业版/教育版开放），也没有云录制，
-所以「按企业应用 AppId 拉录制」这条路走不通。但**元宝纪要对免费版开放**、且是「参会者人人可取」，
-只要是你参加的会就能取自己那份。
-
-实现上不依赖电脑中转：包内内置腾讯会议官方 CLI 的 **Linux 版二进制**（`app/bin/tmeet`，
-Go 静态编译，约 10MB），由应用进程直接调用。`auth login --no-browser` 会打印授权链接后
-自行等待回调，不需要浏览器或桌面环境，所以 NAS 能独立完成登录。
-
-### 授权
-
-管理后台「腾讯会议」→「连接腾讯会议」，页面显示链接（可复制到任意设备打开），
-点确认后登录态写入数据目录：
-
-```
-data/tmeet/home/.local/share/tmeet/master.key          加密主密钥（0600）
-data/tmeet/home/.local/share/tmeet/cli_*.enc           登录态（AES-GCM）
-```
-
-access token 6 小时、refresh token 30 天，**每次调用自动续期**，只要 30 天内用过就不会过期；
-剩余天数不足 5 天时，管理页顶部会提示重新授权。`TMEET_CLI_CONFIG_DIR`/`HOME`/`XDG_*`
-全部指向 `data/tmeet`，不污染系统环境。
-
-### 同步规则
-
-| 项 | 说明 |
-|---|---|
-| 拉取来源 | `meeting list-ended`（已结束的会议）→ 逐场 `minutes get` |
-| 去重键 | `会议号 + 纪要 ID`，写在 `tmeet_sync` 表，重复同步只跳过不覆盖 |
-| 归属人 | 该腾讯会议账号**绑定的飞牛用户**（授权登录时登记，或从已有记录里认出）；手动与自动同步口径一致（1.7.1） |
-| 定时 | 默认每天 21:00、拉近 7 天；服务当晚启动错过时间会补跑一次 |
-| 修改 | 管理页可改自动开关、同步时间（0~23）、范围（1~90 天），保存即生效 |
-| 失败 | 单场失败不影响其它场次，错误写进 `tmeet_sync.error`，在「同步记录」里能看到 |
-
-同步进来的记录 `source='tmeet'`、`source_ref=会议号`，报告是元宝纪要的三段拼装：
-`overview` → 「会议概览」、`summary_points` → 「主要内容」、`todos` → 「待办事项（含负责人）」；
-待办另外以 JSON 存在 `meetings.todos`，参会人以 `来自 overview 的「发言人」` 存进 `meetings.parties`。
-
-归属人（1.7.1 起）由 `tmeet_owner()` 统一解析，顺序是：已登记的绑定 →
-库里已有 tmeet 记录的归属人 → 当前操作人（首次同步即登记为绑定），解析结果回写
-`kv.tmeet_owner_uid/name`。1.6.x 的自动同步没有请求身份，会把归属人写成空，导致用户列显示「—」、
-按用户筛不出来、声纹分组落到公共组；升级后启动时 `tmeet_backfill_owner()` 只补空值（幂等），
-历史记录一次性修正。重新授权换号时绑定跟着换人。
-
-### 接口
-
-| 方法 | 路径 | 说明 |
-|---|---|---|
-| GET | `/api/tmeet/status` | 是否安装、是否登录、用户名、令牌剩余天数、同步计划与上次同步 |
-| POST | `/api/tmeet/login` | 启动授权，返回状态；配合 `/login-status` 轮询拿链接 |
-| GET | `/api/tmeet/login-status` | 授权状态机：`starting`/`waiting`（带 url）/`done`/`failed` |
-| POST | `/api/tmeet/logout` | 断开（不影响已同步的记录） |
-| POST | `/api/tmeet/sync` | 立即同步，`{"days":7}`；返回扫描/新增/更新/跳过/失败计数 |
-| GET | `/api/tmeet/items` | 同步记录分页（会议号、主题、纪要 ID、状态、错误） |
-
-### 使用注意
-
-- **只有纪要，没有逐字稿和音频**：元宝纪要是 AI 加工后的结构化文本，`transcript` 为空，
-  因此这类记录不能用「重新生成纪要」再加工，页面也会隐藏该按钮。
-- 只取**已结束**的会议；进行中的会议取不到纪要，会返回空。
-- 会议量大的账号首次同步会把范围内所有场次都拉一遍（每场一次 `minutes get`），
-  建议范围先设 7 天，需要历史再临时放宽。
-
-## 导入其他来源（1.7.0）
-
-录音之外，还有两个入口把别处的会议数据纳进来，统一分类、统一检索。
-
-### 语音导入
-
-`POST /api/import/audio`（multipart：`file` + `title` / `project` / `level` / `origin`）
-
-- 处理和手机录音是**同一套代码**：`process_meeting()` → 腾讯云整段识别（含说话人分离）
-  → 声纹认人 → DeepSeek 纪要。所以导入的音频也能自动认人、改名、合并说话人、重新生成纪要。
-- 前端拿不到浏览器计时，时长由 `audio_seconds()`（ffmpeg 解析 `Duration:`）自动补上。
-- 识别失败（如密钥错、额度用尽）不必重传文件：详情页按钮会变成「重新处理音频」，
-  `POST /api/meetings/{id}/finish` 会直接复用已保存的音频重跑一遍。
-
-### 文本导入
-
-`POST /api/import/text`（JSON：`text` 必填，20~200000 字；`title` / `project` / `level` / `origin` 可选）
-
-- 不走识别，`transcript` 直接存原文，`status` 起手就是 `summarizing`，后台线程调 LLM 生成纪要。
-- 提示词用单独一份 `TEXT_PROMPT`：明确告诉模型这是「别处来的原文」而不是带时间轴的逐字稿，
-  「张三：」这类人名前缀直接当发言人，已是一份纪要时按五段结构重组、不逐句复述。
-- 随时可「重新生成纪要」，`_resummarize` 会按 `source` 选回这份提示词。
-- 旧库兼容（1.7.2）：1.0.x 建的 `meetings` 表里 `audio_file` / `transcript` / `report` / `error`
-  是 `NOT NULL` 却没有 `DEFAULT`，当初这条插入只写了后三列，于是报
-  `NOT NULL constraint failed: meetings.audio_file`。现在四个基础列全部显式赋值（空音频写空串），
-  不管库是哪一版建的都能写入。
-- 全程无声的录音不产生识别费（1.7.6 收口）：`audio_levels` 用一条 ffmpeg 命令
-  （`silencedetect=noise=-35dB:d=0.2,volumedetect`，只解码一遍）同时拿到峰值、均值与有声时长，
-  `is_silent` 三条判据命中任一即算静音：峰值 ≤ -45dB、有声时长 < 0.6 秒、均值 ≤ -55dB。
-  这道闸在两个地方拦：`process_meeting` 的整段识别之前，以及 `_add_chunk` 的**每个 15 秒分片**之前
-  （只累加时长、响应里带 `silent: true`，前端提示「这一段没检测到人声」）。
-  1.7.5 及以前只有整段识别那道闸，录音过程中的分片识别照样按时长计费，所以一次全程无声的测试
-  仍然被扣了一次「分片识别」。探测失败（无 ffmpeg / 文件损坏）一律按「有声音」处理，不误伤真实录音。
-  1.11.3 起分片不再调识别，这道闸纯粹用于给用户提示（麦克风静音、录错设备当场就能看到）。
-- 分片识别整体取消（1.11.3）：录音中每 15 秒那一片以前会送去识别、结果写进 `live_text` 给界面看，
-  但结束时一定会用合并后的整段音频再识别一次（`transcribe_file`），两轮结果互不复用 —— 等于同一段
-  音频被识别了两遍，而那遍唯一产出是「过程上屏」。既然上屏已经由实时转写负责（1.11.0 起可走本地模型），
-  这轮调用就删掉了。分片**上传、落盘、人声检测全部保留**：落盘是录音音频的唯一来源（`merge_parts()` 靠它
-  拼整段），人声检测是纯 ffmpeg 算法、不花钱。
-  连带修掉一处记账缺陷：「实时识别」那笔费用以前拿 `live_text` 非空当触发条件，而实时识别的文字只在前端
-  内存里、从不落库，`live_text` 只可能由分片识别写入 —— 等于说那笔费用能否记上，取决于第一个分片有没有
-  被识别。现在改看票据记录（`had_rt_session()`）：签过票据 = 开过实时会话，才按会议时长计费。
-  代价：没开实时识别的场合，录音过程中不再有任何文字，结束才知道识别结果；中途页面崩溃时也不再有
-  `live_text` 当半成品（音频分片仍在 `data/uploads/` 里）。
-- 录音音量指示：首页录音区在「开始录音」后出现 20 段电平条（绿→黄→红），
-  由独立的 `AnalyserNode` 驱动，只做可视化、不参与录音，也不依赖实时识别开没开；
-  低于 -50dB 视为底噪直接算 0（手机麦克风静音时读数也在 -54 左右，否则最前几格会常亮），
-  静音超过 0.6 秒电平条清零；连续 1.5 秒无声提示「没有收到声音 · 检查麦克风是否被静音」。
-  `AudioContext` 任何一步失败都静默降级，不影响录音。电平条的类名用 `m-warn`/`m-hot`，
-  避开页面全局 `.warn`（带 border/padding，会把格子撑宽）。
-- 纪要排版：详情页与后台的纪要改为结构化渲染（`mdRender`），不再是 `pre-wrap` 原样输出。
-  `#`/`**` 不再裸露；「讨论要点」每条渲染成一张卡片（编号 01/02 + 要点名 + 正文），
-  要点正文超过 60 字时按句读拆成一句一行，行首「说话人N」加淡色标记（未命名/已命名都会分句）。
-  先整体转义再做标签替换，模型输出无法注入 HTML。原文/逐字稿仍是纯文本，不走这条渲染。
-- 声纹多模版（1.8.0）：`voiceprints` 从 `PRIMARY KEY(owner_uid,name)` 改为自增 `id` 主键，
-  新增 `meeting_id`（来源会议）与 `seconds`（样本时长），旧库启动时自动整表搬迁（`voiceprints_v1` → 新表 → drop），
-  数据一条不动。腾讯云的 SpeakerNick 允许重名，一个 group 可容纳 20 个说话人 ID，所以同名的多份模版
-  会一起参与 `VoicePrintGroupVerify`（TopN 调到 5），取最高分。
-  注册入口还是「保存说话人」，但语义变了：不再按名字复用唯一一份，而是**追加一份模版**。
-  三条护栏都在 `enroll_meeting_speakers`：同 `(owner_uid,name,meeting_id)` 只入一次；
-  腾讯云每人最多 `VP_MAX_TEMPLATES`（默认 3）、组内已达 `VP_GROUP_CAP=20` 直接跳过并回传 `full: true`；本地库不设人数与份数上限。
-  保存接口改为同步执行注册，把结果放进响应的 `vp_enroll`（ok/skip/full/last），前端据此提示
-  「入库了几份 / 撞到上限了 / 已经入过库」。
-- 会议详情说话人交互（1.8.0）：未匹配到声纹（且还没命名）的说话人显示两个互斥控件——
-  左边新名字输入框（建新分组）、右边 `/api/speaker-groups` 下拉（选已有的人，带模版数）；
-  动一个就清空另一个。已命名或已自动识别的说话人仍是一个输入框。
-- 后台声纹库（1.8.0）：`/api/admin/speakers` 返回 `{items:[组], owners:[...]}`，按 `(owner_uid,name)` 分组，
-  组上带 `templates / uses / project / updated_at / legacy` 与 `items[]` 模版明细。
-  「引用次数」由 `speaker_use_counts()` 扫会议 `speaker_map` 统计（不是 SQL LIKE，避免「李」算进「李四」）。
-  页面隐藏用户列，点姓名展开模版行；删除支持 `{id}` 删单份、`{owner_uid,name}` 删整组，
-  都会先调 `VoicePrintDelete` 删云端（失败不阻断本地删除，但会在提示里说明）。
-- 整年回溯同步（1.10.2）：腾讯会议读纪要的额度是 **20 篇 / 天 / 人，按自然日重置**，
-  一次把整年拉完必然撞 `500246 使用次数已达上限`。所以回溯做成游标式：
-  `POST /api/tmeet/backfill {start:'2026-01-01'}` 起一个后台线程，从今天往回按 **30 天一段**
-  调 `tmeet_sync(start_day, end_day)`，每段成功就把 `tmeet_backfill_cursor` 往前挪；
-  撞到额度就把状态记成 `quota` + 当天日期，**第二天调度器自动从断点接着走**，直到够到起点置 `done`。
-  `tmeet_sync()` 多了 `start_day` / `end_day` 两个参数，`days` 上限从 90 提到 400；
-  列表查询 `_tmeet_list()` 按窗口切片并跟随 `next_page_token` 翻页，长区间不会因为
-  「跨度限制 / 单页条数」漏会议，边界重复的同一场按会议号去重。
-  后台「立即同步」下拉新增「今年全部」，点了之后每 3 秒回显进度（回溯中 / 等明天 / 已完成），
-  统计卡片也多一张「历史回溯」。`/api/tmeet/status` 的 `backfill` 字段带
-  `state / to / cursor / attempt / scanned / created`。
-- 纪要排版还原（1.10.1）：腾讯会议同步过来的「主要内容」是元宝纪要的原样文本，
-  `一、` 分节、`1.` 分条、`标签：说明` 成句全挤在一行里，没有任何换行，渲染出来就是一大坨。
-  `report-md.js` 的 `repIsBlob()` 认出这种长文（>80 字、含中文序号或「数字.」且带句读），
-  `repOutlineHtml()` 再按 `[一二三四五六七八九十]、` 切节、按 `\d.` 切条、
-  条内按 `。；` 切句并把「标签：说明」转成要点，渲染成 分节标题 + 分条标题 + 要点列表 三层；
-  `一、` / `1.` 只在句读、空白之后才切，`150万`、`3.5亿` 这类数字里的点不会被当成分隔符。
-  会议概览里「主题 ｜ 发言人 ｜ 摘要」那种一行三段的，`repMetaHtml()` 拆成三行小表。
-  自己写的 Markdown（`#` 标题、`-` 列表）不碰，AI 生成的 pt 卡片样式不变。
-  渲染器从 `app.js` / `admin.js` 各自的副本抽成 `app/web/report-md.js` 一份，
-  两个页面共用；`admin.html` 改为先加载 `report-md.js` 再加载 `admin.js`。
-- 纪要 / 逐字稿人工校对（1.10.0）：`POST /api/meetings/<id>/update` 现在也接受
-  `report`（整篇替换）与 `transcript_edits: [{i, text} | {i, del: true}]`；`i` 是
-  `parse_transcript_lines()` 的口径（去掉空行后的行号），`apply_transcript_edits()` 只替换
-  方括号前缀之后的正文，时间戳一律保留——声纹切样本、录音定位都靠它。也兼容直接传
-  `transcript` 全文。新增两列 `report_edited_at` / `transcript_edited_at`（界面上标「已人工修改」），
-  AI 重新生成纪要时会把 `report_edited_at` 归零，避免把机器版说成人工改过。
-  状态守卫：`pending/transcribing/summarizing` 拒绝改纪要或逐字稿（后台线程会覆盖），
-  `recording` 只拒绝改逐字稿（分片还在往末尾追加，按行号改会错位）。
-  前端 `renderDetail` 只在 `done/failed` 时给编辑入口；编辑态用 `st.editing` 挡住 4 秒轮询的重绘。
-- 声纹入库只认人工动作（1.9.0）：`process_meeting` 识别完只 `record_vp_matches()`，不再调
-  `enroll_meeting_speakers`；`_retry_voiceprint` 同样只补名字和流水。保存说话人时前端多传一个
-  `speaker_enroll: {spk: {name, mode}}`（`new` = 名字框里新起的名，`pick` = 从声纹库下拉选的），
-  后端只给这些说话人入库。`mode=new` 时若库里已有同名（含只登记姓名的占位行），按已有的人追加模版，
-  不产生第二个同名组；`mode=pick` 时若那个名字已被删掉则跳过并说明。
-- 声纹匹配流水（1.9.0）：新表 `vp_matches(owner_uid, meeting_id, spk, name, voiceprint_id, score, ts)`，
-  `voiceprint_identify()` 改为返回 `(name, score, voiceprint_id)`（`VerifyTops[].VoicePrintId`），
-  自动命中后写一条；重识别前先 `DELETE ... WHERE meeting_id=?` 再写，避免重复。后台的「最后会议」、
-  「模版相似度」、「会议追溯」全部基于它；1.9.0 之前的会议没有流水，模版行会显示「—」。
-- 后台声纹库（1.9.0）：表头 7 列（姓名/模版数/引用次数/最后项目/最后会议/更新时间/操作）。
-  组行「最后会议」= `speaker_usage()` 里最后使用那场会（点标题走 `openDetail`），操作列只剩「会议追溯」；
-  子行「最后会议」= 该 `voiceprint_id` 最近一次命中，后面挂相似度徽标，操作列「会议追溯 + 删除模版」。
-  删掉最后一份模版时 `_admin_delete_speaker` 顺手清掉同名的占位行并回 `groups_removed`，组随之消失
-  （云端 group 不删，里面可能还有本机没登记的声纹）。
-- 会议追溯接口（1.9.0）：`GET /api/admin/speakers/trace?owner_uid=&name=` 扫该账号会议 `speaker_map`；
-  `?vp_id=` 直接查 `vp_matches`（GROUP BY meeting_id 取 MAX(score)）。都按会议 `created_at` 倒序，
-  返回可供「查看 / 录音」的字段，前端在独立弹窗里渲染。按人追溯时若该场没有 1.9.0 的流水，
-  相似度退回 `meetings.spk_auto` 里当次自动匹配的分数（老会议也有分数）。
-  注意路由要挂在 `do_GET`（放 `do_POST` 会先被别的分支吃掉，返回 404）。
-- 声纹自动追加模版（1.8.3）：`process_meeting` 在纪要落地（`status='done'`）之后，对
-  `auto_identify_speakers` 认出的人再调一次 `enroll_meeting_speakers`，用这场会的声音追加一份模版；
-  「重新识别声纹」也一样补模版。开关是配置项 `VP_AUTO_ENROLL`（默认 1，后台「参数配置」可切）——
-  关掉后只有「保存说话人 / 从声纹库选择」才会追加。**这一条修的是语义反了的问题**：
-  1.8.0 的注册入口只有保存说话人，而自动命中（相似度达标）的人不需要保存，于是模版只在
-  「认不出来 → 手补名字」的场景里增长，认得出的人永远停在 1 份，多模版的价值等于没用上。
-  护栏不变：同 `(owner_uid,name,meeting_id)` 只入一次；腾讯云每人 ≤ `VP_MAX_TEMPLATES`、组内 ≤ 20 个 ID，本地库不设上限。
-- 声纹库模版行口径（1.8.3）：展开后的子行是「一份模版」，不是「一个人」，所以
-  「引用次数」显示 `—`、「最后项目」跟分组行走（灰色 + 悬停说明这份模版注册时的项目），
-  「更新时间」列改为这份模版的注册时间。旧写法直接拿 `voiceprints.project` 填子行，
-  1.8.0 之前注册的老模版没记项目，就会显示「未分类」，看起来像认错了人。
-- 声纹「最后项目」口径修正（1.8.2）：`speaker_usage()` 扫 `meetings.speaker_map`（按 `created_at` 倒序）
-  得到每个 `(owner_uid,name)` 的 `meetings / last_at / last_project`；后台分组的
-  `project` = 最近一次使用那场会的项目（没有则退回注册时记的项目），
-  `updated_at` = max(最后使用, 模版最后注册)，并额外回传 `enrolled_project / enrolled_at / last_used_at` 供悬停说明。
-  旧口径只看 `voiceprints.project/updated_at`（= 最后注册模版时），自动命中或没有音频无法注册时永远停在旧值。
-- 声纹入库结果可见性（1.8.2）：`enroll_meeting_speakers` 的每条 `continue` 都补了 `out["last"]`
-  （无音频/无逐字稿、逐字稿里没这个人的片段、切不出声音、这场已入过库、腾讯云每人 3 份 / 组内 20 个），
-  保存说话人后底部浮层 `toast()` 再提示一次——详情页很长，写在顶部的提示会被滚走。
-- 调用明细时间段筛选（1.8.1）：`/api/admin/ai-calls` 支持 `ts_from` / `ts_to`（Unix 秒，闭合区间，
-  顺序传反会自动对调，非数字或空值忽略）。前端给的是两个 `input[type=datetime-local][step=60]`
-  （精确到分钟，结束时间 `+59` 秒，选中 20:15 即含 20:15:00~20:15:59），快捷区间
-  （今天/昨天/近 24 小时/近 7 天/近 30 天/本月）只是把这两个框填好，用户仍可手改。
-  **换算在浏览器里做**（`new Date(本地字符串)` → 时间戳），所以 NAS 与手机/电脑时区不同也不会差几小时。
-  筛选条件与 kind/ok/meeting_id/q 是 AND 关系；列表条数、合计费用、分页都按筛选结果重算。
-- 调用明细标题筛选（1.7.7）：`/api/admin/ai-calls/titles` 返回系统内所有会议（当前标题 + 创建时间 + 调用条数），
-  前端渲染成「全部会议」下拉，按 `created_at DESC` 排序，同名会议在后面补 `MM-DD` 区分；
-  选中走已有的 `meeting_id` 精确过滤，能与能力/状态/关键字叠加。标题取会议表当前值，改名后下拉里立刻是新名字。
-- 实时识别开关（1.7.5）：首页录音区勾选框 + 后台「配置」下拉，同一个 `RT_ENABLED` 配置项。
-  关闭后 `/api/caps` 的 `realtime` 为 false、`/api/asr/ticket` 直接 503，录音只剩下结束时
-  整段识别一笔费用，代价是录制过程中看不到文字。
-- 调用明细标题（1.7.5）：`ai_calls.title` 只是调用当时的快照，列表改为
-  `COALESCE(NULLIF(m.title,''), a.title)` 联表取会议当前标题，改名后立即一致，搜索也按新名匹配。
-- 说话人编号口径（1.7.4）：纪要、逐字稿、说话人编辑统一从「说话人1」起算。
-  此前 `apply_speaker_names` 在 `speaker_map` 为空时直接返回原文，模型拿到 `spk:0` 就写成「说话人0」，
-  与界面（spk+1）差 1；现在无论有没有命名，都把 `spk:N` 替换成「说话人N+1」再交给模型。
-- 首页列表的来源标识移到**标题右侧**（原来在时间行），腾讯会议徽标加了官方蓝色小图标；
-  后台历史表的来源列同样带图标。纯前端改动。
-- 声纹自检（1.7.3）：探针会真实调用一次 `VoicePrintGroupVerify`（约 ¥0.004），结果落
-  `kv.vp_probe`，成功复用 7 天、失败只记 10 分钟；「检测声纹服务」按钮仍强制重探。
-  在此之前结果只在进程内存里，每次重启（装应用/升级/改配置）都要重花一次。
-- 后台详情的「导入原文」按整篇渲染（1.7.2）：之前走逐字稿的分段渲染，会把 244 行每行都标成
-  「说话人1 0:00」，现在 `source='text'` 直接用原文块，spk 为空的行也不再冠说话人和时间。
-
-### 来源标识
-
-| source | 显示 | 说明 |
-| --- | --- | --- |
-| `record` | 本系统 | 手机/浏览器录音（1.6.x 及更早的空 source 在启动时自动补齐） |
-| `tmeet` | 腾讯会议 | 元宝纪要同步，`source_ref` 存会议号 |
-| `audio` | 语音导入 | `source_ref` 存来源备注（可选） |
-| `text` | 文本导入 | `source_ref` 存来源备注（可选） |
-
-`/api/meetings` 与 `/api/admin/meetings` 都支持 `source=` 过滤，返回里带 `source_label`；
-管理后台概览另有 `by_source` 分布。前端为了链接可分享，支持 `#/detail/{id}` 与 `#/import-text` 直达。
-
-## 已知限制
-
-- **升级必须先卸载**：应用中心对已安装应用直接装新包会报 `10236`。
-  现在包里没有 `wizard/uninstall`，可以命令行卸载（数据保留）后再装。
-  纯代码改动可以热替换（上传 `bin/server.py`、`web/*` → `file chown --uid 959` → `app restart`）。
-- 实时转写不含说话人：腾讯云实时接口不返回 `speaker_id`，说话人分离只在整段识别里有。
-  所以录音时看到的是纯文字流，结束后才按人分段。
-- 声纹比对要单独开通：本账号实测 `VoicePrintEnroll` 可用、`VoicePrintGroupVerify` 返回
-  `FailedOperation.UserNotRegistered`，需在腾讯云开通「声纹识别/说话人识别」后才能自动认人。
-- 浏览器/手机 WebView 切到后台会挂起 WebSocket，回到前台可能断流并降级分段模式。
-- 声纹对短发言不敏感：某人在会上只说一两句、切不出 3 秒干净音频时，不会自动认出来。
-- 跨分片识别时说话人编号可能在同一段里重排；最终整段识别会覆盖，以最终结果为准。
-- 语音导入没有断点续传：大文件上传期间关页面就得重传（`MAX_BODY_BYTES` 默认 256MB）。
-- 文本导入消耗 LLM token 但不产生录音，`duration` 为 0，概览的「录音总时长」只统计有音频的记录。
-- 打包体积 29MB，主要是内置静态 ffmpeg（76MB 未压缩）。
+</div>

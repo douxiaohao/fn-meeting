@@ -1,0 +1,162 @@
+fn-meeting Non-Commercial License 1.0
+fn-meeting 非商业开源许可 1.0
+
+Copyright (c) 2026 douxiaohao
+Original repository: https://github.com/douxiaohao/fn-meeting
+
+本许可中英文具有同等效力；如有歧义，以中文版本为准。
+The Chinese and English versions of this license are equally authentic; in case of
+ambiguity, the Chinese version shall prevail.
+
+====================================================================
+一、中文版本
+====================================================================
+
+1. 定义
+
+   "本项目" 指 fn-meeting 及其源代码、文档、资源文件（包括但不限于
+   https://github.com/douxiaohao/fn-meeting 仓库中的全部内容）。
+   "衍生作品" 指基于本项目全部或部分内容修改、翻译、改编、组合或再分发所形成的作品。
+   "商业用途" 指以直接或间接获取经济利益、商业利益或经营收益为目的的使用，
+   包括但不限于：销售、付费服务、商业产品集成、企业内部生产经营使用、
+   以本项目为基础提供付费部署 / 定制 / 培训 / 运维 / SaaS 服务。
+
+2. 许可授予
+
+   在遵守本许可全部条款的前提下，版权持有人授予你一项全球范围、免版税、
+   非独占、不可再许可（除第 4 条外）的许可，允许你：
+   (a) 为个人使用、学习研究、教学、非营利目的复制、运行、修改本项目；
+   (b) 制作衍生作品，并以源代码或二进制形式分发本项目及其衍生作品；
+   (c) 在非商业场景下部署、演示、分享本项目及其衍生作品。
+
+3. 限制
+
+   3.1 禁止商业用途。未经版权持有人事先书面授权，你不得将本项目或其衍生作品
+       用于任何商业用途，亦不得以任何形式向第三方出售、出租、许可或提供
+       与本项目相关的付费服务。
+   3.2 衍生作品与再分发必须继续适用本许可，不得改用其他许可。
+   3.3 你不得移除或修改本项目中的版权声明、许可声明及署名信息。
+
+4. 二次开发与署名要求
+
+   4.1 任何衍生作品及其分发（无论修改与否、无论源代码或二进制形式）必须：
+       (a) 保留本 LICENSE 文件与原始版权声明；
+       (b) 在项目 README、文档、关于页面或显著位置明确注明原始项目仓库地址：
+           https://github.com/douxiaohao/fn-meeting
+       并说明该作品基于原始项目修改；
+       (c) 不得以任何方式暗示原作者为衍生作品提供担保、背书或认可。
+   4.2 你可以在衍生作品中采用不同的名称与图标，但不得使用原作者名称或标识
+       进行误导性宣传。
+
+5. 第三方组件
+
+   本项目包含或依赖的第三方组件（包括但不限于：内置 ffmpeg，遵循 GPLv3，
+   见 app/bin/FFMPEG-GPLv3.txt；腾讯会议官方 CLI；sherpa-onnx 及其预训练模型；
+   各厂商图标与商标等）分别遵循其各自许可与条款。本许可不改变、不覆盖、
+   不替代上述第三方许可。你使用本项目时还应遵守相关第三方许可。
+
+6. 商标
+
+   本许可不授予你使用本项目名称、标识、商标进行商业宣传或暗示认可的权利。
+
+7. 终止
+
+   如果你违反本许可任何条款，你依据本许可获得的全部权利自动终止。
+   在版权持有人书面恢复你的权利之前，你不得继续使用本项目。
+
+8. 免责声明
+
+   本项目按 "现状（AS IS）" 提供，不附带任何明示或默示的担保，包括但不限于
+   适销性、特定用途适用性与不侵权担保。在任何情况下，版权持有人均不对因
+   使用或无法使用本项目而产生的任何直接、间接、附带、特殊、惩罚性或
+   后果性损失承担责任。
+
+9. 商业授权
+
+   如需商业用途或商业授权，请通过 GitHub Issues 联系版权持有人取得书面许可。
+
+====================================================================
+二、English Version
+====================================================================
+
+1. Definitions
+
+   "Project" means fn-meeting and its source code, documentation and assets
+   (including all contents of https://github.com/douxiaohao/fn-meeting).
+   "Derivative Work" means any work based on or incorporating all or part of
+   the Project, including modifications, translations, adaptations and
+   redistributions.
+   "Commercial Use" means any use for direct or indirect commercial advantage
+   or monetary gain, including but not limited to sale, paid services,
+   integration into commercial products, internal business operations, or
+   offering paid deployment, customization, training, operations or SaaS
+   services based on the Project.
+
+2. Grant
+
+   Subject to all terms of this License, the copyright holder grants you a
+   worldwide, royalty-free, non-exclusive, non-sublicensable (except as stated
+   in Section 4) license to:
+   (a) copy, run and modify the Project for personal, educational, research
+       and non-profit purposes;
+   (b) create Derivative Works and distribute the Project and Derivative Works
+       in source or binary form;
+   (c) deploy, demonstrate and share the Project and Derivative Works in
+       non-commercial settings.
+
+3. Restrictions
+
+   3.1 Commercial Use is prohibited. Without prior written permission from the
+       copyright holder, you may not use the Project or any Derivative Work for
+       any Commercial Use, nor sell, rent, license or provide paid services
+       related to the Project.
+   3.2 Derivative Works and redistributions must remain under this License and
+       may not be relicensed under other terms.
+   3.3 You may not remove or alter any copyright, license or attribution notice.
+
+4. Attribution for Derivative Works
+
+   4.1 Any Derivative Work and any distribution thereof (modified or not, in
+       source or binary form) must:
+       (a) retain this LICENSE file and the original copyright notice;
+       (b) prominently state, in the README, documentation, about page or
+           equivalent, the original repository address:
+           https://github.com/douxiaohao/fn-meeting
+       and indicate that the work is based on and modified from the original
+       Project;
+       (c) not imply that the original author endorses, sponsors or warrants
+           the Derivative Work.
+   4.2 You may use a different name and icon for a Derivative Work, but may not
+       use the original author's name or marks in a misleading way.
+
+5. Third-Party Components
+
+   Third-party components included in or used by the Project (including but not
+   limited to the bundled ffmpeg under GPLv3, see app/bin/FFMPEG-GPLv3.txt; the
+   official Tencent Meeting CLI; sherpa-onnx and its pretrained models; vendor
+   icons and trademarks) remain under their respective licenses and terms.
+   This License does not modify or supersede them.
+
+6. Trademarks
+
+   This License grants no right to use the Project's name, logo or trademarks
+   for commercial promotion or to imply endorsement.
+
+7. Termination
+
+   All rights granted under this License terminate automatically if you breach
+   any of its terms. You may not continue using the Project until the copyright
+   holder restores your rights in writing.
+
+8. Disclaimer
+
+   THE PROJECT IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO WARRANTIES OF MERCHANTABILITY, FITNESS
+   FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE COPYRIGHT
+   HOLDER BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY OR
+   CONSEQUENTIAL DAMAGES ARISING FROM THE USE OR INABILITY TO USE THE PROJECT.
+
+9. Commercial Licensing
+
+   For Commercial Use or commercial licensing, please contact the copyright
+   holder via GitHub Issues to obtain written permission.
