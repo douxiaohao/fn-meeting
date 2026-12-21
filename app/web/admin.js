@@ -1076,17 +1076,18 @@ function renderSpkTable(tbody, groups, prov) {
   if (!groups.length) {
     tbody.innerHTML = `<tr><td colspan="${SPK_COLS}" style="color:#8a9099">${
       prov === 'local'
-        ? '本地声纹库还没有登记说话人：把声纹来源切到「本地模型」后，在会议详情里给说话人命名就会入库'
-        : '还没有登记任何说话人'
+        ? '本地声纹库还没有登记说话人：点右上角「新增姓名」可先登记预设姓名（无声纹模版），或在会议详情里给说话人命名就会入库'
+        : '还没有登记任何说话人：点右上角「新增姓名」可先登记预设姓名（无声纹模版）'
     }</td></tr>`;
     return;
   }
   tbody.innerHTML = groups.map((g) => {
     const key = `${g.provider || prov}|${g.owner_uid || ''}|${g.name}`;
     const open = vpOpen.has(key);
+    const tplN = Number(g.templates || 0);
     const who = `${esc(g.name)}`
       + (g.legacy ? ' <span style="font-size:11px;color:#d48806">旧项目组</span>' : '')
-      + (g.templates === 0 ? ' <span style="font-size:11px;color:#8a9099">仅登记</span>' : '');
+      + (tplN === 0 ? ' <span style="font-size:11px;color:#8a9099" title="已登记姓名，还没有声纹模版；在会议详情里指定该说话人后会正式注册模版">仅姓名</span>' : '');
     // 最后项目取「最近一次用到他的会议」，与注册时记的项目可能不是同一个——
     // 自动命中（没注册新模版）时注册项目永远是老的，所以把两者都放进悬停说明里
     const projTip = g.enrolled_project && g.enrolled_project !== g.project
@@ -1104,28 +1105,48 @@ function renderSpkTable(tbody, groups, prov) {
       <td title="${esc(projTip)}">${esc(g.project || '未分类')}</td>
       <td>${vpMeetCell(g.last_meeting, false)}</td>
       <td title="${esc(timeTip)}">${fmtTime(g.updated_at)}</td>
-      <td><button class="btn-xs" data-trace-uid="${esc(g.owner_uid || '')}"
-        data-trace-name="${esc(g.name)}">会议追溯</button></td>
+      <td style="white-space:nowrap"><button class="btn-xs" data-trace-uid="${esc(g.owner_uid || '')}"
+        data-trace-name="${esc(g.name)}">会议追溯</button>${
+          tplN === 0 ? ` <button class="btn-xs danger" data-del-group="${esc(g.owner_uid || '')}"
+        data-del-name="${esc(g.name)}" data-del-prov="${esc(g.provider || prov)}">删除</button>` : ''
+        }</td>
     </tr>`;
     if (!open) return head;
-    // 子行是「一份模版」，不是「一个人」：引用次数、最后项目这类按人统计的列一律跟分组行一致
+    // 子行是「一份模版」或「一条预设姓名」，不是「一个人」：引用次数、最后项目这类按人统计的列一律跟分组行一致
     const kidProj = g.project || '未分类';
-    const kids = (g.items || []).map((it, i) => {
+    let tplNo = 0;
+    const kids = (g.items || []).map((it) => {
       const vpid = String(it.voiceprint_id || '');
+      if (vpid) tplNo += 1;
       const kidProjTip = '按人统计，与上方分组行一致（最近一次在会议里用到他的项目）。'
         + `这份模版注册时的项目：${it.project || '未填'}`;
+      let label;
+      let sub;
+      let delLabel;
+      if (vpid) {
+        label = `${esc(g.name)} · 模版 ${tplNo}`;
+        sub = esc(vpid.slice(0, 10)) + '…' + (it.seconds ? ' · 样本 ' + it.seconds + ' 秒' : '');
+        delLabel = '删除模版';
+      } else if (it.preset) {
+        label = `${esc(g.name)} · 预设姓名`;
+        sub = '仅登记姓名，暂无模版；在会议详情指定该说话人后自动注册';
+        delLabel = '删除';
+      } else {
+        label = `${esc(g.name)} · 未注册`;
+        sub = '占位记录（姓名已记下，但没有注册成功声纹）';
+        delLabel = '删除';
+      }
       return `
       <tr class="vp-kid">
-        <td style="padding-left:34px">${esc(g.name)} · 模版 ${i + 1}<div style="font-size:11px;color:#8a9099">
-          ${vpid ? esc(vpid.slice(0, 10)) + '…' : '未注册'}${it.seconds ? ' · 样本 ' + it.seconds + ' 秒' : ''}</div></td>
-        <td>1</td>
+        <td style="padding-left:34px">${label}<div style="font-size:11px;color:#8a9099">${sub}</div></td>
+        <td>${vpid ? 1 : 0}</td>
         <td>—</td>
-        <td style="color:#8a9099" title="${esc(kidProjTip)}">${esc(kidProj)}</td>
-        <td>${vpMeetCell(it.last_meeting, true)}</td>
-        <td title="这份模版的注册时间（分组行显示最后使用与注册中较晚的一个）">${fmtTime(it.enrolled_at || it.updated_at)}</td>
+        <td style="color:#8a9099" title="${esc(kidProjTip)}">${vpid ? esc(kidProj) : '—'}</td>
+        <td>${vpid ? vpMeetCell(it.last_meeting, true) : '<span style="color:#8a9099">—</span>'}</td>
+        <td title="${vpid ? '这份模版的注册时间（分组行显示最后使用与注册中较晚的一个）' : '姓名登记时间'}">${fmtTime(vpid ? (it.enrolled_at || it.updated_at) : it.updated_at)}</td>
         <td style="white-space:nowrap">${
           vpid ? `<button class="btn-xs" data-trace-vp="${esc(vpid)}" data-trace-name="${esc(g.name)}">会议追溯</button> ` : ''
-        }<button class="btn-xs danger" data-vp-id="${it.id}">删除模版</button></td>
+        }<button class="btn-xs danger" data-vp-id="${it.id}">${delLabel}</button></td>
       </tr>`;
     }).join('');
     return head + kids;
@@ -1162,6 +1183,10 @@ async function loadSpeakers() {
   const blkLo = $('spkBlockLocal');
   if (blkTc) blkTc.classList.toggle('off', !tcOn);
   if (blkLo) blkLo.classList.toggle('off', tcOn);
+  const addTc = $('spkAddTc');
+  if (addTc) addTc.disabled = !tcOn;
+  const addLo = $('spkAddLocal');
+  if (addLo) addLo.disabled = tcOn;
   const tagTc = $('spkTagTc');
   if (tagTc) {
     tagTc.textContent = tcOn ? '在用' : '未使用';
@@ -1197,7 +1222,7 @@ async function onSpkClick(ev) {
   const delOne = ev.target.closest('button[data-vp-id]');
   if (delOne) {
     const id = delOne.dataset.vpId;
-    if (!confirm('删除这份模版？（同一姓名其他模版不受影响；删掉最后一份时整个分组会一起消失）')) return;
+    if (!confirm('删除这份模版？（同一姓名其他模版不受影响；若这是最后一份，分组会移除，管理员新增的预设姓名会保留）')) return;
     delOne.disabled = true;
     try {
       const r = await api('api/admin/speakers/delete', {
@@ -1207,12 +1232,38 @@ async function onSpkClick(ev) {
       });
       const removed = (r && r.groups_removed && r.groups_removed.length)
         ? `，分组「${r.groups_removed.join('、')}」已清空并移除` : '';
-      toast((r && r.cloud_error ? '本地已删，云端删除失败：' + r.cloud_error : '已删除这份模版') + removed);
+      const kept = (r && r.presets_kept && r.presets_kept.length)
+        ? `；「${r.presets_kept.join('、')}」仍保留为预设姓名（暂无模版）` : '';
+      toast((r && r.cloud_error ? '本地已删，云端删除失败：' + r.cloud_error : '已删除') + removed + kept);
       loadSpeakers();
       loadOverview();
     } catch (e) {
       toast('删除失败：' + e.message);
       delOne.disabled = false;
+    }
+    return;
+  }
+
+  const delGroup = ev.target.closest('button[data-del-group]');
+  if (delGroup) {
+    const gname = delGroup.dataset.delName || '';
+    if (!confirm(`删除预设姓名「${gname}」？（它还没有声纹模版，删除不影响其他模版）`)) return;
+    delGroup.disabled = true;
+    try {
+      const r = await api('api/admin/speakers/delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          owner_uid: delGroup.dataset.delGroup || '', name: gname,
+          provider: delGroup.dataset.delProv || '',
+        }),
+      });
+      toast((r && r.cloud_error ? '本地已删，云端删除失败：' + r.cloud_error : `已删除预设姓名「${gname}」`));
+      loadSpeakers();
+      loadOverview();
+    } catch (e) {
+      toast('删除失败：' + e.message);
+      delGroup.disabled = false;
     }
     return;
   }
@@ -1294,6 +1345,34 @@ $('traceModal').addEventListener('click', (ev) => {
 });
 
 $('spkSearch').onclick = loadSpeakers;
+
+/* 新增预设姓名：只有姓名、没有声纹模版；会议详情可直接选中，生成纪要时带进提示词供 AI 参考 */
+document.querySelectorAll('[data-spk-add]').forEach((btn) => {
+  btn.onclick = async () => {
+    const provider = btn.dataset.spkAdd || '';
+    const label = provider === 'local' ? '本地声纹库' : '腾讯云声纹库';
+    const name = (prompt(
+      `在「${label}」新增预设姓名（只有姓名，没有声纹模版）\n\n`
+      + '用途：会议详情「说话人」里可直接选择，保存时正式注册声纹模版；生成纪要时会带进提示词供 AI 参考。\n\n'
+      + '请输入姓名：',
+    ) || '').trim();
+    if (!name) return;
+    btn.disabled = true;
+    try {
+      await api('api/admin/speakers/add', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, provider }),
+      });
+      toast(`已新增预设姓名「${name}」（暂无模版）`);
+      loadSpeakers();
+      loadOverview();
+    } catch (e) {
+      alert('新增失败：' + e.message);
+      btn.disabled = false;
+    }
+  };
+});
 
 $('spkProbe').onclick = async () => {
   const btn = $('spkProbe');

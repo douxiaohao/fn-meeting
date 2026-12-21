@@ -224,6 +224,54 @@
     .seg-edit textarea { font-size: 13px; line-height: 1.65; padding: 8px 10px; min-height: 40px; }
     .divider { height: 1px; background: var(--border); margin: 16px 0; }
     details > summary { font-size: 13px; color: var(--muted); cursor: pointer; }
+    /* 纪要 AI 编辑（方案 A：编辑框下方行内指令条 + diff 预览） */
+    .ai-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px;
+      padding: 10px 12px; background: #f4f8fe; border: 1px solid #dbe7f8; border-radius: 10px; }
+    .ai-bar.busy { opacity: .78; }
+    .ai-bar.busy .ai-input { background: #f7f9fc; }
+    .ai-lock { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: #4d6b93;
+      background: #eef4fc; border: 1px solid #d6e4f7; border-radius: 8px; padding: 2px 8px;
+      white-space: nowrap; flex: none; }
+    .ai-lock svg { width: 11px; height: 11px; flex: none; }
+    .ai-input { flex: 1; min-width: 140px; width: auto; padding: 9px 12px; border: 1px solid #cfd8e3;
+      border-radius: 9px; font-size: 13px; font-family: inherit; color: var(--text); background: #fff; }
+    .ai-input:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px rgba(26, 115, 232, .10); }
+    .ai-chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+    .chip { font-size: 12px; color: #3a5378; background: #fff; border: 1px solid #d6e1f0;
+      border-radius: 14px; padding: 4px 10px; cursor: pointer; font-family: inherit; }
+    .chip:hover { border-color: #a9c6f2; background: #f5f9ff; }
+    .ai-alert { display: flex; gap: 8px; font-size: 12.5px; line-height: 1.7; border-radius: 8px;
+      padding: 10px 12px; margin-top: 10px; }
+    .ai-alert .ic { flex: none; }
+    .ai-alert.warn { background: #fff8ec; color: #8a5a12; border: 1px solid #f6e3c5; }
+    .ai-alert.block { background: #fdf0f1; color: #9b2c35; border: 1px solid #f7d2d6; }
+    .ai-alert.ok { background: #eef9f3; color: #1c7a54; border: 1px solid #cdebd9; }
+    .ai-alert b { font-weight: 600; }
+    .ai-pv { margin-top: 10px; border: 1px solid #dbe7f8; border-radius: 10px; background: #fff; overflow: hidden; }
+    .ai-pv .pv-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 9px 12px;
+      background: #f4f8fe; border-bottom: 1px solid #e3ecf8; font-size: 12.5px; }
+    .ai-pv .pv-head b { font-size: 13px; color: #1b2b41; }
+    .ai-pv .pv-head .stat { font-size: 12px; color: #5b6b82; }
+    .ai-pv .pv-head .right { margin-left: auto; display: flex; gap: 8px; }
+    .diff { max-height: 300px; overflow: auto; padding: 8px 0; font-size: 12.5px; line-height: 1.7;
+      font-family: ui-monospace, SFMono-Regular, Menlo, "PingFang SC", monospace; }
+    .diff .ln { display: flex; padding: 0 12px; white-space: pre-wrap; word-break: break-word; }
+    .diff .ln .sg { flex: none; width: 16px; color: #a3abb6; user-select: none; }
+    .diff .ln .tx { flex: 1; min-width: 0; }
+    .diff .ln.eq { color: #6b7684; }
+    .diff .ln.del { background: #fdeeee; color: #8f2b33; }
+    .diff .ln.del .hl { background: #f8c9cd; border-radius: 2px; text-decoration: line-through; }
+    .diff .ln.add { background: #eaf7f0; color: #1d6b4a; }
+    .diff .ln.add .hl { background: #b9e8cf; border-radius: 2px; }
+    .diff .ln.gap { color: #b3bac4; font-size: 11.5px; padding: 2px 12px 2px 28px; }
+    .ai-foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 9px 12px;
+      border-top: 1px solid #eef2f8; background: #fcfdff; font-size: 12px; color: var(--muted); }
+    .pv-loading { padding: 18px 14px; font-size: 12.5px; color: #5b6b82; display: flex; align-items: center; gap: 8px; }
+    .dot-spin { width: 13px; height: 13px; border: 2px solid #c9d9f2; border-top-color: var(--primary);
+      border-radius: 50%; animation: spin .8s linear infinite; flex: none; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .btn-link { background: none; border: none; color: var(--primary); font-size: 12px; cursor: pointer;
+      padding: 0; font-family: inherit; }
   </style>
 </head>
 <body>

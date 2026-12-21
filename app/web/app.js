@@ -36,6 +36,9 @@ const st = {
   caps: { realtime: false, voiceprint: false },
 };
 
+/* 纪要 AI 编辑（方案 A 行内指令条）：只改编辑框里的纪要文本，diff 预览后人工应用，保存才落盘 */
+const aiEdit = { busy: false, pending: null, undo: [] };
+
 /* 实时转写：腾讯云走 WebSocket 直连；本地模型走「分片 POST 回本应用」 */
 const rt = {
   on: false,
@@ -973,6 +976,281 @@ function groupSegments(segs) {
   return out;
 }
 
+/* ---------- 纪要 AI 编辑（方案 A 行内指令条） ---------- */
+
+/* 第一道防线（前端）：聊天/提问类指令直接拦住，不发给后端、不消耗模型调用 */
+const AI_EDIT_RE = /(替换|改为|改成|换成|精简|缩写|压缩|润色|改写|正式|书面|口语|删除|删掉|去掉|补全|统一|修正|纠错|错别字|调整|整理|改名)/;
+const AI_CHAT_RE = /([?？]|吗$|^你好|^hi\b|^hello|你是谁|什么|怎么|为什么|谁是|几点|哪里|多少|介绍一下|讲讲|写一|写个|翻译|笑话|故事)/i;
+
+function guardAiInstruction(ins) {
+  const t = String(ins || '').trim();
+  if (!t) return { ok: false, kind: 'empty', msg: '请先输入修改指令，例如：将“刘宇”替换为“刘旖”。' };
+  const isEdit = AI_EDIT_RE.test(t);
+  const isChat = AI_CHAT_RE.test(t);
+  if (isChat && !isEdit) {
+    return {
+      ok: false, kind: 'chat',
+      msg: '越权指令已拦截：AI 只修改这份会议纪要的文字，不聊天、不回答问题。请换成修改指令，例如：将“刘宇”替换为“刘旖”。',
+    };
+  }
+  if (!isEdit) {
+    return {
+      ok: false, kind: 'unknown',
+      msg: '看不出要改哪里。支持的说法：把 A 替换为 B / 精简 / 改为正式语气 / 删掉某句。',
+    };
+  }
+  return { ok: true, kind: '' };
+}
+
+function aiEls() {
+  return {
+    ta: $('reportText'), input: $('aiInput'), go: $('aiGo'), bar: $('aiBar'),
+    block: $('aiBlock'), blockMsg: $('aiBlockMsg'),
+    warn: $('aiWarn'), warnMsg: $('aiWarnMsg'),
+    done: $('aiDone'), doneMsg: $('aiDoneMsg'),
+    pv: $('aiPv'), pvDiff: $('pvDiff'), pvStat: $('pvStat'), pvNote: $('pvNote'),
+  };
+}
+
+function aiHideAlerts(el) {
+  if (el.block) el.block.classList.add('hidden');
+  if (el.warn) el.warn.classList.add('hidden');
+}
+
+function aiShowBlock(el, msg) {
+  aiHideAlerts(el);
+  if (!el.block) return;
+  el.blockMsg.textContent = msg;
+  el.block.classList.remove('hidden');
+}
+
+function aiShowWarn(el, msg) {
+  aiHideAlerts(el);
+  if (!el.warn) return;
+  el.warnMsg.textContent = msg;
+  el.warn.classList.remove('hidden');
+}
+
+function aiSetBusy(el, b) {
+  aiEdit.busy = b;
+  if (el.bar) el.bar.classList.toggle('busy', b);
+  if (el.go) {
+    el.go.disabled = b;
+    el.go.textContent = b ? 'AI 修改中…' : 'AI 修改';
+  }
+}
+
+function aiAutoSize(ta) {
+  if (!ta) return;
+  ta.style.height = 'auto';
+  ta.style.height = `${Math.min(560, Math.max(240, ta.scrollHeight + 10))}px`;
+}
+
+/* 文本 diff（行级 + 成对行字级高亮），只用于展示 AI 改了什么 */
+function diffOps(a, b) {
+  const A = String(a || '').split('\n');
+  const B = String(b || '').split('\n');
+  const n = A.length;
+  const m = B.length;
+  const dp = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
+  for (let i = n - 1; i >= 0; i -= 1) {
+    for (let j = m - 1; j >= 0; j -= 1) {
+      dp[i][j] = A[i] === B[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+    }
+  }
+  const ops = [];
+  let i = 0;
+  let j = 0;
+  while (i < n && j < m) {
+    if (A[i] === B[j]) { ops.push({ t: 'eq', s: A[i] }); i += 1; j += 1; }
+    else if (dp[i + 1][j] >= dp[i][j + 1]) { ops.push({ t: 'del', s: A[i] }); i += 1; }
+    else { ops.push({ t: 'add', s: B[j] }); j += 1; }
+  }
+  while (i < n) { ops.push({ t: 'del', s: A[i] }); i += 1; }
+  while (j < m) { ops.push({ t: 'add', s: B[j] }); j += 1; }
+  return ops;
+}
+
+function hlPair(oldS, newS) {
+  let p = 0;
+  while (p < oldS.length && p < newS.length && oldS.charAt(p) === newS.charAt(p)) p += 1;
+  let q = 0;
+  while (q < oldS.length - p && q < newS.length - p
+    && oldS.charAt(oldS.length - 1 - q) === newS.charAt(newS.length - 1 - q)) q += 1;
+  const mk = (s) => {
+    const mid = s.slice(p, s.length - q);
+    return esc(s.slice(0, p)) + (mid ? '<span class="hl">' + esc(mid) + '</span>' : '') + esc(s.slice(s.length - q));
+  };
+  return { o: mk(oldS), n: mk(newS) };
+}
+
+function diffHtml(oldText, newText) {
+  const ops = diffOps(oldText, newText);
+  const ctx = 2;
+  const keep = new Array(ops.length).fill(false);
+  ops.forEach((op, k) => {
+    if (op.t === 'eq') return;
+    for (let x = Math.max(0, k - ctx); x <= Math.min(ops.length - 1, k + ctx); x += 1) keep[x] = true;
+  });
+  const html = [];
+  let k = 0;
+  while (k < ops.length) {
+    if (ops[k].t === 'eq' && !keep[k]) {
+      let e = k;
+      while (e < ops.length && ops[e].t === 'eq' && !keep[e]) e += 1;
+      html.push('<div class="ln gap">⋯ 省略 ' + (e - k) + ' 行未改动内容 ⋯</div>');
+      k = e;
+      continue;
+    }
+    if (ops[k].t === 'eq') {
+      html.push('<div class="ln eq"><span class="sg"></span><span class="tx">' + esc(ops[k].s || ' ') + '</span></div>');
+      k += 1;
+      continue;
+    }
+    const dels = [];
+    const adds = [];
+    while (k < ops.length && ops[k].t !== 'eq') {
+      if (ops[k].t === 'del') dels.push(ops[k].s);
+      else adds.push(ops[k].s);
+      k += 1;
+    }
+    if (dels.length === adds.length) {
+      for (let x = 0; x < dels.length; x += 1) {
+        const h = hlPair(dels[x], adds[x]);
+        html.push('<div class="ln del"><span class="sg">−</span><span class="tx">' + h.o + '</span></div>');
+        html.push('<div class="ln add"><span class="sg">+</span><span class="tx">' + h.n + '</span></div>');
+      }
+    } else {
+      dels.forEach((d) => {
+        html.push('<div class="ln del"><span class="sg">−</span><span class="tx">' + esc(d || ' ') + '</span></div>');
+      });
+      adds.forEach((a) => {
+        html.push('<div class="ln add"><span class="sg">+</span><span class="tx">' + esc(a || ' ') + '</span></div>');
+      });
+    }
+  }
+  return html.join('');
+}
+
+function diffStat(oldText, newText) {
+  const ops = diffOps(oldText, newText);
+  let add = 0;
+  let del = 0;
+  ops.forEach((o) => { if (o.t === 'add') add += 1; else if (o.t === 'del') del += 1; });
+  return { add, del, lines: Math.max(add, del), changed: add + del > 0 };
+}
+
+function aiShowPreview(el) {
+  const p = aiEdit.pending;
+  if (!p) return;
+  const stt = diffStat(p.before, p.after);
+  el.pvStat.textContent = `修改 ${stt.lines} 行（+${stt.add} −${stt.del}）`;
+  el.pvDiff.innerHTML = diffHtml(p.before, p.after);
+  el.pvNote.textContent = '只改当前纪要的文字；应用后仍需点「保存纪要」才会保存。'
+    + (p.cleaned ? '（已自动去掉模型的开场白 / 代码块包裹）' : '');
+  el.pv.classList.remove('hidden');
+  el.pv.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+async function aiAsk() {
+  if (aiEdit.busy) return;
+  const el = aiEls();
+  if (!el.ta || !el.input || !st.currentId) return;
+  const ins = (el.input.value || '').trim();
+  aiHideAlerts(el);
+  if (el.done) el.done.classList.add('hidden');
+  if (el.pv) el.pv.classList.add('hidden');
+  aiEdit.pending = null;
+  const g = guardAiInstruction(ins);
+  if (!g.ok) {
+    if (g.kind === 'empty') { aiShowWarn(el, g.msg); el.input.focus(); }
+    else aiShowBlock(el, g.msg);
+    return;
+  }
+  const base = el.ta.value;
+  if (!base.trim()) { aiShowWarn(el, '纪要内容为空，没有可修改的文本。'); return; }
+  aiSetBusy(el, true);
+  el.pvDiff.innerHTML = '<div class="pv-loading"><span class="dot-spin"></span>AI 正在按要求修改纪要文本…</div>';
+  el.pvStat.textContent = '';
+  el.pvNote.textContent = '只改当前纪要的文字；应用后仍需点「保存纪要」才会保存。';
+  el.pv.classList.remove('hidden');
+  try {
+    const r = await api(`api/meetings/${st.currentId}/ai-edit`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: base, instruction: ins }),
+    });
+    aiSetBusy(el, false);
+    if (!r || !r.ok) {
+      el.pv.classList.add('hidden');
+      const msg = (r && r.message) || 'AI 修改失败';
+      if (r && (r.stage === 'guard' || r.stage === 'output')) aiShowBlock(el, msg);
+      else aiShowWarn(el, msg);
+      return;
+    }
+    if (r.unchanged || r.text === base) {
+      el.pv.classList.add('hidden');
+      aiShowWarn(el, '未产生改动：AI 返回的内容与原文一致（可能指令没对上原文，或不属于可执行的修改）。');
+      return;
+    }
+    aiEdit.pending = { before: base, after: r.text, ins, cleaned: !!r.cleaned };
+    aiShowPreview(el);
+  } catch (e) {
+    aiSetBusy(el, false);
+    el.pv.classList.add('hidden');
+    aiShowWarn(el, 'AI 修改失败：' + ((e && e.message) || e));
+  }
+}
+
+function aiApply() {
+  const el = aiEls();
+  const p = aiEdit.pending;
+  if (!p || !el.ta) return;
+  if (el.ta.value !== p.before) {
+    if (!confirm('文本框在 AI 修改期间被改动过，仍要应用这份 AI 建议并覆盖当前文本吗？')) return;
+  }
+  aiEdit.undo.push(el.ta.value);
+  el.ta.value = p.after;
+  aiEdit.pending = null;
+  el.pv.classList.add('hidden');
+  aiAutoSize(el.ta);
+  el.doneMsg.innerHTML = '已应用到文本框（<b>尚未保存</b>）。确认无误后点「保存纪要」落盘。 '
+    + '<button class="btn-link" data-ai="undo" type="button">撤销这次 AI 修改</button>';
+  el.done.classList.remove('hidden');
+  el.input.value = '';
+  el.ta.focus();
+}
+
+function aiUndo() {
+  const el = aiEls();
+  if (!el.ta || !aiEdit.undo.length) return;
+  el.ta.value = aiEdit.undo.pop();
+  if (el.done) el.done.classList.add('hidden');
+  aiAutoSize(el.ta);
+  toast('已撤销这次 AI 修改');
+}
+
+async function aiClick(aiEl) {
+  const act = aiEl.dataset.ai;
+  if (act === 'chip') {
+    const el = aiEls();
+    if (!el.input || aiEdit.busy) return;
+    el.input.value = aiEl.dataset.ins || '';
+    await aiAsk();
+    return;
+  }
+  if (act === 'go') { await aiAsk(); return; }
+  if (act === 'drop') {
+    const el = aiEls();
+    aiEdit.pending = null;
+    if (el.pv) el.pv.classList.add('hidden');
+    toast('已放弃这次 AI 建议，文本没有变化');
+    return;
+  }
+  if (act === 'apply') { aiApply(); return; }
+  if (act === 'undo') { aiUndo(); }
+}
+
 function renderDetail(m) {
   $('detailHeading').textContent = m.title;
   let sm = {};
@@ -1068,10 +1346,40 @@ function renderDetail(m) {
       <div class="report" id="reportView">${mdRender(m.report)}</div>
       <div id="reportEdit" class="hidden">
         <textarea id="reportText" rows="18" spellcheck="false" placeholder="按 Markdown 写，# 是标题，- 是列表"></textarea>
-        <div class="row wrap" style="margin-top:8px">
+
+        <div class="ai-bar" id="aiBar">
+          <span class="ai-lock" title="AI 只接收并返回上方文本框里的纪要内容，不改其他字段，也不会自动保存">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+            仅改写当前纪要文本
+          </span>
+          <input id="aiInput" class="ai-input" placeholder="例如：将“刘宇”替换为“刘旖”" autocomplete="off">
+          <button class="btn-sm primary" id="aiGo" data-ai="go" type="button">AI 修改</button>
+        </div>
+        <div class="ai-chips">
+          <button type="button" class="chip" data-ai="chip" data-ins="精简一下，去掉口语化的词">精简一下</button>
+          <button type="button" class="chip" data-ai="chip" data-ins="改为更正式的书面语气">改为正式书面语气</button>
+          <button type="button" class="chip" data-ai="chip" data-ins="修正错别字和同音字">修正错别字和同音字</button>
+        </div>
+        <div class="ai-alert block hidden" id="aiBlock"><span class="ic">⛔</span><div id="aiBlockMsg"></div></div>
+        <div class="ai-alert warn hidden" id="aiWarn"><span class="ic">⚠️</span><div id="aiWarnMsg"></div></div>
+        <div class="ai-pv hidden" id="aiPv">
+          <div class="pv-head">
+            <b>AI 建议</b>
+            <span class="stat" id="pvStat"></span>
+            <span class="right">
+              <button class="btn-sm" data-ai="drop" type="button">放弃</button>
+              <button class="btn-sm primary" data-ai="apply" type="button">应用到文本</button>
+            </span>
+          </div>
+          <div class="diff" id="pvDiff"></div>
+          <div class="ai-foot"><span id="pvNote">只改当前纪要的文字；应用后仍需点「保存纪要」才会保存。</span></div>
+        </div>
+        <div class="ai-alert ok hidden" id="aiDone"><span class="ic">✓</span><div id="aiDoneMsg"></div></div>
+
+        <div class="row wrap" style="margin-top:10px">
           <button class="btn-sm primary" data-act="save-report">保存纪要</button>
           <button class="btn-sm" data-act="cancel-edit">取消</button>
-          <span style="font-size:12px;color:var(--muted)">支持 Markdown：# 标题、- 列表、**粗体**；清空一行再删掉就是删除该段。</span>
+          <span style="font-size:12px;color:var(--muted)">支持 Markdown：# 标题、- 列表、**粗体**、| 表格 |；清空一行再删掉就是删除该段。</span>
         </div>
       </div>`;
   }
@@ -1145,7 +1453,7 @@ function renderDetail(m) {
       } else if (near && near.name) {
         hint = `<div class="spk-hint warn">最接近「${esc(near.name)}」· ${near.score} 分，低于阈值未自动命名</div>`;
       } else if (vpOn && !vpBlocked) {
-        hint = '<div class="spk-hint warn">新面孔：起个名字建新分组，或从右侧选一个已有的人（给他加一份模版）</div>';
+        hint = '<div class="spk-hint warn">新面孔：起个名字建新分组，或从右侧选一个已有的人 / 预设姓名（保存后正式注册声纹模版）</div>';
       }
       const cur = sm[String(k)] || '';
       // 未匹配到声纹库的说话人给两个互斥入口：起个新名字（建新分组），
@@ -1154,7 +1462,7 @@ function renderDetail(m) {
         ? `<input data-spk="${k}" list="speakerList" value="${esc(cur)}" placeholder="填名字，如：李主任">`
         : `<input data-spk="${k}" list="speakerList" value="${esc(cur)}" placeholder="新名字，如：李主任">
            <span class="or">或</span>
-           <select data-spkpick="${k}" title="从声纹库选一个已有的人，会把这段声音加成他的新模版">
+           <select data-spkpick="${k}" title="从声纹库选一个人（可以是只有姓名的预设），保存时会把这段声音加成他的声纹模版">
              <option value="">从声纹库选择…</option>
            </select>`;
       return `<div class="spk-row">
@@ -1306,7 +1614,9 @@ async function loadSpeakerOptions() {
     const groups = await api('api/speaker-groups');
     const opts = (groups || []).map((g) => {
       const n = Number(g.templates || 0);
-      return `<option value="${esc(g.name)}">${esc(g.name)}${n ? '（' + n + ' 个模版）' : ''}</option>`;
+      const pre = Number(g.presets || 0) > 0;
+      const tag = n ? `（${n} 个模版）` : (pre ? '（预设姓名）' : '（暂无模版）');
+      return `<option value="${esc(g.name)}">${esc(g.name)}${tag}</option>`;
     }).join('');
     document.querySelectorAll('#detailBody select[data-spkpick]').forEach((sel) => {
       const keep = sel.value;
@@ -1331,9 +1641,17 @@ $('detailBody').addEventListener('change', (e) => {
   const inp = row && row.querySelector('input[data-spk]');
   if (inp && sel.value) inp.value = '';
 });
+$('detailBody').addEventListener('keydown', (e) => {
+  if (e.target && e.target.id === 'aiInput' && e.key === 'Enter' && !e.isComposing) {
+    e.preventDefault();
+    aiAsk();
+  }
+});
 
 /* 详情区事件委托 */
 $('detailBody').addEventListener('click', async (e) => {
+  const aiEl = e.target.closest('[data-ai]');
+  if (aiEl) { await aiClick(aiEl); return; }
   const btn = e.target.closest('[data-act]');
   if (!btn) return;
   const act = btn.dataset.act;
@@ -1370,13 +1688,15 @@ $('detailBody').addEventListener('click', async (e) => {
     const box = $('reportEdit');
     const ta = $('reportText');
     if (!view || !box || !ta) return;
+    aiEdit.busy = false;
+    aiEdit.pending = null;
+    aiEdit.undo = [];
     ta.value = st.current.report || '';
     view.classList.add('hidden');
     box.classList.remove('hidden');
     st.editing = 'report';
     // 长纪要给个够用的高度，省得一开始就在小框里滚
-    ta.style.height = 'auto';
-    ta.style.height = `${Math.min(560, Math.max(240, ta.scrollHeight + 10))}px`;
+    aiAutoSize(ta);
     ta.focus();
     return;
   }

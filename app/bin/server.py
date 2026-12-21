@@ -46,7 +46,7 @@ from urllib.error import HTTPError, URLError
 
 # ---------------- 路径与配置 ----------------
 
-VERSION = "1.15.3"
+VERSION = "1.16.0"
 
 APP_PORT = int(os.environ.get("APP_PORT", "12770"))
 WEBROOT = Path(os.environ.get("WEBROOT", "./web")).resolve()
@@ -2343,16 +2343,21 @@ def init_db() -> None:
                 updated_at     INTEGER NOT NULL DEFAULT 0,
                 enrolled_at    INTEGER NOT NULL DEFAULT 0,
                 provider       TEXT NOT NULL DEFAULT 'tencent',
-                embedding      BLOB
+                embedding      BLOB,
+                preset         INTEGER NOT NULL DEFAULT 0
             )
         """)
         # 1.11.5：声纹多一个「本地」来源。老库补 provider/embedding 两列，
         # 已有行默认算腾讯云；本地模版的向量（float32）存 embedding。
+        # 1.16.0：preset=1 表示这是管理员「新增」的预设姓名（没有声纹模版，仅登记姓名），
+        # 会议详情里选中它时会正式注册一份模版；与自动补的占位行区分开，删除最后一份模版时保留预设。
         _vp_cols2 = {r[1] for r in conn.execute("PRAGMA table_info(voiceprints)")}
         if "provider" not in _vp_cols2:
             conn.execute("ALTER TABLE voiceprints ADD COLUMN provider TEXT NOT NULL DEFAULT 'tencent'")
         if "embedding" not in _vp_cols2:
             conn.execute("ALTER TABLE voiceprints ADD COLUMN embedding BLOB")
+        if "preset" not in _vp_cols2:
+            conn.execute("ALTER TABLE voiceprints ADD COLUMN preset INTEGER NOT NULL DEFAULT 0")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_vp_name ON voiceprints(owner_uid, name)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_vp_meeting ON voiceprints(meeting_id)")
         conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_vp_vpid"
@@ -3325,6 +3330,49 @@ def vp_name_taken(owner_uid: str, name: str) -> bool:
     return row is not None
 
 
+def vp_known_names(owner_uid: str, limit: int = 120) -> list[str]:
+    """声纹库里该账号登记过的所有姓名（含只有姓名的预设、腾讯/本地两库合并去重）。
+
+    1.16.0 起生成纪要时把这些姓名写进提示词，供模型纠正同音/近音的人名转写。
+    只用于「参考」，不会替代 speaker_map，也不会因此把没出现的人写进纪要。
+    """
+    uid = str(owner_uid or "").strip()
+    if not uid:
+        return []
+    try:
+        with db_connect() as conn:
+            rows = conn.execute(
+                "SELECT name, MAX(updated_at) AS u FROM voiceprints"
+                " WHERE owner_uid=? AND TRIM(name)<>'' GROUP BY name"
+                " ORDER BY u DESC LIMIT ?", (uid, int(limit))).fetchall()
+    except Exception as e:  # noqa: BLE001
+        print(f"[voiceprint] known names query failed: {e}", flush=True)
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for r in rows:
+        n = str(r["name"] or "").strip()
+        if n and n not in seen:
+            seen.add(n)
+            out.append(n)
+    return out
+
+
+def with_vp_name_hint(sys_prompt: str, owner_uid: str) -> str:
+    """把声纹库姓名作为「纠错参考」追加到纪要提示词后面；库里没有姓名时原样返回。"""
+    names = vp_known_names(owner_uid)
+    if not names:
+        return sys_prompt
+    return (
+        sys_prompt
+        + "\n\n【声纹库姓名参考】本账号声纹库里登记过的姓名有：" + "、".join(names) + "。"
+        "这些是真实参会人可能使用的姓名，仅作转写纠错参考："
+        "逐字稿中出现读音相近、字形相近的称呼，或人名疑似被识别错时，优先按上面的姓名书写；"
+        "但只有原文确实提到该人、或上下文明确指向该人时才使用，"
+        "不要把没有出现的姓名写进纪要，也不要臆测谁是谁。"
+    )
+
+
 def record_vp_matches(meeting_id: str, owner_uid: str, found: dict) -> int:
     """把这次自动认人的结果落成流水：哪场会、哪个说话人、命中哪份模版、多少分。
 
@@ -3707,7 +3755,7 @@ def regenerate_report(meeting_id: str) -> bool:
     说话人改名（手动补名字或声纹命中）后必须重跑，否则纪要里还是旧的「说话人1」。
     """
     with db_connect() as conn:
-        row = conn.execute("SELECT transcript, speaker_map FROM meetings WHERE id=?",
+        row = conn.execute("SELECT transcript, speaker_map, owner_uid FROM meetings WHERE id=?",
                            (meeting_id,)).fetchone()
     if not row:
         return False
@@ -3718,7 +3766,8 @@ def regenerate_report(meeting_id: str) -> bool:
         sm = json.loads(row["speaker_map"] or "{}") or {}
     except Exception:
         sm = {}
-    report = summarize_transcript(transcript, sm, action="重写纪要")
+    report = summarize_transcript(transcript, sm, action="重写纪要",
+                                  owner_uid=str(row["owner_uid"] or ""))
     with db_connect() as conn:
         # AI 重写完就是「机器版」了，人工修改标记要清掉
         conn.execute("UPDATE meetings SET report=?, report_edited_at=0, status='done',"
@@ -4274,21 +4323,27 @@ def transcribe_workbuddy(audio_path: Path, meeting_id: str = "") -> str:
     return "\n".join(out_lines)
 
 
-def summarize(transcript: str, action: str = "生成纪要",
-              prompt: str | None = None, label: str = "会议逐字稿") -> str:
-    sys_prompt = prompt or SUMMARY_PROMPT
-    user_msg = f"{label}：\n{transcript}"
+def llm_complete(system_prompt: str, user_prompt: str, action: str,
+                 *, temperature: float = 0.3, timeout: int = 300,
+                 est_in_chars: int | None = None) -> str:
+    """通用大模型调用（纪要生成 / AI 编辑纪要共用），并写入 AI 调用流水。
+
+    provider 跟「AI 纪要」配置：workbuddy=客户端中继（无 usage，token 按字数估算、记 0 元），
+    api=OpenAI 兼容接口（有 usage 用 usage，缺失时估算并标注）。
+    """
     t0 = time.time()
     if llm_provider() == "workbuddy":
         model = wb_llm_model()
         try:
-            text = wb_llm_chat(sys_prompt, user_msg, model)
+            text = wb_llm_chat(system_prompt, user_prompt, model,
+                               temperature=temperature, timeout=timeout)
         except Exception as e:
             log_ai_call("llm", action, provider="workbuddy", model=model, ok=False,
                         ms=(time.time() - t0) * 1000, detail=str(e))
             raise
         # 中继不回 usage，按中文字数粗估 token，费用记 0（复用本机已登录客户端）
-        in_t = int((len(transcript) + len(sys_prompt)) / 1.5)
+        src_len = len(user_prompt) if est_in_chars is None else int(est_in_chars)
+        in_t = int((src_len + len(system_prompt)) / 1.5)
         out_t = int(len(text) / 1.5)
         note = "WorkBuddy 通道；usage 缺失，token 为估算值"
         log_ai_call("llm", action, provider="workbuddy", model=model,
@@ -4303,15 +4358,14 @@ def summarize(transcript: str, action: str = "生成纪要",
     body = {
         "model": model,
         "messages": [
-            {"role": "system", "content": sys_prompt},
-            {"role": "user", "content": f"{label}：\n{transcript}"},
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
         ],
-        "temperature": 0.3,
+        "temperature": temperature,
         "stream": False,
     }
-    t0 = time.time()
     try:
-        resp = http_json(f"{base}/chat/completions", body, timeout=300,
+        resp = http_json(f"{base}/chat/completions", body, timeout=timeout,
                          headers={"Authorization": f"Bearer {key}"})
     except Exception as e:
         log_ai_call("llm", action, provider="llm", model=model, ok=False,
@@ -4324,7 +4378,8 @@ def summarize(transcript: str, action: str = "生成纪要",
     note = ""
     if not in_t and not out_t:
         # 少数中转网关不回 usage，按字数粗估（中文约 1.5 字/token），标注清楚是估算
-        in_t = int(len(transcript) / 1.5) + len(sys_prompt) // 2
+        src_len = len(user_prompt) if est_in_chars is None else int(est_in_chars)
+        in_t = int(src_len / 1.5) + len(system_prompt) // 2
         out_t = int(len(str(resp.get("choices") or "")) / 4)
         note = "usage 缺失，token 为估算值"
     log_ai_call("llm", action, provider="llm", model=model,
@@ -4337,11 +4392,21 @@ def summarize(transcript: str, action: str = "生成纪要",
         raise RuntimeError(f"接口返回异常: {str(resp)[:200]}") from e
 
 
-def summarize_by_source(text: str, source: str, action: str = "生成纪要") -> str:
+def summarize(transcript: str, action: str = "生成纪要",
+              prompt: str | None = None, label: str = "会议逐字稿",
+              owner_uid: str = "") -> str:
+    sys_prompt = with_vp_name_hint(prompt or SUMMARY_PROMPT, owner_uid)
+    user_msg = f"{label}：\n{transcript}"
+    return llm_complete(sys_prompt, user_msg, action, est_in_chars=len(transcript))
+
+
+def summarize_by_source(text: str, source: str, action: str = "生成纪要",
+                        owner_uid: str = "") -> str:
     """按来源选提示词：文本导入的原文不是时间轴逐字稿，要用另一套提示。"""
     if norm_source(source) == "text":
-        return summarize(text, action=action, prompt=TEXT_PROMPT, label="导入原文")
-    return summarize_transcript(text, action=action)
+        return summarize(text, action=action, prompt=TEXT_PROMPT, label="导入原文",
+                         owner_uid=owner_uid)
+    return summarize_transcript(text, action=action, owner_uid=owner_uid)
 
 
 # 1.14.5：逐字稿里没有 [开始,结束,spk:N] 标记时（WorkBuddy 整段识别只有纯文本、
@@ -4363,13 +4428,137 @@ def _has_spk_segments(transcript: str) -> bool:
 
 
 def summarize_transcript(transcript: str, speaker_map: dict | None = None,
-                         action: str = "生成纪要") -> str:
+                         action: str = "生成纪要", owner_uid: str = "") -> str:
     """逐字稿 → 纪要：有 [开始,结束,spk:N] 分段时走默认提示词；纯文本走 PLAIN_TRANSCRIPT_PROMPT。"""
     text = apply_speaker_names(transcript, speaker_map or {})
     if _has_spk_segments(transcript):
-        return summarize(text, action=action)
+        return summarize(text, action=action, owner_uid=owner_uid)
     return summarize(text, action=action, prompt=PLAIN_TRANSCRIPT_PROMPT,
-                     label="会议逐字稿（纯文本，无说话人分离）")
+                     label="会议逐字稿（纯文本，无说话人分离）", owner_uid=owner_uid)
+
+
+# ---------------- 纪要 AI 编辑（1.16.0，方案 A 行内指令条） ----------------
+# 边界：AI 只能按用户指令修改「当前编辑框里的纪要文字」，不聊天、不回答提问、不做纪要之外的创作。
+# 四道防线：
+#   1) 指令侧：明显聊天/提问的指令直接拦截，不发给模型；
+#   2) 输入侧：只把当前纪要文本和这一条指令发给模型（不带逐字稿、说话人等其他数据）；
+#   3) 提示词：明确要求只输出改后的完整纪要，指令不是修改要求就原样返回，不得输出解释；
+#   4) 输出侧：剥掉模型的开场白/代码块，校验相似度、长度、表格行数，超界直接拦截不写入。
+# 且接口只返回文本不写库；前端 diff 预览后需人工点「应用」再点「保存纪要」才落盘。
+
+AI_EDIT_PROMPT = (
+    "你是会议纪要的文字编辑助手。你唯一能做的事，是按照用户给出的修改指令，"
+    "修改 <纪要原文> 中的文字。必须严格遵守：\n"
+    "1. 只输出修改后的完整纪要正文（Markdown），不要输出任何解释、说明、开场白、"
+    "代码块围栏或对话内容；\n"
+    "2. 不得回答问题、不得聊天、不得扩写或创作与指令无关的内容；如果指令不是在要求修改纪要文字，"
+    "或无法在不改变事实的前提下完成，就原样输出 <纪要原文> 的内容，不要添加任何说明；\n"
+    "3. 保持原有标题层级、列表、表格结构（表格的行数、列数、对齐行不变）、数字、金额、日期和事实不变，"
+    "除非指令明确要求修改；\n"
+    "4. 不要编造原文没有的信息；只改指令涉及的部分，其余文字逐字保持不变。"
+)
+
+_AI_EDIT_RE = re.compile(
+    r"(替换|改为|改成|换成|精简|缩写|压缩|润色|改写|正式|书面|口语|删除|删掉|去掉|补全|统一|"
+    r"修正|纠错|错别字|调整|整理|改名)")
+_AI_CHAT_RE = re.compile(
+    r"([?？]|吗$|^你好|^hi\b|^hello|你是谁|什么|怎么|为什么|谁是|几点|哪里|多少|介绍一下|"
+    r"讲讲|写一|写个|翻译|笑话|故事)", re.I)
+
+
+def guard_ai_edit_instruction(ins: str) -> dict:
+    """第一道防线：判断是不是「修改纪要文字」的指令；聊天/提问/创作类直接拦截。"""
+    t = str(ins or "").strip()
+    if not t:
+        return {"ok": False, "kind": "empty",
+                "msg": "请先输入修改指令，例如：将“刘宇”替换为“刘旖”。"}
+    is_edit = bool(_AI_EDIT_RE.search(t))
+    is_chat = bool(_AI_CHAT_RE.search(t))
+    if is_chat and not is_edit:
+        return {
+            "ok": False, "kind": "chat",
+            "msg": "越权指令已拦截：AI 只修改这份会议纪要的文字，不聊天、不回答问题。"
+                   "请换成修改指令，例如：将“刘宇”替换为“刘旖”。",
+        }
+    if not is_edit:
+        return {
+            "ok": False, "kind": "unknown",
+            "msg": "看不出要改哪里。支持的说法：把 A 替换为 B / 精简 / 改为正式语气 / 删掉某句。",
+        }
+    return {"ok": True, "kind": ""}
+
+
+def strip_ai_chatter(raw: str) -> dict:
+    """剥掉模型爱加的开场白（「好的，以下是修改后的纪要：」）或 ``` 代码块包裹。"""
+    out = str(raw or "").strip()
+    cleaned = False
+    # 先去掉开场白：模型常写成「好的，以下是修改后的纪要：」再跟代码块包裹
+    for _ in range(2):
+        before = out
+        out = re.sub(r"^(好的|当然|没问题|收到)[，,。!！\s]*", "", out)
+        out = re.sub(r"^以下是(修改|改写|调整|校对)(后|过)?的[^：:\n]*[：:]\s*", "", out)
+        out = out.strip()
+        if out == before:
+            break
+        cleaned = True
+    # ``` 包裹（通常在开场白之后；取完整包裹的内容）
+    if out.startswith("```"):
+        m = re.match(r"^```[a-zA-Z]*\n([\s\S]*?)\n```\s*$", out) \
+            or re.match(r"^```[a-zA-Z]*\n([\s\S]*?)\n```", out)
+        if m:
+            out = m.group(1).strip()
+            cleaned = True
+    return {"text": out, "cleaned": cleaned}
+
+
+def _text_bigrams(s: str) -> tuple[dict, int]:
+    t = re.sub(r"\s+", "", str(s or ""))
+    m: dict[str, int] = {}
+    for i in range(len(t) - 1):
+        g = t[i:i + 2]
+        m[g] = m.get(g, 0) + 1
+    return m, max(0, len(t) - 1)
+
+
+def _text_similarity(a: str, b: str) -> float:
+    A, an = _text_bigrams(a)
+    B, bn = _text_bigrams(b)
+    if not an and not bn:
+        return 1.0
+    if not an or not bn:
+        return 0.0
+    hit = 0
+    for g, c in A.items():
+        hit += min(c, B.get(g, 0))
+    return (2.0 * hit) / (an + bn)
+
+
+def validate_ai_edit_output(orig: str, next_text: str) -> dict:
+    """第四道防线：输出跑偏（回答提问/扩写/写文案/破坏表格）一律拦截，不返回给前端。"""
+    out = str(next_text or "")
+    if not out.strip():
+        return {"ok": False, "msg": "AI 返回了空内容，已丢弃，没有写入。"}
+    o = str(orig or "")
+    if len(o.strip()) < 30:
+        if len(out) > len(o) * 4 + 30:
+            return {"ok": False,
+                    "msg": "返回内容明显变长（疑似扩写或夹带解释），已拦截，没有写入。"}
+        return {"ok": True, "sim": 1.0}
+    sim = _text_similarity(o, out)
+    if sim < 0.55:
+        return {
+            "ok": False,
+            "msg": f"改动幅度过大（与原内容相似度仅 {round(sim * 100)}%），"
+                   "超出「只修改纪要文字」的范围，已拦截，没有写入。",
+        }
+    if len(out) > len(o) * 1.8 + 120:
+        return {"ok": False,
+                "msg": "返回内容明显变长（疑似扩写或夹带解释），已拦截，没有写入。"}
+    ol = len(re.findall(r"^\s*\|.*\|\s*$", o, flags=re.M))
+    nl = len(re.findall(r"^\s*\|.*\|\s*$", out, flags=re.M))
+    if ol and ol != nl:
+        return {"ok": False, "msg": "表格结构被破坏（表格行数不一致），已拦截，没有写入。"}
+    return {"ok": True, "sim": sim}
 
 
 # ---------------- 音频合并（分段录音 → 完整文件）----------------
@@ -4507,7 +4696,7 @@ def process_meeting(meeting_id: str, audio_path: Path) -> None:
             set_status("UPDATE meetings SET vp_debug=? WHERE id=?",
                        (json.dumps(vp_debug, ensure_ascii=False), meeting_id))
 
-        report = summarize_transcript(transcript, speaker_map)
+        report = summarize_transcript(transcript, speaker_map, owner_uid=owner_uid)
         set_status("UPDATE meetings SET report=?, report_edited_at=0, status='done'"
                    " WHERE id=?", (report, meeting_id))
 
@@ -4593,7 +4782,7 @@ def parse_multipart(body: bytes, content_type: str):
 
 
 MEETING_RE = re.compile(r"/api/meetings/([0-9a-f\-]{36})")
-MEETING_ACTION_RE = re.compile(r"/api/meetings/([0-9a-f\-]{36})/(update|resummarize|chunk|finish|live|vp-retry|merge-speakers)")
+MEETING_ACTION_RE = re.compile(r"/api/meetings/([0-9a-f\-]{36})/(update|resummarize|chunk|finish|live|vp-retry|merge-speakers|ai-edit)")
 
 
 def apply_transcript_edits(transcript: str, edits: list) -> str:
@@ -4941,6 +5130,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._asr_live_end()
             if path == "/api/admin/speakers/delete":
                 return self._admin_delete_speaker()
+            if path == "/api/admin/speakers/add":
+                return self._admin_add_speaker()
             if path == "/api/admin/vp-probe":
                 return self._admin_vp_probe()
             if path == "/api/admin/vp-migrate":
@@ -4968,6 +5159,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self._retry_voiceprint(m.group(1))
                 if action == "merge-speakers":
                     return self._merge_speakers(m.group(1))
+                if action == "ai-edit":
+                    return self._ai_edit_report(m.group(1))
             return self._send_json({"detail": "Not Found"}, 404)
         except ValueError as e:
             return self._send_json({"detail": str(e)}, 400)
@@ -5037,11 +5230,16 @@ class Handler(BaseHTTPRequestHandler):
         return self._send_json([r["name"] for r in rows])
 
     def _list_speaker_groups(self, query: dict):
-        """本人声纹库的分组（姓名 + 模版数），给会议详情里「从声纹库选择」下拉用。"""
+        """本人声纹库的分组（姓名 + 模版数），给会议详情里「从声纹库选择」下拉用。
+
+        templates 只数真正有 voiceprint_id 的模版行：只有姓名的预设行（preset=1）
+        和自动占位行不算模版，否则预设姓名会被误标成「1 个模版」。
+        """
         uid, _, _ = self._identity()
         with db_connect() as conn:
             rows = conn.execute(
-                "SELECT name, COUNT(*) AS templates, SUM(voiceprint_id<>'') AS enrolled,"
+                "SELECT name, SUM(CASE WHEN voiceprint_id<>'' THEN 1 ELSE 0 END) AS templates,"
+                " SUM(CASE WHEN preset=1 THEN 1 ELSE 0 END) AS presets,"
                 " MAX(updated_at) AS updated_at FROM voiceprints"
                 " WHERE owner_uid=? AND provider=?"
                 " GROUP BY name ORDER BY updated_at DESC LIMIT 200",
@@ -5207,7 +5405,7 @@ class Handler(BaseHTTPRequestHandler):
         with db_connect() as conn:
             rows = [dict(r) for r in conn.execute(
                 "SELECT id, owner_uid, name, project, group_id, voiceprint_id, provider,"
-                " meeting_id, seconds, enrolled_at, updated_at FROM voiceprints"
+                " meeting_id, seconds, enrolled_at, updated_at, preset FROM voiceprints"
                 " ORDER BY provider, owner_uid, name, enrolled_at DESC, id DESC LIMIT 2000").fetchall()]
             owner_names: dict[str, str] = {}
             for r in conn.execute(
@@ -5230,10 +5428,12 @@ class Handler(BaseHTTPRequestHandler):
                     "name": r["name"], "templates": 0, "uses": int(u.get("meetings") or 0),
                     "project": "", "enrolled_project": "",
                     "updated_at": 0, "enrolled_at": 0, "last_used_at": int(u.get("last_at") or 0),
-                    "legacy": False, "items": [],
+                    "legacy": False, "preset": False, "items": [],
                 }
             if r["voiceprint_id"]:
                 g["templates"] += 1
+            if r.get("preset"):
+                g["preset"] = True
             g["enrolled_at"] = max(g["enrolled_at"], r["updated_at"] or 0)
             # 注册时记的项目只用来兜底：真正要展示的是「最近一次拿他开会」的项目
             if not g["enrolled_project"] and (r["project"] or ""):
@@ -5246,6 +5446,7 @@ class Handler(BaseHTTPRequestHandler):
                 "project": r["project"], "meeting_id": r["meeting_id"],
                 "seconds": r["seconds"], "group_id": r["group_id"],
                 "enrolled_at": r["enrolled_at"], "updated_at": r["updated_at"],
+                "preset": bool(r.get("preset")),
                 # 这份模版最近一次被哪场会命中、当时多少分（没被用过就是 null）
                 "last_meeting": tlast.get(vpid) if vpid else None,
             })
@@ -5745,6 +5946,50 @@ class Handler(BaseHTTPRequestHandler):
         return self._send_json({"ok": True, "file": fname, "path": str(path), "exists": True,
                                 "size": st.st_size, "mtime": st.st_mtime, "lines": lines})
 
+    def _admin_add_speaker(self):
+        """新增一条「只有姓名、没有声纹模版」的预设姓名（1.16.0）。
+
+        预设姓名记在当前管理员自己的声纹库里，provider 跟所选区块一致（默认当前生效来源）。
+        用途：
+          · 会议详情「说话人」里可以直接从声纹库下拉选这些预设姓名，选中保存时正式注册一份模版；
+          · 生成会议纪要时把所有姓名带进提示词，供 AI 纠正同音/近音的人名转写。
+        """
+        if not self._require_admin():
+            return
+        try:
+            payload = json.loads(self._read_body() or b"{}")
+        except Exception:
+            return self._send_json({"detail": "请求体不是合法 JSON"}, 400)
+        name = str(payload.get("name") or "").strip()
+        prov = str(payload.get("provider") or "").strip().lower()
+        if prov not in ("tencent", "local"):
+            prov = vp_provider()
+        if not name:
+            return self._send_json({"detail": "请填写姓名"}, 400)
+        if len(name) > 40:
+            return self._send_json({"detail": "姓名太长了（最多 40 个字）"}, 400)
+        if re.search(r"[\x00-\x1f\x7f]", name):
+            return self._send_json({"detail": "姓名里不能有控制字符"}, 400)
+        uid, _, _ = self._identity()
+        uid = uid or ""
+        with db_connect() as conn:
+            dup = conn.execute(
+                "SELECT 1 FROM voiceprints WHERE owner_uid=? AND name=? AND provider=? LIMIT 1",
+                (uid, name, prov)).fetchone()
+            if dup:
+                return self._send_json(
+                    {"detail": f"「{name}」已经在{('本地' if prov == 'local' else '腾讯云')}声纹库里了"},
+                    400)
+            now = int(time.time())
+            conn.execute(
+                "INSERT INTO voiceprints"
+                " (owner_uid, name, project, group_id, voiceprint_id, meeting_id,"
+                "  seconds, updated_at, enrolled_at, provider, preset)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,1)",
+                (uid, name, "", "", "", "", 0.0, now, 0, prov))
+        print(f"[admin] preset name added: {name!r} provider={prov} owner={uid!r}", flush=True)
+        return self._send_json({"ok": True, "name": name, "provider": prov, "owner_uid": uid})
+
     def _admin_delete_speaker(self):
         """删除声纹：带 id 删单份模版，带 name 删整组（同名所有模版）。
 
@@ -5759,6 +6004,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json({"detail": "请求体不是合法 JSON"}, 400)
         owner_uid = str(payload.get("owner_uid") or "").strip()
         name = str(payload.get("name") or "").strip()
+        prov = str(payload.get("provider") or "").strip().lower()
         try:
             vp_id = int(payload.get("id") or 0)
         except (TypeError, ValueError):
@@ -5772,9 +6018,19 @@ class Handler(BaseHTTPRequestHandler):
                     "SELECT id, owner_uid, group_id, voiceprint_id, name, provider FROM voiceprints"
                     " WHERE id=?", (vp_id,)).fetchall()
             elif owner_uid:
+                if prov:
+                    rows = conn.execute(
+                        "SELECT id, owner_uid, group_id, voiceprint_id, name, provider"
+                        " FROM voiceprints WHERE owner_uid=? AND name=? AND provider=?",
+                        (owner_uid, name, prov)).fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT id, owner_uid, group_id, voiceprint_id, name, provider"
+                        " FROM voiceprints WHERE owner_uid=? AND name=?", (owner_uid, name)).fetchall()
+            elif prov:
                 rows = conn.execute(
                     "SELECT id, owner_uid, group_id, voiceprint_id, name, provider FROM voiceprints"
-                    " WHERE owner_uid=? AND name=?", (owner_uid, name)).fetchall()
+                    " WHERE owner_uid='' AND name=? AND provider=?", (name, prov)).fetchall()
             else:
                 rows = conn.execute(
                     "SELECT id, owner_uid, group_id, voiceprint_id, name, provider FROM voiceprints"
@@ -5802,10 +6058,13 @@ class Handler(BaseHTTPRequestHandler):
 
         with db_connect() as conn:
             conn.executemany("DELETE FROM voiceprints WHERE id=?", [(r["id"],) for r in rows])
-            # 1.9.0：删掉最后一份模版后，这个组就不该再出现在列表里——顺手清掉只剩姓名、
-            # 没注册成功的占位行（1.8.0 的「仅登记」行），不然组还在、模版数却是 0。
+            # 1.9.0：删掉最后一份模版后，这个组不该再出现在列表里——顺手清掉只剩姓名、
+            # 没注册成功的占位行（preset=0 的自动占位），不然组还在、模版数却是 0。
+            # 1.16.0：管理员「新增」的预设姓名（preset=1）要保留，删掉最后一份模版后它回到
+            # 「仅姓名、无声纹模版」的预设状态；只有连预设行也被删掉（或本来就没有预设）才移除分组。
             # 云端 group 本身不删：里面可能还有本机没登记过的声纹，删组会连它们一起清掉。
             gone = set()
+            kept_preset = set()
             for r in rows:
                 g_owner = str(r["owner_uid"] or "")
                 g_name = str(r["name"] or "")
@@ -5814,15 +6073,34 @@ class Handler(BaseHTTPRequestHandler):
                     "SELECT COUNT(*) c FROM voiceprints WHERE owner_uid=? AND name=?"
                     " AND provider=?", (g_owner, g_name, g_prov)).fetchone()["c"]
                 if left:
-                    continue
+                    has_tpl = conn.execute(
+                        "SELECT 1 FROM voiceprints WHERE owner_uid=? AND name=?"
+                        " AND provider=? AND voiceprint_id<>'' LIMIT 1",
+                        (g_owner, g_name, g_prov)).fetchone()
+                    if has_tpl:
+                        continue
+                    has_preset = conn.execute(
+                        "SELECT 1 FROM voiceprints WHERE owner_uid=? AND name=?"
+                        " AND provider=? AND preset=1 LIMIT 1",
+                        (g_owner, g_name, g_prov)).fetchone()
+                    if has_preset:
+                        kept_preset.add(g_name)
+                        continue
                 conn.execute("DELETE FROM voiceprints WHERE owner_uid=? AND name=?"
-                             " AND voiceprint_id='' AND provider=?", (g_owner, g_name, g_prov))
-                gone.add(g_name)
+                             " AND voiceprint_id='' AND preset=0 AND provider=?",
+                             (g_owner, g_name, g_prov))
+                left2 = conn.execute(
+                    "SELECT COUNT(*) c FROM voiceprints WHERE owner_uid=? AND name=?"
+                    " AND provider=?", (g_owner, g_name, g_prov)).fetchone()["c"]
+                if not left2:
+                    gone.add(g_name)
         print(f"[admin] voiceprint removed: rows={len(rows)} owner={owner_uid!r} name={name!r}"
-              f" id={vp_id} cloud_error={cloud_err!r} groups_removed={sorted(gone)!r}",
+              f" id={vp_id} cloud_error={cloud_err!r} groups_removed={sorted(gone)!r}"
+              f" presets_kept={sorted(kept_preset)!r}",
               flush=True)
         return self._send_json({"ok": True, "deleted": len(rows), "cloud_error": cloud_err,
-                                "groups_removed": sorted(gone)})
+                                "groups_removed": sorted(gone),
+                                "presets_kept": sorted(kept_preset)})
 
     def _get_config(self):
         _, _, admin = self._identity()
@@ -6251,6 +6529,63 @@ class Handler(BaseHTTPRequestHandler):
                 pass
         return self._send_json({"ok": True})
 
+    def _ai_edit_report(self, meeting_id: str):
+        """会议纪要 AI 编辑（1.16.0）：只接收当前编辑框里的纪要文本 + 一条修改指令，
+        只返回改写后的文本，不写库、不改会议其他字段。
+
+        前端拿到结果先展示红删绿增 diff，用户点「应用到文本」再点「保存纪要」才走现有 update 落盘。
+        """
+        uid, _, admin = self._identity()
+        row = self._fetch(meeting_id)
+        if not row:
+            return self._send_json({"detail": "会议不存在"}, 404)
+        if not self._can_access(row, uid, admin):
+            return self._send_json({"detail": "无权修改该会议"}, 403)
+        if row["status"] in ("pending", "transcribing", "summarizing"):
+            return self._send_json(
+                {"detail": "正在识别/生成纪要，等它跑完再用 AI 修改"}, 409)
+        try:
+            payload = json.loads(self._read_body() or b"{}")
+        except Exception:
+            return self._send_json({"detail": "请求体不是合法 JSON"}, 400)
+        if not isinstance(payload, dict):
+            return self._send_json({"detail": "请求体格式不正确"}, 400)
+        text = str(payload.get("text") or "").replace("\r\n", "\n")
+        ins = str(payload.get("instruction") or "").strip()
+        if not text.strip():
+            return self._send_json({"detail": "纪要内容为空，没有可修改的文本"}, 400)
+        if len(text) > 200_000:
+            return self._send_json({"detail": "纪要太长（上限 20 万字），请分段修改"}, 400)
+        if len(ins) > 500:
+            return self._send_json({"detail": "修改指令太长（最多 500 字）"}, 400)
+
+        g = guard_ai_edit_instruction(ins)
+        if not g["ok"]:
+            return self._send_json({"ok": False, "stage": "guard",
+                                    "kind": g["kind"], "message": g["msg"]})
+
+        user_msg = (
+            "<纪要原文>\n" + text + "\n</纪要原文>\n\n"
+            "修改指令：" + ins + "\n\n"
+            "请只输出修改后的完整纪要正文（Markdown），不要任何解释："
+        )
+        with ai_bind(meeting_id):
+            try:
+                raw = llm_complete(AI_EDIT_PROMPT, user_msg, "纪要 AI 编辑",
+                                   temperature=0.2, timeout=300,
+                                   est_in_chars=len(text) + len(ins))
+            except Exception as e:  # noqa: BLE001
+                return self._send_json({"ok": False, "stage": "ai",
+                                        "message": "AI 修改失败：" + str(e)}, 502)
+
+        st = strip_ai_chatter(raw)
+        v = validate_ai_edit_output(text, st["text"])
+        if not v["ok"]:
+            return self._send_json({"ok": False, "stage": "output", "message": v["msg"]})
+        unchanged = st["text"].strip() == text.strip()
+        return self._send_json({"ok": True, "text": st["text"],
+                                "cleaned": st["cleaned"], "unchanged": unchanged})
+
     def _update_meeting(self, meeting_id: str):
         uid, _, admin = self._identity()
         row = self._fetch(meeting_id)
@@ -6590,14 +6925,17 @@ class Handler(BaseHTTPRequestHandler):
         with db_connect() as conn:
             conn.execute("UPDATE meetings SET status='summarizing', error='' WHERE id=?", (meeting_id,))
         threading.Thread(target=self._do_resummarize,
-                         args=(meeting_id, text, norm_source(row["source"])), daemon=True).start()
+                         args=(meeting_id, text, norm_source(row["source"]),
+                               str(row["owner_uid"] or "")), daemon=True).start()
         return self._send_json({"ok": True, "status": "summarizing"})
 
     @staticmethod
-    def _do_resummarize(meeting_id: str, text: str, source: str = "record"):
+    def _do_resummarize(meeting_id: str, text: str, source: str = "record",
+                        owner_uid: str = ""):
         with ai_bind(meeting_id):
             try:
-                report = summarize_by_source(text, source, action="重新生成纪要")
+                report = summarize_by_source(text, source, action="重新生成纪要",
+                                             owner_uid=owner_uid)
                 with db_connect() as conn:
                     conn.execute("UPDATE meetings SET report=?, report_edited_at=0,"
                                  " status='done' WHERE id=?", (report, meeting_id))
@@ -6855,15 +7193,16 @@ class Handler(BaseHTTPRequestHandler):
                 " VALUES (?,?,?,?,?,?,'',?,'','',?,?,?,?)",
                 (meeting_id, title, project, level, int(time.time()), "summarizing",
                  text, uid, name, source, origin))
-        threading.Thread(target=self._do_import_text, args=(meeting_id, text, source),
+        threading.Thread(target=self._do_import_text, args=(meeting_id, text, source, uid),
                          daemon=True).start()
         return self._send_json({"id": meeting_id, "status": "summarizing"})
 
     @staticmethod
-    def _do_import_text(meeting_id: str, text: str, source: str):
+    def _do_import_text(meeting_id: str, text: str, source: str, owner_uid: str = ""):
         with ai_bind(meeting_id):
             try:
-                report = summarize_by_source(text, source, action="文本导入生成纪要")
+                report = summarize_by_source(text, source, action="文本导入生成纪要",
+                                             owner_uid=owner_uid)
                 with db_connect() as conn:
                     conn.execute("UPDATE meetings SET report=?, report_edited_at=0,"
                                  " status='done', error='' WHERE id=?",

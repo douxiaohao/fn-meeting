@@ -212,6 +212,7 @@
     .vp-block.off .vp-blockbody .btn-xs,
     .vp-block.off .vp-blockbody button { pointer-events: none; }
     .vp-block.off #spkMigrate { display: none; }
+    .vp-block.off [data-spk-add] { pointer-events: none; opacity: .45; }
 
     /* ---------- 参数配置：能力卡片 + 提供方双列 ---------- */
     .cfg-hero { margin-bottom: 14px; }
@@ -1089,6 +1090,8 @@
           一个人可以有多份<strong>模版</strong>：会议详情里给新面孔起名字会建新分组，或从声纹库选一个已有的人追加模版；
           会议里自动认出的名字不再重复入库。1:N 比对取最高分，腾讯云每人默认最多 3 份模版
           （环境变量 <code>VP_MAX_TEMPLATES</code> 可调），一个分组最多 20 个说话人 ID；本地库每人份数与人数都不设上限。
+          也可以点<strong>「新增姓名」</strong>先登记一个只有姓名、没有声纹模版的预设：会议详情「说话人」里可以直接选中它
+          （保存时正式注册该人的声纹模版），生成会议纪要时所有姓名也会带进提示词供 AI 纠正同音字。
         </p>
         <div class="filters">
           <input id="spkOwner" class="grow" placeholder="按用户筛选（姓名或 uid）" list="ownerList">
@@ -1104,7 +1107,9 @@
           <h3>腾讯云声纹库</h3>
           <span class="tag" id="spkTagTc">在用</span>
           <span class="vp-sub" id="spkSubTc">账号级 API 密钥 · 1:N 比对取最高分</span>
-          <button class="btn" id="spkMigrate" style="margin-left:auto"
+          <button class="btn" id="spkAddTc" data-spk-add="tencent" style="margin-left:auto"
+            title="新增只有姓名、没有声纹模版的预设姓名">新增姓名</button>
+          <button class="btn" id="spkMigrate"
             title="把 1.4.x 之前按项目注册的声纹重新注册到各自账号名下">重建声纹库</button>
         </div>
         <div class="vp-blockbody" id="spkBodyTc">
@@ -1126,6 +1131,8 @@
           <h3>本地声纹库</h3>
           <span class="tag gray" id="spkTagLocal">未使用</span>
           <span class="vp-sub" id="spkSubLocal">speech-lab · 向量存在本地 SQLite</span>
+          <button class="btn" id="spkAddLocal" data-spk-add="local" style="margin-left:auto"
+            title="新增只有姓名、没有声纹模版的预设姓名">新增姓名</button>
         </div>
         <div class="vp-blockbody" id="spkBodyLocal">
           <div class="vp-offnote">当前声纹来源是「腾讯云」：本地声纹库里的模版不参与比对。要启用请到「参数配置 → 声纹认人」切换来源。</div>

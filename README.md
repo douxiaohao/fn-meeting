@@ -9,7 +9,7 @@
 
 [![License](https://img.shields.io/badge/License-Non--Commercial-orange.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-fnOS%20FPK-1f6feb.svg)](https://www.fnnas.com/)
-[![Version](https://img.shields.io/badge/Version-1.15.3-2ea043.svg)](manifest)
+[![Version](https://img.shields.io/badge/Version-1.16.0-2ea043.svg)](manifest)
 [![Backend](https://img.shields.io/badge/Backend-Python%20stdlib-3776AB?logo=python&logoColor=white)](app/bin/server.py)
 [![Frontend](https://img.shields.io/badge/Frontend-Vanilla%20JS-F7DF1E?logo=javascript&logoColor=black)](app/web)
 [![PRs](https://img.shields.io/badge/PRs-Welcome-brightgreen.svg)](#贡献与反馈)
@@ -67,8 +67,8 @@ fn-meeting 是一个运行在 **飞牛 fnOS** 上的原生 FPK 应用：通过�
   前端是原生 HTML/CSS/JS，没有构建步骤，方便在 NAS 上直接热修；
 - **可观测**：每一次 ASR / 声纹 / 大模型调用都写入 `ai_calls` 流水，能看调用量、耗时、估算费用与失败原因。
 
-> 项目从 1.0.0 迭代到 1.15.3，经历了「腾讯云单引擎 → 本地模型 → Qwen → WorkBuddy 中继 → 管理后台改版」
-> 多轮演进。这份 README 描述的是 **1.15.3 的完整形态与技术路线**，历史细节见 [更新日志](#更新日志) 与 `manifest`。
+> 项目从 1.0.0 迭代到 1.16.0，经历了「腾讯云单引擎 → 本地模型 → Qwen → WorkBuddy 中继 → 管理后台改版」
+> 多轮演进。这份 README 描述的是 **1.16.0 的完整形态与技术路线**，历史细节见 [更新日志](#更新日志) 与 `manifest`。
 
 ---
 
@@ -97,7 +97,8 @@ fn-meeting 是一个运行在 **飞牛 fnOS** 上的原生 FPK 应用：通过�
 - **编号归一化与合并**：`spk` 按首次出现顺序压成 `0..n-1`；被拆开的同一人可勾选合并，并自动重写纪要。
 - **声纹认人（双库）**：腾讯云声纹库 / 本地声纹库二选一。每个登录账号独立一组，
   一个人可有多份**模版**；自动认人按最高分匹配，阈值可调（腾讯云默认 70，本地余弦×100 默认 55）。
-- **人工入库规则**：只有「给新面孔起名」或「从声纹库选已有的人」才写入声纹，自动命中只留痕不加模版。
+- **人工入库规则**：只有「给新面孔起名」或「从声纹库选已有的人 / 预设姓名」才写入声纹，自动命中只留痕不加模版。
+- **预设姓名**：后台声纹库可「新增姓名」，只登记姓名、不带声纹模版；会议详情里可直接选中它指定说话人（保存时正式注册模版），生成纪要时所有姓名也会带进提示词供 AI 纠错。
 - **本地库无上限**：本地向量存 SQLite，每人可追加无限份模版；腾讯云保留每人 3 份、每组 20 个说话人 ID 的限制。
 - **会议追溯**：后台可看每个人 / 每份模版命中过哪些会议、当时相似度，以及命中流水 `vp_matches`。
 
@@ -105,7 +106,9 @@ fn-meeting 是一个运行在 **飞牛 fnOS** 上的原生 FPK 应用：通过�
 
 - **AI 纪要**：五段式结构化纪要（会议概要 / 讨论要点 / 决议 / 待办与负责人 / 风险），
   支持云端 OpenAI 兼容接口（DeepSeek 等）或 WorkBuddy 中继（`deepseek-v4.1-flash`）。
-- **纯文本兜底提示词**：逐字稿没有 `spk` 时间轴（文本导入、WorkBuddy 整段）时自动切换纯文本提示词。
+- **纯文本兜底提示词**：逐字稿没有 `spk` 时间轴（文本导入、WorkBuddy 整段）时自动切换纯文本提示词；
+- **声纹姓名参考**：生成纪要时把当前账号声纹库（含预设姓名）的姓名列表附加到提示词，供 AI 纠正同音 / 近音的人名转写；
+- **AI 编辑纪要**：编辑态输入一句修改指令（如「将“刘宇”替换为“刘旖”」），AI 只改写当前纪要文本，先展示红删绿增 diff，人工应用并保存后落盘；聊天 / 提问 / 跑偏输出会被拦截。
 - **人工校对**：纪要 Markdown 与逐字稿均可在线编辑，标「已人工修改」；改名 / 合并后自动重写纪要。
 - **多来源**：本系统录音、语音导入（m4a/mp3/wav/…）、文本导入、腾讯会议元宝纪要同步，统一列表与筛选。
 - **回放与导出**：内嵌播放器支持 Range 拖动；录音、纪要 Markdown、逐字稿均可下载。
@@ -219,9 +222,9 @@ cd fn-meeting
 在飞牛应用中心上传 fpk 安装；或使用 `fnos-cli`：
 
 ```bash
-fnos-cli file upload '/vol2/1000/04_软件与工具' ./fn-meeting-1.15.3.fpk --overwrite replace --yes
+fnos-cli file upload '/vol2/1000/04_软件与工具' ./fn-meeting-1.16.0.fpk --overwrite replace --yes
 
-fnos-cli app install-fpk --remote-path '/vol2/1000/04_软件与工具/fn-meeting-1.15.3.fpk' \
+fnos-cli app install-fpk --remote-path '/vol2/1000/04_软件与工具/fn-meeting-1.16.0.fpk' \
   --volume-id 2 --data-volume-id 2 \
   --custom-parameters '[{"key":"APP_PORT","value":"12770"}]' --yes
 ```
@@ -253,8 +256,8 @@ APP_PORT=12770 WEBROOT=./app/web python3 app/bin/server.py
 
 - **录音**：填写标题 / 项目 / 级别，点开始录音；录音区有 20 段电平条与静音提示。
 - **历史记录**：按项目、级别、来源、关键字筛选；点开看详情。
-- **详情页**：录音回放、逐字稿、说话人命名（输入新名字或从声纹库下拉选人）、合并说话人、
-  重新识别声纹、编辑逐字稿 / 纪要、重新生成纪要、下载。
+- **详情页**：录音回放、逐字稿、说话人命名（输入新名字或从声纹库下拉选人 / 预设姓名）、合并说话人、
+  重新识别声纹、编辑逐字稿 / 纪要（含 AI 行内修改指令 + diff 预览）、重新生成纪要、下载。
 - **导入**：语音导入（音频文件走完整识别流程）、文本导入（贴入逐字稿 / 聊天记录直接生成纪要）。
 
 ### 管理后台
@@ -266,16 +269,18 @@ APP_PORT=12770 WEBROOT=./app/web python3 app/bin/server.py
 | 历史记录 | 概览统计 + 全量会议检索、详情、下载、删除、重新生成 |
 | AI 调用 | 调用量 / 估算费用 / 识别时长 / 失败率 / 每日趋势 / 明细筛选 |
 | 参数配置 | 实时上屏、整段识别、声纹认人、AI 纪要、费用估算单价 |
-| 声纹库 | 腾讯云 / 本地两个库，按人分组、展开模版、会议追溯、删除、检测服务 |
+| 声纹库 | 腾讯云 / 本地两个库，按人分组、展开模版、新增预设姓名（无声纹模版）、会议追溯、删除、检测服务 |
 | 腾讯会议 | 授权、手动 / 定时同步、历史回溯、同步记录 |
 | 运行日志 | `server.log` / `info.log` 查看、筛选、下载 |
 
 ### 声纹怎么用
 
 1. 在「参数配置 → 声纹认人」选声纹来源（腾讯云 / 本地模型），保存；
-2. 会议结束后，未命名说话人输入新名字，或从右侧下拉选一个已有的人，点「保存说话人」；
-3. 保存时后端切出该说话人的音频并注册声纹，返回「入库了几份 / 跳过原因」；
-4. 之后同账号的会议会自动认人并写名字；识别不准可在详情页「重新识别声纹」或后台删除旧模版。
+2. （可选）到「声纹库」点对应库的「新增姓名」，先登记只有姓名、没有声纹模版的预设（如团队成员名单）；
+3. 会议结束后，未命名说话人输入新名字，或从右侧下拉选一个已有的人 / 预设姓名，点「保存说话人」；
+4. 保存时后端切出该说话人的音频并注册声纹，返回「入库了几份 / 跳过原因」；选的是预设姓名时，这一步就正式为该人注册模版；
+5. 之后同账号的会议会自动认人并写名字；识别不准可在详情页「重新识别声纹」或后台删除旧模版。
+6. 每次生成纪要时，声纹库里的全部姓名（含预设）都会带进提示词，供 AI 纠正同音 / 近音的人名转写。
 
 ---
 
@@ -331,9 +336,10 @@ APP_PORT=12770 WEBROOT=./app/web python3 app/bin/server.py
 
 **数据与分组**：
 
-- `voiceprints` 表一行 = 一份模版（`provider` 为 `tencent` 或 `local`，`group_id` 按登录账号哈希生成 `u_…`）；
-- 同一姓名可有多份模版，1:N 比对时一起参与、取最高分；
-- 删除模版时同步删云端声纹（本地库直接删行）；删掉最后一份后分组与占位行一起消失。
+- `voiceprints` 表一行 = 一份模版或一条预设姓名（`provider` 为 `tencent` 或 `local`，`group_id` 按登录账号哈希生成 `u_…`，`preset=1` 表示后台「新增姓名」登记的纯姓名预设）；
+- 同一姓名可有多份模版，1:N 比对时一起参与、取最高分；预设姓名没有 `voiceprint_id / embedding`，不参与比对；
+- 删除模版时同步删云端声纹（本地库直接删行）；删掉最后一份后自动占位行与分组一起消失，但 `preset=1` 的预设姓名会保留为「仅姓名」状态；
+- 预设姓名由管理员「声纹库 → 新增姓名」写入当前管理员账号名下（`POST /api/admin/speakers/add`），在会议详情「说话人」下拉里标注为「预设姓名」。
 
 **自动认人**（`auto_identify_speakers`）：
 
@@ -348,7 +354,7 @@ APP_PORT=12770 WEBROOT=./app/web python3 app/bin/server.py
 | 入口 | `mode` | 行为 |
 | --- | --- | --- |
 | 输入新名字 | `new` | 库里没有则建新分组；已有同名（含占位行）则追加模版，不会产生第二个同名组 |
-| 下拉选已有的人 | `pick` | 给该人追加一份模版；名字若刚被删则跳过并提示 |
+| 下拉选已有的人 / 预设姓名 | `pick` | 给该人追加一份模版；预设姓名（`preset=1`）选中保存即正式注册第一份模版；名字若刚被删则跳过并提示 |
 
 护栏：
 
@@ -369,10 +375,18 @@ APP_PORT=12770 WEBROOT=./app/web python3 app/bin/server.py
 - 纪要来源二选一：`LLM_PROVIDER=api`（OpenAI 兼容 `/chat/completions`，默认 DeepSeek）或
   `workbuddy`（中继 `/api/v1/llm/completions`，默认 `deepseek-v4.1-flash`，复用桌面端会话、费用 0）；
 - 提示词区分三类逐字稿：带 `[m:ss,spk]` 时间轴、纯文本（文本导入 / WorkBuddy 整段）、腾讯会议元宝纪要；
+- 生成纪要时 `with_vp_name_hint()` 会把该账号声纹库的全部姓名（含预设）追加为「声纹库姓名参考」，仅作同音 / 近音纠错参考，不替代 `speaker_map`，也不会让模型把没出现的人写进纪要；
 - 输出为五段式 Markdown；前端 `report-md.js` 做结构化渲染（要点卡片、编号、分节、GFM 表格），
   并对元宝纪要那种「一、…1.…」无换行长文按序号 / 条 / 句拆层；
 - 人工修改纪要或逐字稿后保存 `report_edited_at / transcript_edited_at`，AI 重写时清空人工标记；
 - 逐字稿编辑按行号增量替换正文，时间戳一律保留（声纹切样本与回放定位依赖时间轴）。
+
+**AI 编辑纪要**（1.16.0，方案 A 行内指令条）：
+
+- 接口 `POST /api/meetings/{id}/ai-edit`，只接收 `{text, instruction}`：当前编辑框里的纪要文本 + 一条修改指令，只返回改写后的文本，不写库、不改其他字段；
+- 四道防线：① 前端 + 后端 `guard_ai_edit_instruction()` 拦截聊天 / 提问类指令，不发模型；② 只传纪要文本与指令，不带逐字稿 / 说话人等其他数据；③ `AI_EDIT_PROMPT` 限定只能按指令改纪要并只输出 Markdown 正文；④ `validate_ai_edit_output()` 剥掉开场白 / 代码块后校验相似度（<55% 拦截）、长度（>1.8 倍 +120 字拦截）、表格行数，跑偏直接拒绝；
+- 前端展示红删绿增 diff，人工点「应用到文本」才改文本框、点「保存纪要」才走既有 `update` 落盘，可撤销；
+- 每次真实调用都通过 `llm_complete()` 记账（`kind=llm`、`action=纪要 AI 编辑`），与管理后台 AI 调用明细口径一致。
 
 ### 6. 数据模型
 
@@ -678,6 +692,7 @@ flowchart LR
 | POST | `/api/meetings/{id}/finish` | 结束录音并触发处理（或重跑） |
 | GET / POST | `/api/meetings/{id}` / `…/update` | 详情 / 改标题、说话人、纪要、逐字稿 |
 | POST | `/api/meetings/{id}/merge-speakers` | 合并说话人 / 整理编号 |
+| POST | `/api/meetings/{id}/ai-edit` | 纪要 AI 编辑：只按指令改写传入的纪要文本，返回 diff 用新文本（不写库） |
 | POST | `/api/meetings/{id}/vp-retry` | 重新识别声纹 |
 | POST | `/api/meetings/{id}/regenerate` | 重新生成纪要 |
 | GET | `/api/asr/ticket` | 签发实时识别票据 / 会话（按来源） |
@@ -692,7 +707,7 @@ flowchart LR
 | --- | --- | --- |
 | GET | `/overview` / `/meetings` | 概览 / 全量检索 |
 | GET | `/speakers` / `/speakers/trace` | 声纹库分组列表 / 会议追溯 |
-| POST | `/speakers/delete` | 删除单份模版或整组 |
+| POST | `/speakers/add` / `/speakers/delete` | 新增预设姓名（无声纹模版）/ 删除单份模版或整组（可按 `provider` 限定库） |
 | POST | `/vp-probe` / `/vp-migrate` | 声纹服务自检 / 旧声纹迁移 |
 | GET | `/ai-stats` / `/ai-calls` / `/ai-calls/titles` | AI 调用统计 / 明细 / 会议标题下拉 |
 | GET | `/logs` | 运行日志（只读） |
@@ -754,7 +769,7 @@ workbuddy-relay/             # WorkBuddy 桌面端中继：LLM / ASR / 积分
 
 ## 更新日志
 
-完整逐版本 changelog 见 [`manifest`](manifest) 的 `changelog` 字段（1.0.0 → 1.15.3）。主要里程碑：
+完整逐版本 changelog 见 [`manifest`](manifest) 的 `changelog` 字段（1.0.0 → 1.16.0）。主要里程碑：
 
 | 版本 | 里程碑 |
 | --- | --- |
@@ -775,6 +790,7 @@ workbuddy-relay/             # WorkBuddy 桌面端中继：LLM / ASR / 积分
 | 1.15.1 | 本地声纹库取消每人 3 份模版上限（仅腾讯云保留 3 份 / 组 20 人限制） |
 | 1.15.2 | 上架应用中心：重写应用介绍与更新说明（补充开源仓库地址、精简历史更新说明） |
 | 1.15.3 | 纪要 Markdown 表格渲染（待办事项表格化）；AI 调用明细 token 单位文案修正 |
+| 1.16.0 | 纪要 AI 编辑（行内指令条 + diff 预览 + 越权拦截）；声纹库新增预设姓名（无声纹模版）与纪要提示词姓名参考 |
 
 ---
 
