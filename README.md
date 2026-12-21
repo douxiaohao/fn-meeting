@@ -9,7 +9,7 @@
 
 [![License](https://img.shields.io/badge/License-Non--Commercial-orange.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-fnOS%20FPK-1f6feb.svg)](https://www.fnnas.com/)
-[![Version](https://img.shields.io/badge/Version-1.15.1-2ea043.svg)](manifest)
+[![Version](https://img.shields.io/badge/Version-1.15.2-2ea043.svg)](manifest)
 [![Backend](https://img.shields.io/badge/Backend-Python%20stdlib-3776AB?logo=python&logoColor=white)](app/bin/server.py)
 [![Frontend](https://img.shields.io/badge/Frontend-Vanilla%20JS-F7DF1E?logo=javascript&logoColor=black)](app/web)
 [![PRs](https://img.shields.io/badge/PRs-Welcome-brightgreen.svg)](#贡献与反馈)
@@ -67,8 +67,8 @@ fn-meeting 是一个运行在 **飞牛 fnOS** 上的原生 FPK 应用：通过�
   前端是原生 HTML/CSS/JS，没有构建步骤，方便在 NAS 上直接热修；
 - **可观测**：每一次 ASR / 声纹 / 大模型调用都写入 `ai_calls` 流水，能看调用量、耗时、估算费用与失败原因。
 
-> 项目从 1.0.0 迭代到 1.15.1，经历了「腾讯云单引擎 → 本地模型 → Qwen → WorkBuddy 中继 → 管理后台改版」
-> 多轮演进。这份 README 描述的是 **1.15.1 的完整形态与技术路线**，历史细节见 [更新日志](#更新日志) 与 `manifest`。
+> 项目从 1.0.0 迭代到 1.15.2，经历了「腾讯云单引擎 → 本地模型 → Qwen → WorkBuddy 中继 → 管理后台改版」
+> 多轮演进。这份 README 描述的是 **1.15.2 的完整形态与技术路线**，历史细节见 [更新日志](#更新日志) 与 `manifest`。
 
 ---
 
@@ -219,9 +219,9 @@ cd fn-meeting
 在飞牛应用中心上传 fpk 安装；或使用 `fnos-cli`：
 
 ```bash
-fnos-cli file upload '/vol2/1000/04_软件与工具' ./fn-meeting-1.15.1.fpk --overwrite replace --yes
+fnos-cli file upload '/vol2/1000/04_软件与工具' ./fn-meeting-1.15.2.fpk --overwrite replace --yes
 
-fnos-cli app install-fpk --remote-path '/vol2/1000/04_软件与工具/fn-meeting-1.15.1.fpk' \
+fnos-cli app install-fpk --remote-path '/vol2/1000/04_软件与工具/fn-meeting-1.15.2.fpk' \
   --volume-id 2 --data-volume-id 2 \
   --custom-parameters '[{"key":"APP_PORT","value":"12770"}]' --yes
 ```
@@ -754,7 +754,7 @@ workbuddy-relay/             # WorkBuddy 桌面端中继：LLM / ASR / 积分
 
 ## 更新日志
 
-完整逐版本 changelog 见 [`manifest`](manifest) 的 `changelog` 字段（1.0.0 → 1.15.1）。主要里程碑：
+完整逐版本 changelog 见 [`manifest`](manifest) 的 `changelog` 字段（1.0.0 → 1.15.2）。主要里程碑：
 
 | 版本 | 里程碑 |
 | --- | --- |
@@ -773,6 +773,7 @@ workbuddy-relay/             # WorkBuddy 桌面端中继：LLM / ASR / 积分
 | 1.14.x | WorkBuddy 实时与整段识别、积分查询、502 修复（80 秒切片） |
 | 1.15.0 | 管理后台改版：参数配置按分区重排、模型图标卡片、生效链路仅保存后刷新、新增运行日志页 |
 | 1.15.1 | 本地声纹库取消每人 3 份模版上限（仅腾讯云保留 3 份 / 组 20 人限制） |
+| 1.15.2 | 上架应用中心：重写应用介绍与更新说明（补充开源仓库地址、精简历史更新说明） |
 
 ---
 
