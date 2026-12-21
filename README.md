@@ -9,7 +9,7 @@
 
 [![License](https://img.shields.io/badge/License-Non--Commercial-orange.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-fnOS%20FPK-1f6feb.svg)](https://www.fnnas.com/)
-[![Version](https://img.shields.io/badge/Version-1.15.2-2ea043.svg)](manifest)
+[![Version](https://img.shields.io/badge/Version-1.15.3-2ea043.svg)](manifest)
 [![Backend](https://img.shields.io/badge/Backend-Python%20stdlib-3776AB?logo=python&logoColor=white)](app/bin/server.py)
 [![Frontend](https://img.shields.io/badge/Frontend-Vanilla%20JS-F7DF1E?logo=javascript&logoColor=black)](app/web)
 [![PRs](https://img.shields.io/badge/PRs-Welcome-brightgreen.svg)](#贡献与反馈)
@@ -67,8 +67,8 @@ fn-meeting 是一个运行在 **飞牛 fnOS** 上的原生 FPK 应用：通过�
   前端是原生 HTML/CSS/JS，没有构建步骤，方便在 NAS 上直接热修；
 - **可观测**：每一次 ASR / 声纹 / 大模型调用都写入 `ai_calls` 流水，能看调用量、耗时、估算费用与失败原因。
 
-> 项目从 1.0.0 迭代到 1.15.2，经历了「腾讯云单引擎 → 本地模型 → Qwen → WorkBuddy 中继 → 管理后台改版」
-> 多轮演进。这份 README 描述的是 **1.15.2 的完整形态与技术路线**，历史细节见 [更新日志](#更新日志) 与 `manifest`。
+> 项目从 1.0.0 迭代到 1.15.3，经历了「腾讯云单引擎 → 本地模型 → Qwen → WorkBuddy 中继 → 管理后台改版」
+> 多轮演进。这份 README 描述的是 **1.15.3 的完整形态与技术路线**，历史细节见 [更新日志](#更新日志) 与 `manifest`。
 
 ---
 
@@ -219,9 +219,9 @@ cd fn-meeting
 在飞牛应用中心上传 fpk 安装；或使用 `fnos-cli`：
 
 ```bash
-fnos-cli file upload '/vol2/1000/04_软件与工具' ./fn-meeting-1.15.2.fpk --overwrite replace --yes
+fnos-cli file upload '/vol2/1000/04_软件与工具' ./fn-meeting-1.15.3.fpk --overwrite replace --yes
 
-fnos-cli app install-fpk --remote-path '/vol2/1000/04_软件与工具/fn-meeting-1.15.2.fpk' \
+fnos-cli app install-fpk --remote-path '/vol2/1000/04_软件与工具/fn-meeting-1.15.3.fpk' \
   --volume-id 2 --data-volume-id 2 \
   --custom-parameters '[{"key":"APP_PORT","value":"12770"}]' --yes
 ```
@@ -369,7 +369,7 @@ APP_PORT=12770 WEBROOT=./app/web python3 app/bin/server.py
 - 纪要来源二选一：`LLM_PROVIDER=api`（OpenAI 兼容 `/chat/completions`，默认 DeepSeek）或
   `workbuddy`（中继 `/api/v1/llm/completions`，默认 `deepseek-v4.1-flash`，复用桌面端会话、费用 0）；
 - 提示词区分三类逐字稿：带 `[m:ss,spk]` 时间轴、纯文本（文本导入 / WorkBuddy 整段）、腾讯会议元宝纪要；
-- 输出为五段式 Markdown；前端 `report-md.js` 做结构化渲染（要点卡片、编号、分节），
+- 输出为五段式 Markdown；前端 `report-md.js` 做结构化渲染（要点卡片、编号、分节、GFM 表格），
   并对元宝纪要那种「一、…1.…」无换行长文按序号 / 条 / 句拆层；
 - 人工修改纪要或逐字稿后保存 `report_edited_at / transcript_edited_at`，AI 重写时清空人工标记；
 - 逐字稿编辑按行号增量替换正文，时间戳一律保留（声纹切样本与回放定位依赖时间轴）。
@@ -754,7 +754,7 @@ workbuddy-relay/             # WorkBuddy 桌面端中继：LLM / ASR / 积分
 
 ## 更新日志
 
-完整逐版本 changelog 见 [`manifest`](manifest) 的 `changelog` 字段（1.0.0 → 1.15.2）。主要里程碑：
+完整逐版本 changelog 见 [`manifest`](manifest) 的 `changelog` 字段（1.0.0 → 1.15.3）。主要里程碑：
 
 | 版本 | 里程碑 |
 | --- | --- |
@@ -774,6 +774,7 @@ workbuddy-relay/             # WorkBuddy 桌面端中继：LLM / ASR / 积分
 | 1.15.0 | 管理后台改版：参数配置按分区重排、模型图标卡片、生效链路仅保存后刷新、新增运行日志页 |
 | 1.15.1 | 本地声纹库取消每人 3 份模版上限（仅腾讯云保留 3 份 / 组 20 人限制） |
 | 1.15.2 | 上架应用中心：重写应用介绍与更新说明（补充开源仓库地址、精简历史更新说明） |
+| 1.15.3 | 纪要 Markdown 表格渲染（待办事项表格化）；AI 调用明细 token 单位文案修正 |
 
 ---
 

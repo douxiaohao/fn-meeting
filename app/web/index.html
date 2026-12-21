@@ -144,6 +144,19 @@
     .report .rep-row:last-child { margin-bottom: 0; }
     .report .rep-rk { flex: none; width: 4.6em; color: #7b8ca3; }
     .report .rep-rv { flex: 1 1 auto; min-width: 0; color: #2c3a4d; }
+    /* Markdown 表格（待办事项等） */
+    .report .md-table-wrap { margin: 4px 0 12px; overflow-x: auto; border: 1px solid #e3eaf4;
+      border-radius: 10px; background: #fff; }
+    .report .md-table { width: 100%; border-collapse: collapse; font-size: 13px; line-height: 1.65; }
+    .report .md-table th { background: #f3f7fc; color: #41546e; font-weight: 600; text-align: left;
+      white-space: nowrap; padding: 8px 12px; border-bottom: 1px solid #e3eaf4; }
+    .report .md-table td { padding: 8px 12px; border-top: 1px solid #eef2f8; vertical-align: top;
+      color: #2c3a4d; }
+    .report .md-table tbody tr:first-child td { border-top: none; }
+    .report .md-table tbody tr:nth-child(even) td { background: #fafcff; }
+    .report .md-table th + th, .report .md-table td + td { border-left: 1px solid #f0f4f9; }
+    .report .md-table .al-center { text-align: center; }
+    .report .md-table .al-right { text-align: right; }
     .hidden { display: none !important; }
     .btn-sm { padding: 8px 14px; font-size: 13px; border: 1px solid var(--border);
       border-radius: 8px; background: #fff; color: var(--text); cursor: pointer; font-family: inherit; }

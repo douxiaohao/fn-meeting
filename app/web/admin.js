@@ -1366,7 +1366,7 @@ function fmtUsage(it) {
   if (it.unit === 'call') return `${it.amount} 次`;
   if (it.unit === 'token') {
     const t = (it.in_tokens || 0) + (it.out_tokens || 0);
-    return t ? `${t} tok<div style="font-size:11px;color:#8a9099">${it.in_tokens} 入 / ${it.out_tokens} 出</div>` : '—';
+    return t ? `${t} token<div style="font-size:11px;color:#8a9099">${it.in_tokens} 入 / ${it.out_tokens} 出</div>` : '—';
   }
   if (it.unit === 'session') return '会话';
   return '—';

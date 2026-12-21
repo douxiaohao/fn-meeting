@@ -159,6 +159,75 @@
     return '<div class="rep-meta">' + rows.join('') + '</div>';
   }
 
+  /* ---------- Markdown 表格 ---------- */
+  /* | 表头 | 表头 | / |---|---|  / | 单元格 | 单元格 |
+     模型（尤其待办事项）经常输出 GFM 表格，之前被当普通段落原样显示成竖线长文。 */
+
+  function tblSplit(line) {
+    let s = String(line).trim();
+    if (s.startsWith('|')) s = s.slice(1);
+    if (s.endsWith('|') && !s.endsWith('\\|')) s = s.slice(0, -1);
+    const cells = [];
+    let buf = '';
+    for (let i = 0; i < s.length; i += 1) {
+      const ch = s.charAt(i);
+      if (ch === '\\' && s.charAt(i + 1) === '|') { buf += '|'; i += 1; continue; }
+      if (ch === '|') { cells.push(buf.trim()); buf = ''; continue; }
+      buf += ch;
+    }
+    cells.push(buf.trim());
+    return cells;
+  }
+
+  function tblIsSep(line) {
+    const s = String(line).trim();
+    if (!s.includes('|') && !/^:?-+:?$/.test(s)) return false;
+    if (!s.includes('-')) return false;
+    return tblSplit(s).every((c) => /^:?-+:?$/.test(c));
+  }
+
+  /* 是表格起始行：本行含竖线，下一行是分隔行 */
+  function tblStartAt(lines, i) {
+    const cur = lines[i];
+    if (!cur || !cur.includes('|')) return false;
+    const next = lines[i + 1];
+    if (next == null || !tblIsSep(next)) return false;
+    return tblSplit(cur).length >= tblSplit(next).length;
+  }
+
+  function tblHtml(lines, i) {
+    const head = tblSplit(lines[i]);
+    const seps = tblSplit(lines[i + 1]);
+    const align = head.map((_, k) => {
+      const s = seps[k] || '';
+      if (/^:-+:$/.test(s)) return 'center';
+      if (/^-+:$/.test(s)) return 'right';
+      if (/^:-+$/.test(s)) return 'left';
+      return '';
+    });
+    const rows = [];
+    let j = i + 2;
+    while (j < lines.length) {
+      const ln = lines[j].trim();
+      if (!ln || !ln.includes('|')) break;
+      if (/^#{1,6}\s/.test(ln)) break;
+      if (tblIsSep(ln)) { j += 1; continue; }
+      rows.push(tblSplit(ln));
+      j += 1;
+    }
+    const cell = (tag, txt, k) => {
+      const a = align[k] ? ' class="al-' + align[k] + '"' : '';
+      return '<' + tag + a + '>' + mdInline(txt || '') + '</' + tag + '>';
+    };
+    const thead = '<thead><tr>' + head.map((c, k) => cell('th', c, k)).join('') + '</tr></thead>';
+    const tbody = '<tbody>' + rows.map((r) => '<tr>'
+      + head.map((_, k) => cell('td', r[k] || '', k)).join('') + '</tr>').join('') + '</tbody>';
+    return {
+      html: '<div class="md-table-wrap"><table class="md-table">' + thead + tbody + '</table></div>',
+      next: j,
+    };
+  }
+
   function mdRender(src) {
     const lines = String(src || '').replace(/\r\n?/g, '\n').split('\n');
     const out = [];
@@ -184,6 +253,15 @@
     for (let i = 0; i < lines.length; i += 1) {
       const line = String(lines[i]).replace(/\s+$/, '');
       if (!line.trim()) { flushAll(); continue; }
+
+      /* 表格：整块吃掉，不与段落 / 列表 / 概览混在一起 */
+      if (tblStartAt(lines, i)) {
+        flushAll();
+        const t = tblHtml(lines, i);
+        out.push(t.html);
+        i = t.next - 1;
+        continue;
+      }
 
       const h = line.match(/^(#{1,6})\s+(.+)$/);
       if (h) {
@@ -260,6 +338,11 @@
     const secRe = /^([一二三四五六七八九十]{1,3})、\s*([\s\S]*)$/;
     String(src || '').replace(/\r\n?/g, '\n').split('\n').forEach((raw) => {
       const line = raw.trim();
+      /* 表格行原样保留（否则长表格行可能被当成「挤成一坨的提纲」拆坏） */
+      if (line.includes('|') && (line.startsWith('|') || /^:?-+:?(\s*\|\s*:?-+:?)+$/.test(line))) {
+        out.push(raw);
+        return;
+      }
       if (!repIsBlob(line)) { out.push(raw); return; }
       repSplit(line, REP_SEC_RE).forEach((chunk) => {
         const sm = chunk.match(secRe);
