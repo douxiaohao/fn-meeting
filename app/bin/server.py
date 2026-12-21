@@ -46,7 +46,7 @@ from urllib.error import HTTPError, URLError
 
 # ---------------- 路径与配置 ----------------
 
-VERSION = "1.16.0"
+VERSION = "1.16.1"
 
 APP_PORT = int(os.environ.get("APP_PORT", "12770"))
 WEBROOT = Path(os.environ.get("WEBROOT", "./web")).resolve()
@@ -3605,6 +3605,40 @@ def enroll_meeting_speakers(meeting_id: str, audio_path: Path, owner_uid: str, p
     return out
 
 
+def backfill_record_durations() -> dict:
+    """1.16.1 一次性修复：旧版录音记录时长来自前端计时（后台标签页会少算），
+    按磁盘上实际音频重新探一次；只处理 source='record' 且有音频文件的记录。
+    """
+    if kv_get("duration_audio_backfill"):
+        return {"done": True, "skipped": True}
+    fixed = 0
+    checked = 0
+    with db_connect() as conn:
+        rows = [dict(r) for r in conn.execute(
+            "SELECT id, audio_file, duration FROM meetings"
+            " WHERE source='record' AND audio_file<>'' AND status<>'recording'")]
+    for r in rows:
+        path = UPLOAD_DIR / os.path.basename(r["audio_file"] or "")
+        if not path.is_file() or path.stat().st_size == 0:
+            continue
+        checked += 1
+        try:
+            sec = audio_seconds(path)
+        except Exception:  # noqa: BLE001
+            continue
+        if sec <= 0:
+            continue
+        real = int(sec + 0.5)
+        if abs(real - int(r["duration"] or 0)) < 2:
+            continue
+        with db_connect() as conn:
+            conn.execute("UPDATE meetings SET duration=? WHERE id=?", (real, r["id"]))
+        fixed += 1
+        print(f"[duration] {r['id']} {r['duration']}s -> {real}s", flush=True)
+    kv_set("duration_audio_backfill", str(int(time.time())))
+    return {"done": True, "checked": checked, "fixed": fixed}
+
+
 def migrate_voiceprint_owners(force: bool = False) -> dict:
     """1.5.0 一次性迁移：旧「按项目」的声纹登记 → 「按登录用户」的声纹库。
 
@@ -7069,6 +7103,14 @@ class Handler(BaseHTTPRequestHandler):
                              ("没有收到任何音频数据", meeting_id))
             return self._send_json({"detail": "没有收到任何音频数据", "status": "failed"}, 400)
 
+        # 1.16.1：会议时长以合并后音频的真实时长为准。浏览器用 setInterval 计时，
+        # 后台标签页会被节流（实测 8 分 56 秒的录音只记成 4 分 44 秒）；
+        # 探不到时长（ffmpeg 不可用等）时退回前端上报的值。
+        probed = audio_seconds(uploaded)
+        if probed > 0:
+            with db_connect() as conn:
+                conn.execute("UPDATE meetings SET duration=? WHERE id=?",
+                             (int(probed + 0.5), meeting_id))
         with db_connect() as conn:
             conn.execute("UPDATE meetings SET audio_file=?, status='pending', error='' WHERE id=?",
                          (uploaded.name, meeting_id))
@@ -7368,6 +7410,17 @@ def main():
             print(f"[migrate] 失败: {e}", flush=True)
 
     threading.Thread(target=_migrate, daemon=True).start()
+
+    # 1.16.1：老录音时长一次性按实际音频回填（只跑一次，有 kv 标记）
+    def _fix_dur() -> None:
+        try:
+            st = backfill_record_durations()
+            if st.get("fixed"):
+                print(f"[duration] 历史录音时长已修正: {st}", flush=True)
+        except Exception as e:  # noqa: BLE001
+            print(f"[duration] 回填失败: {e}", flush=True)
+
+    threading.Thread(target=_fix_dur, daemon=True).start()
 
     # 1.6.0：腾讯会议元宝纪要每天自动同步一次（未登录或已关闭就什么都不做）
     if tmeet_ready():

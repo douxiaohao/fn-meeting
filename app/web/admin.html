@@ -69,6 +69,12 @@
     table.grid th { font-size: 12px; color: var(--muted); font-weight: 500; background: #fafbfc; }
     table.grid tbody tr:hover { background: #fbfcfe; }
     table.grid td.title { max-width: 280px; overflow: hidden; text-overflow: ellipsis; }
+    /* 操作列固定在表格右侧：窗口窄或列多时横向滚动，按钮也不会被裁到看不见 */
+    table.grid.grid-ops th:last-child,
+    table.grid.grid-ops td:last-child { position: sticky; right: 0; z-index: 1; background: #fff;
+      box-shadow: -8px 0 8px -8px rgba(15, 23, 42, .16); }
+    table.grid.grid-ops th:last-child { background: #fafbfc; z-index: 2; }
+    table.grid.grid-ops tbody tr:hover td:last-child { background: #fbfcfe; }
     .badge { font-size: 11px; padding: 2px 8px; border-radius: 9px; background: #eef2f8;
       color: var(--primary); }
     .badge.done { background: #e6f6ef; color: var(--ok); }
@@ -512,7 +518,7 @@
         </div>
 
         <div class="tablewrap">
-          <table class="grid">
+          <table class="grid grid-ops">
             <thead>
               <tr>
                 <th>时间</th><th>标题</th><th>项目</th><th>级别</th><th>来源</th><th>状态</th>
@@ -1115,7 +1121,7 @@
         <div class="vp-blockbody" id="spkBodyTc">
           <div class="vp-offnote">当前声纹来源是「本地模型」：腾讯云声纹库里的模版不参与比对，也不会产生费用。要启用请到「参数配置 → 声纹认人」切换来源。</div>
           <div class="tablewrap">
-            <table class="grid">
+            <table class="grid grid-ops">
               <thead>
                 <tr><th>姓名</th><th>模版数</th><th>引用次数</th>
                   <th>最后项目</th><th>最后会议</th><th>更新时间</th><th>操作</th></tr>
@@ -1137,7 +1143,7 @@
         <div class="vp-blockbody" id="spkBodyLocal">
           <div class="vp-offnote">当前声纹来源是「腾讯云」：本地声纹库里的模版不参与比对。要启用请到「参数配置 → 声纹认人」切换来源。</div>
           <div class="tablewrap">
-            <table class="grid">
+            <table class="grid grid-ops">
               <thead>
                 <tr><th>姓名</th><th>模版数</th><th>引用次数</th>
                   <th>最后项目</th><th>最后会议</th><th>更新时间</th><th>操作</th></tr>

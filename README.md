@@ -9,7 +9,7 @@
 
 [![License](https://img.shields.io/badge/License-Non--Commercial-orange.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-fnOS%20FPK-1f6feb.svg)](https://www.fnnas.com/)
-[![Version](https://img.shields.io/badge/Version-1.16.0-2ea043.svg)](manifest)
+[![Version](https://img.shields.io/badge/Version-1.16.1-2ea043.svg)](manifest)
 [![Backend](https://img.shields.io/badge/Backend-Python%20stdlib-3776AB?logo=python&logoColor=white)](app/bin/server.py)
 [![Frontend](https://img.shields.io/badge/Frontend-Vanilla%20JS-F7DF1E?logo=javascript&logoColor=black)](app/web)
 [![PRs](https://img.shields.io/badge/PRs-Welcome-brightgreen.svg)](#贡献与反馈)
@@ -67,8 +67,8 @@ fn-meeting 是一个运行在 **飞牛 fnOS** 上的原生 FPK 应用：通过�
   前端是原生 HTML/CSS/JS，没有构建步骤，方便在 NAS 上直接热修；
 - **可观测**：每一次 ASR / 声纹 / 大模型调用都写入 `ai_calls` 流水，能看调用量、耗时、估算费用与失败原因。
 
-> 项目从 1.0.0 迭代到 1.16.0，经历了「腾讯云单引擎 → 本地模型 → Qwen → WorkBuddy 中继 → 管理后台改版」
-> 多轮演进。这份 README 描述的是 **1.16.0 的完整形态与技术路线**，历史细节见 [更新日志](#更新日志) 与 `manifest`。
+> 项目从 1.0.0 迭代到 1.16.1，经历了「腾讯云单引擎 → 本地模型 → Qwen → WorkBuddy 中继 → 管理后台改版」
+> 多轮演进。这份 README 描述的是 **1.16.1 的完整形态与技术路线**，历史细节见 [更新日志](#更新日志) 与 `manifest`。
 
 ---
 
@@ -88,7 +88,7 @@ fn-meeting 是一个运行在 **飞牛 fnOS** 上的原生 FPK 应用：通过�
   | 通义千问 Qwen-Audio | 流式代理 WS | 异步 filetrans | ✅ | 按 token 计费 |
   | WorkBuddy 中继 | `cloud-asr-3` 实时 | `/agenttool/v1/asr` 纯文本 | ❌ | 0（复用桌面端会话） |
 
-- **静音检测**：ffmpeg 单次解码同时取峰值 / 均值 / 有声时长，全程无声不产生识别调用。
+- **静音检测**：ffmpeg 单次解码同时取峰值 / 均值 / 有声时长，全程无声不产生识别调用。\n- **会议时长**：录音结束后以 ffmpeg 读取合并音频的真实时长写入 `meetings.duration`（浏览器计时仅作兜底：后台标签页的 `setInterval` 会被节流，不能当准数）。
 - **长录音**：超 3MB 先转 16k 单声道低码率，仍超限再切片识别（腾讯云 15 分钟/片；WorkBuddy 80 秒/片、3 路并发）。
 
 ### 说话人与声纹
@@ -222,9 +222,9 @@ cd fn-meeting
 在飞牛应用中心上传 fpk 安装；或使用 `fnos-cli`：
 
 ```bash
-fnos-cli file upload '/vol2/1000/04_软件与工具' ./fn-meeting-1.16.0.fpk --overwrite replace --yes
+fnos-cli file upload '/vol2/1000/04_软件与工具' ./fn-meeting-1.16.1.fpk --overwrite replace --yes
 
-fnos-cli app install-fpk --remote-path '/vol2/1000/04_软件与工具/fn-meeting-1.16.0.fpk' \
+fnos-cli app install-fpk --remote-path '/vol2/1000/04_软件与工具/fn-meeting-1.16.1.fpk' \
   --volume-id 2 --data-volume-id 2 \
   --custom-parameters '[{"key":"APP_PORT","value":"12770"}]' --yes
 ```
@@ -769,7 +769,7 @@ workbuddy-relay/             # WorkBuddy 桌面端中继：LLM / ASR / 积分
 
 ## 更新日志
 
-完整逐版本 changelog 见 [`manifest`](manifest) 的 `changelog` 字段（1.0.0 → 1.16.0）。主要里程碑：
+完整逐版本 changelog 见 [`manifest`](manifest) 的 `changelog` 字段（1.0.0 → 1.16.1）。主要里程碑：
 
 | 版本 | 里程碑 |
 | --- | --- |
@@ -790,7 +790,7 @@ workbuddy-relay/             # WorkBuddy 桌面端中继：LLM / ASR / 积分
 | 1.15.1 | 本地声纹库取消每人 3 份模版上限（仅腾讯云保留 3 份 / 组 20 人限制） |
 | 1.15.2 | 上架应用中心：重写应用介绍与更新说明（补充开源仓库地址、精简历史更新说明） |
 | 1.15.3 | 纪要 Markdown 表格渲染（待办事项表格化）；AI 调用明细 token 单位文案修正 |
-| 1.16.0 | 纪要 AI 编辑（行内指令条 + diff 预览 + 越权拦截）；声纹库新增预设姓名（无声纹模版）与纪要提示词姓名参考 |
+| 1.16.0 | 纪要 AI 编辑（行内指令条 + diff 预览 + 越权拦截）；声纹库新增预设姓名（无声纹模版）与纪要提示词姓名参考 |\n| 1.16.1 | 录音时长以音频实测为准 + 历史记录回填；后台表格操作列固定右侧，窄屏不再裁掉按钮 |
 
 ---
 

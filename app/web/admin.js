@@ -1310,7 +1310,7 @@ async function openTrace(opts) {
     <div class="note" style="margin-bottom:10px">共 ${items.length} 场，按会议时间倒序。
       相似度是这场会里${opts.vp_id ? '这份模版' : '他'}自动命中时的分数，手动命名的会议没有分数。</div>
     <div class="tablewrap">
-      <table class="grid">
+      <table class="grid grid-ops">
         <thead><tr><th>时间</th><th>标题</th><th>项目</th><th>来源</th><th>状态</th>
           <th>时长</th><th>相似度</th><th>操作</th></tr></thead>
         <tbody>${items.map((it) => `

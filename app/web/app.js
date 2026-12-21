@@ -383,6 +383,7 @@ async function startRecording() {
   st.queue = [];
   st.seq = 0;
   st.seconds = 0;
+  st.startedAt = Date.now();
   st.mime = pickMime() || 'audio/mp4';
   st.ext = st.mime.indexOf('mp4') >= 0 ? 'm4a' : 'webm';
 
@@ -422,9 +423,10 @@ async function startRecording() {
   });
 
   st.tick = setInterval(() => {
-    st.seconds++;
+    // 用墙钟差值而不是自增计数：浏览器会节流后台标签页的定时器，自增会少计一半
+    st.seconds = Math.max(0, Math.floor((Date.now() - (st.startedAt || Date.now())) / 1000));
     $('status').innerHTML = `<span class="timer">${mmss(st.seconds)}</span> · 正在录音，再点一次结束`;
-  }, 1000);
+  }, 500);
 
   meterStart();
 }
