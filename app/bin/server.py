@@ -46,7 +46,7 @@ from urllib.error import HTTPError, URLError
 
 # ---------------- 路径与配置 ----------------
 
-VERSION = "1.16.2"
+VERSION = "1.16.3"
 
 APP_PORT = int(os.environ.get("APP_PORT", "12770"))
 WEBROOT = Path(os.environ.get("WEBROOT", "./web")).resolve()
@@ -4549,14 +4549,14 @@ def guard_ai_edit_instruction(ins: str) -> dict:
     t = str(ins or "").strip()
     if not t:
         return {"ok": False, "kind": "empty",
-                "msg": "请先输入修改指令，例如：将“刘宇”替换为“刘旖”。"}
+                "msg": "请先输入修改指令，例如：把“小明”改成“晓明”。"}
     is_edit = bool(_AI_EDIT_RE.search(t))
     is_chat = bool(_AI_CHAT_RE.search(t))
     if is_chat and not is_edit:
         return {
             "ok": False, "kind": "chat",
             "msg": "越权指令已拦截：AI 只修改这份会议纪要的文字，不聊天、不回答问题。"
-                   "请换成修改指令，例如：将“刘宇”替换为“刘旖”。",
+                   "请换成修改指令，例如：把“小明”改成“晓明”。",
         }
     if not is_edit:
         return {

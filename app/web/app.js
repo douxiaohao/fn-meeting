@@ -924,11 +924,18 @@ $('list').addEventListener('click', (e) => {
 
 async function openDetail(id) {
   clearInterval(st.poll);
+  // 切换记录时退出编辑态并清掉上一条的 AI 编辑临时状态；
+  // 否则 st.editing 残留会让 refreshDetail 跳过重绘，详情一直停在「加载中…」。
+  st.editing = '';
+  aiEdit.busy = false;
+  aiEdit.pending = null;
+  aiEdit.undo = [];
   st.currentId = id;
   st.current = null;
   $('detailCard').classList.remove('hidden');
   $('detailBody').innerHTML = '<div style="color:var(--muted);font-size:13px">加载中…</div>';
   await refreshDetail();
+  if (st.currentId !== id) return;
   try { history.replaceState(null, '', '#/detail/' + id); } catch (e) { /* ignore */ }
   $('detailCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
   st.poll = setInterval(pollDetail, 4000);
@@ -936,8 +943,10 @@ async function openDetail(id) {
 
 async function refreshDetail() {
   if (!st.currentId) return;
+  const id = st.currentId;
   let m;
-  try { m = await api(`api/meetings/${st.currentId}`); } catch (e) { return; }
+  try { m = await api(`api/meetings/${id}`); } catch (e) { return; }
+  if (st.currentId !== id) return;   // 等待期间已切到别的记录，丢弃过期响应
   const changed = !st.current || st.current.status !== m.status ||
     st.current.report !== m.report || st.current.title !== m.title ||
     st.current.project !== m.project || st.current.level !== m.level ||
@@ -986,13 +995,13 @@ const AI_CHAT_RE = /([?？]|吗$|^你好|^hi\b|^hello|你是谁|什么|怎么|�
 
 function guardAiInstruction(ins) {
   const t = String(ins || '').trim();
-  if (!t) return { ok: false, kind: 'empty', msg: '请先输入修改指令，例如：将“刘宇”替换为“刘旖”。' };
+  if (!t) return { ok: false, kind: 'empty', msg: '请先输入修改指令，例如：把“小明”改成“晓明”。' };
   const isEdit = AI_EDIT_RE.test(t);
   const isChat = AI_CHAT_RE.test(t);
   if (isChat && !isEdit) {
     return {
       ok: false, kind: 'chat',
-      msg: '越权指令已拦截：AI 只修改这份会议纪要的文字，不聊天、不回答问题。请换成修改指令，例如：将“刘宇”替换为“刘旖”。',
+      msg: '越权指令已拦截：AI 只修改这份会议纪要的文字，不聊天、不回答问题。请换成修改指令，例如：把“小明”改成“晓明”。',
     };
   }
   if (!isEdit) {
@@ -1354,7 +1363,7 @@ function renderDetail(m) {
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
             仅改写当前纪要文本
           </span>
-          <input id="aiInput" class="ai-input" placeholder="例如：将“刘宇”替换为“刘旖”" autocomplete="off">
+          <input id="aiInput" class="ai-input" placeholder="例如：把“小明”改成“晓明”" autocomplete="off">
           <button class="btn-sm primary" id="aiGo" data-ai="go" type="button">AI 修改</button>
         </div>
         <div class="ai-chips">
@@ -2050,6 +2059,10 @@ function downloadText(filename, text) {
 
 function closeDetail() {
   clearInterval(st.poll);
+  st.editing = '';
+  aiEdit.busy = false;
+  aiEdit.pending = null;
+  aiEdit.undo = [];
   st.currentId = null;
   st.current = null;
   $('detailCard').classList.add('hidden');

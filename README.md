@@ -9,7 +9,7 @@
 
 [![License](https://img.shields.io/badge/License-Non--Commercial-orange.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-fnOS%20FPK-1f6feb.svg)](https://www.fnnas.com/)
-[![Version](https://img.shields.io/badge/Version-1.16.2-2ea043.svg)](manifest)
+[![Version](https://img.shields.io/badge/Version-1.16.3-2ea043.svg)](manifest)
 [![Backend](https://img.shields.io/badge/Backend-Python%20stdlib-3776AB?logo=python&logoColor=white)](app/bin/server.py)
 [![Frontend](https://img.shields.io/badge/Frontend-Vanilla%20JS-F7DF1E?logo=javascript&logoColor=black)](app/web)
 [![PRs](https://img.shields.io/badge/PRs-Welcome-brightgreen.svg)](#贡献与反馈)
@@ -67,8 +67,8 @@ fn-meeting 是一个运行在 **飞牛 fnOS** 上的原生 FPK 应用：通过�
   前端是原生 HTML/CSS/JS，没有构建步骤，方便在 NAS 上直接热修；
 - **可观测**：每一次 ASR / 声纹 / 大模型调用都写入 `ai_calls` 流水，能看调用量、耗时、估算费用与失败原因。
 
-> 项目从 1.0.0 迭代到 1.16.2，经历了「腾讯云单引擎 → 本地模型 → Qwen → WorkBuddy 中继 → 管理后台改版」
-> 多轮演进。这份 README 描述的是 **1.16.2 的完整形态与技术路线**，历史细节见 [更新日志](#更新日志) 与 `manifest`。
+> 项目从 1.0.0 迭代到 1.16.3，经历了「腾讯云单引擎 → 本地模型 → Qwen → WorkBuddy 中继 → 管理后台改版」
+> 多轮演进。这份 README 描述的是 **1.16.3 的完整形态与技术路线**，历史细节见 [更新日志](#更新日志) 与 `manifest`。
 
 ---
 
@@ -108,7 +108,7 @@ fn-meeting 是一个运行在 **飞牛 fnOS** 上的原生 FPK 应用：通过�
   支持云端 OpenAI 兼容接口（DeepSeek 等）或 WorkBuddy 中继（`deepseek-v4.1-flash`）。
 - **纯文本兜底提示词**：逐字稿没有 `spk` 时间轴（文本导入、WorkBuddy 整段）时自动切换纯文本提示词；
 - **声纹姓名参考**：生成纪要时把当前账号声纹库（含预设姓名）的姓名列表附加到提示词，供 AI 纠正同音 / 近音的人名转写；
-- **AI 编辑纪要**：编辑态输入一句修改指令（如「将“刘宇”替换为“刘旖”」），AI 只改写当前纪要文本，先展示红删绿增 diff，人工应用并保存后落盘；聊天 / 提问 / 跑偏输出会被拦截。
+- **AI 编辑纪要**：编辑态输入一句修改指令（如「把“小明”改成“晓明”」），AI 只改写当前纪要文本，先展示红删绿增 diff，人工应用并保存后落盘；聊天 / 提问 / 跑偏输出会被拦截。
 - **人工校对**：纪要 Markdown 与逐字稿均可在线编辑，标「已人工修改」；改名 / 合并后自动重写纪要。
 - **多来源**：本系统录音、语音导入（m4a/mp3/wav/…）、文本导入、腾讯会议元宝纪要同步，统一列表与筛选。
 - **回放与导出**：内嵌播放器支持 Range 拖动；录音、纪要 Markdown、逐字稿均可下载。
@@ -222,9 +222,9 @@ cd fn-meeting
 在飞牛应用中心上传 fpk 安装；或使用 `fnos-cli`：
 
 ```bash
-fnos-cli file upload '/vol2/1000/04_软件与工具' ./fn-meeting-1.16.2.fpk --overwrite replace --yes
+fnos-cli file upload '/vol2/1000/04_软件与工具' ./fn-meeting-1.16.3.fpk --overwrite replace --yes
 
-fnos-cli app install-fpk --remote-path '/vol2/1000/04_软件与工具/fn-meeting-1.16.2.fpk' \
+fnos-cli app install-fpk --remote-path '/vol2/1000/04_软件与工具/fn-meeting-1.16.3.fpk' \
   --volume-id 2 --data-volume-id 2 \
   --custom-parameters '[{"key":"APP_PORT","value":"12770"}]' --yes
 ```
@@ -769,7 +769,7 @@ workbuddy-relay/             # WorkBuddy 桌面端中继：LLM / ASR / 积分
 
 ## 更新日志
 
-完整逐版本 changelog 见 [`manifest`](manifest) 的 `changelog` 字段（1.0.0 → 1.16.2）。主要里程碑：
+完整逐版本 changelog 见 [`manifest`](manifest) 的 `changelog` 字段（1.0.0 → 1.16.3）。主要里程碑：
 
 | 版本 | 里程碑 |
 | --- | --- |
@@ -793,6 +793,7 @@ workbuddy-relay/             # WorkBuddy 桌面端中继：LLM / ASR / 积分
 | 1.16.0 | 纪要 AI 编辑（行内指令条 + diff 预览 + 越权拦截）；声纹库新增预设姓名（无声纹模版）与纪要提示词姓名参考 |
 | 1.16.1 | 录音时长以音频实测为准 + 历史记录回填；后台表格操作列固定右侧，窄屏不再裁掉按钮 |
 | 1.16.2 | 后台「查询积分」改为弹窗展示历次查询记录（按时间倒序，最多 30 条，点击弹窗外关闭） |
+| 1.16.3 | 修复编辑纪要后切换其他记录卡在「加载中…」；AI 编辑示例改为「把“小明”改成“晓明”」 |
 
 ---
 
