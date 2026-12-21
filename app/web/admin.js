@@ -402,6 +402,12 @@ $('modal').addEventListener('click', (ev) => {
 });
 document.addEventListener('keydown', (ev) => {
   if (ev.key !== 'Escape') return;
+  // 积分记录弹窗是独立浮层，Esc 先关它
+  const cr = $('creditsModal');
+  if (cr && !cr.classList.contains('hidden')) {
+    cr.classList.add('hidden');
+    return;
+  }
   // 追溯弹窗盖在详情上面，Esc 先关它
   const tr = $('traceModal');
   if (tr && !tr.classList.contains('hidden')) {
@@ -409,6 +415,40 @@ document.addEventListener('keydown', (ev) => {
     return;
   }
   $('modal').classList.add('hidden');
+});
+
+/* ---------- 积分查询记录弹窗 ---------- */
+
+function renderCreditsHistory(list) {
+  const fmt = (n) => Number(n || 0).toLocaleString('zh-CN', { maximumFractionDigits: 2 });
+  const items = Array.isArray(list) ? list : [];
+  if (!items.length) {
+    $('crBody').innerHTML = '<div class="cr-empty">还没有查询记录</div>';
+    return;
+  }
+  $('crBody').innerHTML = items.map((r) => {
+    const at = esc(r.at || '—');
+    if (!r.ok) {
+      return `<div class="cr-item">
+        <div class="cr-top"><span class="cr-time">${at}</span><span class="cr-tag bad">失败</span></div>
+        <div class="cr-err">${esc(r.error || '积分查询失败')}</div>
+      </div>`;
+    }
+    const groups = (r.groups || []).filter(g => Number(g.remain) > 0)
+      .map(g => `${esc(g.name)} ${fmt(g.remain)}`).join(' / ');
+    return `<div class="cr-item">
+      <div class="cr-top"><span class="cr-time">${at}</span><span class="cr-tag ok">成功</span></div>
+      <div class="cr-total">${fmt(r.total)}<span class="cr-unit">积分</span>${
+        r.subscription ? `<span class="cr-sub">${esc(r.subscription)}${r.is_paid_user ? ' · 付费' : ''}</span>` : ''}</div>
+      <div class="cr-meta">${esc(r.nickname || 'WorkBuddy')}${r.uid_tail ? ' · ' + esc(r.uid_tail) : ''}${
+        groups ? ' ｜ ' + groups : ''}</div>
+    </div>`;
+  }).join('');
+}
+
+$('crClose').onclick = () => $('creditsModal').classList.add('hidden');
+$('creditsModal').addEventListener('click', (ev) => {
+  if (ev.target === $('creditsModal')) $('creditsModal').classList.add('hidden');
 });
 
 /* ---------- 参数配置 ---------- */
@@ -948,12 +988,16 @@ $('checkWbCredits').onclick = async () => {
     el.style.color = 'var(--danger, #c33)';
     return;
   }
+  const label = btn.textContent;
   btn.disabled = true;
+  btn.textContent = '查询中…';
   el.style.display = '';
   el.textContent = '查询中…';
   el.style.color = '';
   try {
     const h = await api('api/asr/wb/credits');
+    renderCreditsHistory(h.history || []);
+    $('creditsModal').classList.remove('hidden');
     if (h.ok) {
       const fmt = (n) => Number(n || 0).toLocaleString('zh-CN', { maximumFractionDigits: 2 });
       const groups = (h.groups || []).filter(g => Number(g.remain) > 0)
@@ -972,6 +1016,7 @@ $('checkWbCredits').onclick = async () => {
     el.style.color = 'var(--danger, #c33)';
   } finally {
     btn.disabled = false;
+    btn.textContent = label;
   }
 };
 

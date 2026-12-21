@@ -46,7 +46,7 @@ from urllib.error import HTTPError, URLError
 
 # ---------------- 路径与配置 ----------------
 
-VERSION = "1.16.1"
+VERSION = "1.16.2"
 
 APP_PORT = int(os.environ.get("APP_PORT", "12770"))
 WEBROOT = Path(os.environ.get("WEBROOT", "./web")).resolve()
@@ -4196,7 +4196,39 @@ def wb_asr_check() -> dict:
     return out
 
 
-def wb_credits_query() -> dict:
+WB_CREDITS_HISTORY_KEY = "wb_credits_history"
+WB_CREDITS_HISTORY_MAX = 30
+
+
+def _wb_credits_history() -> list:
+    """读取积分查询历史（最新在前），持久化在 kv 表，最多保留 30 条。"""
+    try:
+        raw = kv_get(WB_CREDITS_HISTORY_KEY, "")
+        arr = json.loads(raw) if raw else []
+        return [x for x in arr if isinstance(x, dict)][:WB_CREDITS_HISTORY_MAX]
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _wb_credits_record(out: dict) -> None:
+    """把一次积分查询（成功或失败）追加进历史，供后台弹窗倒序查看。"""
+    rec = {
+        "at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "ok": bool(out.get("ok")),
+        "total": out.get("total"),
+        "subscription": out.get("subscription", ""),
+        "is_paid_user": bool(out.get("is_paid_user")),
+        "groups": out.get("groups") or [],
+        "packages": out.get("packages", 0),
+        "nickname": out.get("nickname", ""),
+        "uid_tail": out.get("uid_tail", ""),
+        "error": out.get("error", ""),
+    }
+    hist = [rec] + _wb_credits_history()
+    kv_set(WB_CREDITS_HISTORY_KEY, json.dumps(hist[:WB_CREDITS_HISTORY_MAX], ensure_ascii=False))
+
+
+def _wb_credits_query_once() -> dict:
     """查询 WorkBuddy 中继登录账号（容器内乌托小邦）的积分余额；只读，不触发签到/派猫。"""
     out = {
         "ok": False, "total": None, "subscription": "", "is_paid_user": False,
@@ -4230,6 +4262,18 @@ def wb_credits_query() -> dict:
         p for p in (cr.get("packages") or [])
         if isinstance(p, dict) and (p.get("remain") or 0) > 0
     ])
+    return out
+
+
+def wb_credits_query() -> dict:
+    """查一次积分并落一条历史记录；返回本次结果 + history（按查询时间倒序，首项为本次）。"""
+    out = _wb_credits_query_once()
+    try:
+        _wb_credits_record(out)
+        out["history"] = _wb_credits_history()
+    except Exception as e:  # noqa: BLE001
+        print(f"[wb-credits] history failed: {e}", flush=True)
+        out["history"] = []
     return out
 
 

@@ -120,6 +120,22 @@
     .modal-head h3 { margin: 0; font-size: 15px; flex: 1; overflow: hidden;
       text-overflow: ellipsis; white-space: nowrap; }
     .modal-body { padding: 18px 20px; overflow-y: auto; }
+    /* 积分查询记录弹窗：小尺寸、倒序列表 */
+    .cr-item { padding: 9px 2px; border-bottom: 1px dashed var(--border); }
+    .cr-item:last-child { border-bottom: 0; }
+    .cr-top { display: flex; align-items: center; gap: 8px; }
+    .cr-time { flex: 1; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .cr-tag { font-size: 11px; line-height: 16px; padding: 0 6px; border-radius: 999px; }
+    .cr-tag.ok { background: #e8f7f0; color: #1d9b6c; }
+    .cr-tag.bad { background: #fdecec; color: #c33; }
+    .cr-total { margin-top: 3px; font-size: 16px; font-weight: 700; color: var(--text);
+      font-variant-numeric: tabular-nums; }
+    .cr-unit { margin-left: 2px; font-size: 11px; font-weight: 400; color: var(--muted); }
+    .cr-sub { margin-left: 8px; font-size: 11px; font-weight: 400; color: var(--muted); }
+    .cr-meta { margin-top: 2px; font-size: 12px; color: var(--muted); line-height: 1.5;
+      word-break: break-all; }
+    .cr-err { margin-top: 3px; font-size: 12px; color: var(--danger, #c33); word-break: break-all; }
+    .cr-empty { padding: 18px 0; text-align: center; font-size: 12px; color: var(--muted); }
     .kv { display: flex; flex-wrap: wrap; gap: 8px 18px; font-size: 12px; color: var(--muted);
       margin-bottom: 14px; }
     .report { line-height: 1.75; font-size: 13px; color: #2c3a4d; }
@@ -1289,6 +1305,17 @@
         <button class="btn" id="trClose">关闭</button>
       </div>
       <div class="modal-body" id="trBody"></div>
+    </div>
+  </div>
+
+  <!-- 积分查询记录弹窗（按查询时间倒序，点遮罩/Esc/关闭按钮都能关） -->
+  <div class="modal hidden" id="creditsModal">
+    <div class="modal-box" style="width:min(460px,100%);max-height:68vh">
+      <div class="modal-head" style="padding:12px 16px">
+        <h3 id="crTitle" style="font-size:14px">积分查询记录</h3>
+        <button class="btn" id="crClose" style="padding:4px 10px;font-size:12px">关闭</button>
+      </div>
+      <div class="modal-body" id="crBody" style="padding:8px 16px 12px"></div>
     </div>
   </div>
 
