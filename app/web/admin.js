@@ -135,51 +135,9 @@ async function loadOverview() {
   $('stVp').textContent = d.voiceprints;
   $('stVpSub').textContent = `共 ${d.speaker_names} 个人`;
 
-  const statusItems = Object.keys(d.by_status || {}).map((k) => ({
-    label: STATUS[k] || k, n: d.by_status[k],
-  }));
-  bars($('statusBars'), statusItems, 'label', 'n', d.total);
-  const ownerItems = (d.owners || []).slice(0, 8).map((o) => ({
-    label: o.owner_name || o.owner_uid || '未知用户', n: o.c,
-  }));
-  bars($('ownerBars'), ownerItems, 'label', 'n', d.total);
-  const srcItems = Object.keys(d.by_source || {})
-    .sort((a, b) => (d.by_source[b] || 0) - (d.by_source[a] || 0))
-    .map((k) => ({ label: SRC[k] || k, n: d.by_source[k] }));
-  bars($('sourceBars'), srcItems, 'label', 'n', d.total);
-
-  // 用户筛选下拉
-  const sel = $('fOwner');
-  const keep = sel.value;
-  sel.innerHTML = '<option value="">全部用户</option>' + (d.owners || []).map((o) =>
-    `<option value="${esc(o.owner_uid)}">${esc(o.owner_name || o.owner_uid)}（${o.c}）</option>`).join('');
-  sel.value = keep;
-
   // 项目 datalist
   const dl = $('projList');
   dl.innerHTML = (d.projects || []).map((p) => `<option value="${esc(p.project)}"></option>`).join('');
-
-  // 趋势：补齐最近 30 天，缺失按 0 画
-  const byDay = {};
-  (d.daily || []).forEach((x) => { byDay[x.d] = x.c; });
-  const days = [];
-  const cursor = new Date();
-  cursor.setHours(0, 0, 0, 0);
-  for (let i = 29; i >= 0; i -= 1) {
-    const dt = new Date(cursor.getTime() - i * 86400000);
-    const key = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${
-      String(dt.getDate()).padStart(2, '0')}`;
-    days.push({ d: key, c: byDay[key] || 0, i });
-  }
-  const maxC = Math.max(1, ...days.map((x) => x.c));
-  $('trend').innerHTML = days.map((x) => {
-    const h = Math.round((x.c / maxC) * 100);
-    const showLab = x.i % 10 === 0;
-    const [, mm, dd] = x.d.split('-');
-    const dim = x.c ? '' : 'background:#edf1f6;';
-    return `<div class="col" style="height:${Math.max(2, h)}%;${dim}" title="${x.d} · ${x.c} 场">${
-      showLab ? `<span>${Number(mm)}/${Number(dd)}</span>` : ''}</div>`;
-  }).join('');
 }
 
 /* ---------- 历史记录 ---------- */
@@ -217,7 +175,6 @@ function currentQuery() {
   const q = new URLSearchParams();
   const pairs = [
     ['q', $('fq').value.trim()],
-    ['owner_uid', st.admin ? $('fOwner').value.trim() : ''],
     ['project', $('fProject').value.trim()],
     ['level', $('fLevel').value],
     ['status', $('fStatus').value],
@@ -233,19 +190,19 @@ function currentQuery() {
 
 async function loadList() {
   const tbody = $('rows');
-  tbody.innerHTML = '<tr><td colspan="10" style="color:#8a9099">加载中…</td></tr>';
+  tbody.innerHTML = '<tr><td colspan="9" style="color:#8a9099">加载中…</td></tr>';
   let d;
   try {
     d = await api('api/admin/meetings?' + currentQuery().toString());
   } catch (e) {
-    tbody.innerHTML = `<tr><td colspan="10" style="color:#e34d59">加载失败：${esc(e.message)}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="9" style="color:#e34d59">加载失败：${esc(e.message)}</td></tr>`;
     return;
   }
   st.total = d.total;
   st.pages = d.pages;
 
   if (!d.items.length) {
-    tbody.innerHTML = '<tr><td colspan="10" style="color:#8a9099">没有匹配的会议</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="9" style="color:#8a9099">没有匹配的会议</td></tr>';
   } else {
     tbody.innerHTML = d.items.map((m) => `
       <tr>
@@ -256,7 +213,6 @@ async function loadList() {
         <td>${srcBadge(m)}</td>
         <td><span class="badge ${esc(m.status)}">${esc(STATUS[m.status] || m.status)}</span></td>
         <td>${m.duration ? fmtDur(m.duration) : '—'}</td>
-        <td>${esc(m.owner_name || m.owner_uid || '—')}</td>
         <td>${fmtBytes(m.bytes)}</td>
         <td>
           <button class="btn-xs" data-act="view" data-id="${esc(m.id)}">查看</button>
@@ -1220,10 +1176,9 @@ async function loadSpeakers() {
   const loading = '<tr><td colspan="7" style="color:#8a9099">加载中…</td></tr>';
   if (tcBody) tcBody.innerHTML = loading;
   if (loBody) loBody.innerHTML = loading;
-  const owner = $('spkOwner').value.trim();
   let d;
   try {
-    d = await api('api/admin/speakers' + (owner ? '?owner=' + encodeURIComponent(owner) : ''));
+    d = await api('api/admin/speakers');
   } catch (e) {
     const err = `<tr><td colspan="7" style="color:#e34d59">加载失败：${esc(e.message)}</td></tr>`;
     if (tcBody) tcBody.innerHTML = err;
@@ -1234,10 +1189,6 @@ async function loadSpeakers() {
   const cur = (d && d.provider) === 'local' ? 'local' : 'tencent';
   const tc = all.filter((g) => (g.provider || 'tencent') === 'tencent');
   const lo = all.filter((g) => g.provider === 'local');
-  // 用户候选（筛选框仍然按人筛）
-  $('ownerList').innerHTML = ((d && d.owners) || []).map((o) =>
-    `<option value="${esc((o.name || '未知用户') + (o.uid ? ' · ' + String(o.uid).slice(-6) : ''))}"></option>`
-  ).join('');
   // 当前来源的库高亮，另一边整块置灰（不参与比对、不能操作）
   const tcOn = cur === 'tencent';
   const blkTc = $('spkBlockTc');
@@ -1604,19 +1555,6 @@ async function loadAiStats() {
       <span><b>${fmtMoney(m.cost)}</b> · ${m.calls} 次</span>
     </div>`).join('') : '<div style="color:#8a9099">暂无数据</div>';
 
-  // 最近的失败
-  const errs = d.recent_errors || [];
-  $('aiErr').innerHTML = errs.length ? errs.map((e) => {
-    const short = (e.detail || '').slice(0, 60);
-    return `
-    <div class="r">
-      <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${
-        fmtTime(e.ts)} · ${esc(e.action)}${e.title ? ' · ' + esc(e.title) : ''}</span>
-      <span style="color:var(--danger);max-width:48%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"
-        title="${esc(e.detail)}">${esc(short)}${(e.detail || '').length > 60 ? '…' : ''}</span>
-    </div>`;
-  }).join('') : '<div style="color:#8a9099">没有失败记录</div>';
-
   const p = d.pricing || {};
   $('aiPricing').textContent =
     `折算单价：录音识别 ${p.asr_hour} 元/小时 · 声纹比对 ${p.vp_kcall} 元/千次 · `
@@ -1699,14 +1637,17 @@ function provMeta(it) {
 
 async function loadAiCalls() {
   const tbody = $('aiRows');
-  tbody.innerHTML = '<tr><td colspan="9" style="color:#8a9099">加载中…</td></tr>';
+  tbody.innerHTML = '<tr><td colspan="10" style="color:#8a9099">加载中…</td></tr>';
   const q = new URLSearchParams();
   const kind = $('aiFKind').value;
   const okv = $('aiFOk').value;
+  const ownerSel = $('aiFOwner');
+  const ownerUid = ownerSel && st.admin ? ownerSel.value : '';
   const mid = $('aiFTitle') ? $('aiFTitle').value : '';
   const kw = $('aiFq').value.trim();
   if (kind) q.set('kind', kind);
   if (okv) q.set('ok', okv);
+  if (ownerUid) q.set('owner_uid', ownerUid);
   if (mid) q.set('meeting_id', mid);
   if (kw) q.set('q', kw);
   const rg = aiRangeParams();
@@ -1718,13 +1659,20 @@ async function loadAiCalls() {
   try {
     d = await api('api/admin/ai-calls?' + q.toString());
   } catch (e) {
-    tbody.innerHTML = `<tr><td colspan="9" style="color:#e34d59">加载失败：${esc(e.message)}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="10" style="color:#e34d59">加载失败：${esc(e.message)}</td></tr>`;
     return;
   }
   ai.total = d.total;
   ai.pages = d.pages;
+  if (ownerSel && st.admin) {
+    const keep = ownerSel.value;
+    ownerSel.innerHTML = '<option value="">全部用户</option>' + ((d.owners || []).map((o) =>
+      `<option value="${esc(o.uid)}">${esc(o.name || o.uid)}</option>`)).join('');
+    ownerSel.value = keep;
+    if (ownerSel.value !== keep) ownerSel.value = '';
+  }
   if (!d.items.length) {
-    tbody.innerHTML = '<tr><td colspan="9" style="color:#8a9099">没有匹配的调用记录</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="10" style="color:#8a9099">没有匹配的调用记录</td></tr>';
   } else {
     tbody.innerHTML = d.items.map((it) => {
       const pm = provMeta(it);
@@ -1737,10 +1685,13 @@ async function loadAiCalls() {
         <td title="${esc(tip)}">${
           pm ? `<img class="prov-ico" src="${pm.icon}" alt="${esc(pm.name)}" title="${esc(pm.name)}">` : ''}${
           esc(it.model || '—')}</td>
-        <td class="title" title="${esc(it.title || it.meeting_id)}">${
-          it.meeting_id
-            ? `<span style="cursor:pointer;color:var(--primary)" data-go="${esc(it.meeting_id)}">${esc(it.title || it.meeting_id.slice(0, 8))}</span>`
-            : `<span style="color:#8a9099">${esc(it.title || '—')}</span>`}</td>
+        <td>${esc(it.owner_name || it.owner_uid || '—')}</td>
+        <td class="title" title="${esc(it.meeting_deleted ? '会议已被删除' : (it.title || it.meeting_id))}">${
+          it.meeting_deleted
+            ? '<span style="color:var(--danger)">已删除会议</span>'
+            : (it.meeting_id
+              ? `<span style="cursor:pointer;color:var(--primary)" data-go="${esc(it.meeting_id)}">${esc(it.title || it.meeting_id.slice(0, 8))}</span>`
+              : `<span style="color:#8a9099">${esc(it.title || '—')}</span>`)}</td>
         <td>${it.ms ? (it.ms < 1000 ? it.ms + ' ms' : (it.ms / 1000).toFixed(1) + ' s') : '—'}</td>
         <td>${fmtUsage(it)}</td>
         <td>${fmtMoney(it.cost)}</td>
@@ -1764,6 +1715,7 @@ $('aiDays').onchange = () => { ai.page = 1; loadAiStats(); };
 $('aiSearch').onclick = () => { ai.page = 1; loadAiCalls(); };
 $('aiFKind').onchange = () => { ai.page = 1; loadAiCalls(); };
 $('aiFOk').onchange = () => { ai.page = 1; loadAiCalls(); };
+if ($('aiFOwner')) $('aiFOwner').onchange = () => { ai.page = 1; loadAiCalls(); };
 $('aiFTitle').onchange = () => { ai.page = 1; loadAiCalls(); };
 $('aiFq').addEventListener('keydown', (ev) => {
   if (ev.key === 'Enter') { ai.page = 1; loadAiCalls(); }
@@ -2173,7 +2125,7 @@ document.querySelectorAll('.tab').forEach((btn) => {
 $('fSearch').onclick = () => { st.page = 1; loadList(); };
 $('fReset').onclick = () => {
   ['fq', 'fProject', 'fFrom', 'fTo'].forEach((id) => { $(id).value = ''; });
-  ['fOwner', 'fLevel', 'fStatus', 'fSource'].forEach((id) => { $(id).value = ''; });
+  ['fLevel', 'fStatus', 'fSource'].forEach((id) => { $(id).value = ''; });
   st.page = 1;
   loadList();
 };
@@ -2183,7 +2135,6 @@ $('fq').addEventListener('keydown', (ev) => {
 $('fProject').addEventListener('keydown', (ev) => {
   if (ev.key === 'Enter') { st.page = 1; loadList(); }
 });
-$('fOwner').onchange = () => { st.page = 1; loadList(); };
 $('fLevel').onchange = () => { st.page = 1; loadList(); };
 $('fStatus').onchange = () => { st.page = 1; loadList(); };
 $('fSource').onchange = () => { st.page = 1; loadList(); };
@@ -2212,9 +2163,7 @@ function applyUserRole() {
   if (cfgNote) cfgNote.classList.remove('hidden');
   hide($('cfgHeroNote'));        // 只读时不再提示「保存后生效 / 写入路径」
   hide(document.querySelector('.tab[data-tab="logs"]'));
-  hide($('fOwner'));            // 历史记录：不能按其他用户筛选
-  hide($('ownerBarsBox'));      // 概览：用户分布对个人无意义
-  hide($('spkOwner'));          // 声纹库：只看到自己的，无需按用户筛选
+  hide($('aiFOwner'));          // 调用明细：普通用户只看到自己发起的调用，无需按用户筛选
   hide($('spkProbe'));          // 声纹服务检测是全局诊断，仍由管理员操作
   hide($('spkMigrate'));        // 旧声纹迁移是全局维护操作
   // 腾讯会议：普通用户连接的是自己的账号，授权 / 同步 / 断开 / 回溯都可用；

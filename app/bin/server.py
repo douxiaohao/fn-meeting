@@ -3389,21 +3389,30 @@ def vp_groups_for_owner(owner_uid: str) -> list[str]:
     return groups[:3]
 
 
-def voiceprint_identify(group: str, wav: Path) -> tuple[str, float, str]:
+def voiceprint_identify(group: str, wav: Path,
+                        owner_uid: str = "") -> tuple[str, float, str]:
     """组内 1:N 检索，返回得分最高的 (SpeakerNick, Score, VoicePrintId)；没结果给 ("", 0, "")。
 
     带上 VoicePrintId 是为了回答「这次是拿哪一份模版认出来的」——声纹库的模版行要显示
     「最后会议 + 当时相似度」，会议追溯也要按模版精确列出用过它的会议。
+    owner_uid 非空时严格限定只比对这个人自己名下的声纹（旧项目组里可能混着别人的模版）。
     """
     if vp_provider() == "local":
         t0 = time.time()
         q = _emb_floats(local_sv_embed(wav))
         with db_connect() as conn:
-            rows = conn.execute(
-                "SELECT name, voiceprint_id, embedding FROM voiceprints"
-                " WHERE group_id=? AND provider='local'"
-                "   AND embedding IS NOT NULL AND length(embedding)>0",
-                (group,)).fetchall()
+            if owner_uid:
+                rows = conn.execute(
+                    "SELECT name, voiceprint_id, embedding FROM voiceprints"
+                    " WHERE group_id=? AND provider='local' AND owner_uid=?"
+                    "   AND embedding IS NOT NULL AND length(embedding)>0",
+                    (group, owner_uid)).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT name, voiceprint_id, embedding FROM voiceprints"
+                    " WHERE group_id=? AND provider='local'"
+                    "   AND embedding IS NOT NULL AND length(embedding)>0",
+                    (group,)).fetchall()
         best_name, best_score, best_vpid = "", 0.0, ""
         for r in rows:
             v = _emb_floats(r["embedding"])
@@ -3426,15 +3435,26 @@ def voiceprint_identify(group: str, wav: Path) -> tuple[str, float, str]:
         "GroupId": group, "TopN": 5,
     })
     tops = ((resp.get("Data") or {}).get("VerifyTops")) or []
+    allowed: set[str] = set()
+    if owner_uid:
+        # 腾讯云端检索只认组，旧组里可能混有别人名下的声纹：按本地台账再过滤一次
+        with db_connect() as conn:
+            allowed = {str(r["voiceprint_id"] or "") for r in conn.execute(
+                "SELECT voiceprint_id FROM voiceprints"
+                " WHERE owner_uid=? AND provider='tencent' AND voiceprint_id<>''",
+                (owner_uid,)).fetchall()}
     best_name, best_score, best_vpid = "", 0.0, ""
     for t in tops:
         try:
             score = float(t.get("Score") or 0)
         except (TypeError, ValueError):
             continue
+        vpid = str(t.get("VoicePrintId") or "")
+        if owner_uid and vpid not in allowed:
+            continue
         if score > best_score:
             best_name = str(t.get("SpeakerId") or "")
-            best_vpid = str(t.get("VoicePrintId") or "")
+            best_vpid = vpid
             best_score = score
     return best_name, best_score, best_vpid
 
@@ -3489,7 +3509,7 @@ def auto_identify_speakers(meeting_id: str, audio_path: Path, owner_uid: str,
                 retry_span = False
                 for gid in groups:
                     try:
-                        name, score, vpid = voiceprint_identify(gid, wav)
+                        name, score, vpid = voiceprint_identify(gid, wav, owner_uid)
                     except Exception as e:  # noqa: BLE001
                         err = str(e)
                         debug["calls"] = debug.get("calls", 0) + 1
@@ -5600,8 +5620,9 @@ class Handler(BaseHTTPRequestHandler):
     def _admin_overview(self):
         uid, _, admin = self._identity()
         now = int(time.time())
-        mw = "" if admin else " WHERE (owner_uid=? OR owner_uid='')"
-        ma = [] if admin else [uid]
+        # 历史记录页与首页口径一致：所有角色（含管理员）都只统计本人的记录
+        mw = " WHERE (owner_uid=? OR owner_uid='')"
+        ma = [uid]
         with db_connect() as conn:
             total = conn.execute("SELECT COUNT(*) c FROM meetings" + mw, ma).fetchone()["c"]
             by_status = {r["status"]: r["c"] for r in conn.execute(
@@ -5617,50 +5638,33 @@ class Handler(BaseHTTPRequestHandler):
                 + " GROUP BY project ORDER BY c DESC LIMIT 30", ma)]
             daily = [dict(r) for r in conn.execute(
                 "SELECT date(created_at,'unixepoch','localtime') d, COUNT(*) c FROM meetings"
-                " WHERE created_at >= ?" + ("" if admin else " AND (owner_uid=? OR owner_uid='')")
-                + " GROUP BY d ORDER BY d", [now - 29 * 86400] + ([] if admin else [uid]))]
+                " WHERE created_at >= ? AND (owner_uid=? OR owner_uid='')"
+                " GROUP BY d ORDER BY d", [now - 29 * 86400, uid])]
             by_source = {}
             for r in conn.execute(
                     "SELECT source, COUNT(*) c FROM meetings" + mw + " GROUP BY source", ma):
                 by_source[norm_source(r["source"])] = r["c"]
             # 多模版后要区分「多少条声纹模版」和「多少个人」
-            vw = "" if admin else " AND owner_uid=?"
-            va = [] if admin else [uid]
             vp_enrolled = conn.execute(
-                "SELECT COUNT(*) c FROM voiceprints WHERE enrolled_at>0" + vw, va).fetchone()["c"]
+                "SELECT COUNT(*) c FROM voiceprints WHERE enrolled_at>0 AND owner_uid=?",
+                (uid,)).fetchone()["c"]
             spk_names = conn.execute(
-                "SELECT COUNT(DISTINCT owner_uid || '|' || name) c FROM voiceprints WHERE 1=1"
-                + vw, va).fetchone()["c"]
+                "SELECT COUNT(DISTINCT name) c FROM voiceprints WHERE owner_uid=?",
+                (uid,)).fetchone()["c"]
         files, media_bytes, db_bytes = 0, 0, 0
-        if admin:
+        # 只统计自己会议关联的录音文件；库体积是全局信息，不下发
+        with db_connect() as conn:
+            arows = conn.execute(
+                "SELECT audio_file FROM meetings"
+                " WHERE audio_file<>'' AND (owner_uid=? OR owner_uid='')", (uid,)).fetchall()
+        for r in arows:
             try:
-                for p in UPLOAD_DIR.iterdir():
-                    if p.is_file():
-                        files += 1
-                        try:
-                            media_bytes += p.stat().st_size
-                        except OSError:
-                            pass
+                fp = UPLOAD_DIR / r["audio_file"]
+                if fp.is_file():
+                    files += 1
+                    media_bytes += fp.stat().st_size
             except OSError:
                 pass
-            try:
-                db_bytes = DB_PATH.stat().st_size
-            except OSError:
-                pass
-        else:
-            # 普通用户只统计自己会议关联的录音文件；库体积是全局信息，不下发
-            with db_connect() as conn:
-                arows = conn.execute(
-                    "SELECT audio_file FROM meetings"
-                    " WHERE audio_file<>'' AND (owner_uid=? OR owner_uid='')", (uid,)).fetchall()
-            for r in arows:
-                try:
-                    fp = UPLOAD_DIR / r["audio_file"]
-                    if fp.is_file():
-                        files += 1
-                        media_bytes += fp.stat().st_size
-                except OSError:
-                    pass
         return self._send_json({
             "total": total,
             "by_status": by_status,
@@ -5686,19 +5690,16 @@ class Handler(BaseHTTPRequestHandler):
             return str((query.get(key) or [default])[0] or "").strip()
 
         conds, args = [], []
-        if not admin:
-            # 普通用户只看自己的会议；无归属的历史记录与首页口径一致，也可查看
-            conds.append("(owner_uid=? OR owner_uid='')")
-            args.append(uid)
+        # 所有角色（含管理员）都只看自己的会议；无归属的历史记录与首页口径一致，也可查看
+        conds.append("(owner_uid=? OR owner_uid='')")
+        args.append(uid)
         kw_raw = one("q")
         if kw_raw:
             kw = f"%{kw_raw}%"
             conds.append("(title LIKE ? OR project LIKE ? OR owner_name LIKE ? "
                          "OR transcript LIKE ? OR report LIKE ?)")
             args += [kw] * 5
-        for key in ("project", "level", "status", "owner_uid", "source"):
-            if key == "owner_uid" and not admin:
-                continue
+        for key in ("project", "level", "status", "source"):
             val = one(key)
             if val:
                 conds.append(f"{key}=?")
@@ -5762,8 +5763,8 @@ class Handler(BaseHTTPRequestHandler):
         「引用次数」按会议说话人里出现过这个名字统计（自动命中与人工命名都算）。
         """
         uid, _, admin = self._identity()
-        owner = str((query.get("owner") or [""])[0] or "").strip()
-        scope_sql, scope_args = ("", []) if admin else (" WHERE owner_uid=?", [uid])
+        # 所有角色（含管理员）只看自己名下的声纹库
+        scope_sql, scope_args = " WHERE owner_uid=?", [uid]
         with db_connect() as conn:
             rows = [dict(r) for r in conn.execute(
                 "SELECT id, owner_uid, name, project, group_id, voiceprint_id, provider,"
@@ -5829,12 +5830,7 @@ class Handler(BaseHTTPRequestHandler):
                                  if mid else None)
 
         items = list(groups.values())
-        if owner and admin:
-            like = owner.lower()
-            items = [g for g in items
-                     if like in (g["owner_uid"] or "").lower()
-                     or like in (g["owner_name"] or "").lower()]
-        items.sort(key=lambda g: (g["owner_uid"], g["updated_at"]), reverse=True)
+        items.sort(key=lambda g: g["updated_at"], reverse=True)
         owners = sorted({(g["owner_uid"], g["owner_name"]) for g in items},
                         key=lambda x: x[1] or x[0])
         return self._send_json({
@@ -5855,8 +5851,8 @@ class Handler(BaseHTTPRequestHandler):
         owner = str((query.get("owner_uid") or [""])[0] or "").strip()
         name = str((query.get("name") or [""])[0] or "").strip()
         vp_id = str((query.get("vp_id") or [""])[0] or "").strip()
-        if not admin:
-            owner = uid
+        # 所有角色（含管理员）只能追溯自己声纹库里的姓名/模版，且只返回自己的会议
+        owner = uid
         if not name and not vp_id:
             return self._send_json({"detail": "缺少 name 或 vp_id"}, 400)
 
@@ -5880,14 +5876,13 @@ class Handler(BaseHTTPRequestHandler):
         items: list[dict] = []
         with db_connect() as conn:
             if vp_id:
-                if not admin:
-                    own = conn.execute(
-                        "SELECT 1 FROM voiceprints WHERE owner_uid=? AND voiceprint_id=?"
-                        " LIMIT 1", (uid, vp_id)).fetchone()
-                    if not own:
-                        return self._send_json({"detail": "无权查看该声纹"}, 403)
-                extra = "" if admin else " AND (m.owner_uid=? OR m.owner_uid='')"
-                xargs = [vp_id] if admin else [vp_id, uid]
+                own = conn.execute(
+                    "SELECT 1 FROM voiceprints WHERE owner_uid=? AND voiceprint_id=?"
+                    " LIMIT 1", (uid, vp_id)).fetchone()
+                if not own:
+                    return self._send_json({"detail": "无权查看该声纹"}, 403)
+                extra = " AND (m.owner_uid=? OR m.owner_uid='')"
+                xargs = [vp_id, uid]
                 rows = conn.execute(
                     "SELECT m.id, m.title, m.project, m.level, m.created_at, m.duration,"
                     " m.audio_file, m.source, m.status, m.owner_uid, m.owner_name,"
@@ -6164,10 +6159,13 @@ class Handler(BaseHTTPRequestHandler):
                 " COALESCE(SUM(cost),0) cost FROM ai_calls WHERE ts>=?" + ow +
                 " GROUP BY d, kind ORDER BY d", [since] + oarg)]
             top = [dict(r) for r in conn.execute(
-                "SELECT meeting_id, MAX(title) title, COUNT(*) calls,"
-                " COALESCE(SUM(cost),0) cost, MAX(ts) last_ts FROM ai_calls"
-                " WHERE ts>=? AND meeting_id<>''" + ow + " GROUP BY meeting_id"
-                " ORDER BY cost DESC, calls DESC LIMIT 8", [since] + oarg)]
+                "SELECT a.meeting_id, COALESCE(NULLIF(TRIM(m.title), ''), '未命名会议') title,"
+                " COUNT(*) calls, COALESCE(SUM(a.cost),0) cost, MAX(a.ts) last_ts"
+                " FROM ai_calls a JOIN meetings m ON m.id=a.meeting_id"
+                " WHERE a.ts>=? AND a.meeting_id<>''"
+                + ("" if admin else " AND a.owner_uid=?")
+                + " GROUP BY a.meeting_id ORDER BY cost DESC, calls DESC LIMIT 8",
+                [since] + oarg)]
             errors = [dict(r) for r in conn.execute(
                 "SELECT ts, kind, action, model, title, meeting_id, detail FROM ai_calls"
                 " WHERE ok=0" + ow + " ORDER BY ts DESC LIMIT 5", oarg)]
@@ -6198,8 +6196,8 @@ class Handler(BaseHTTPRequestHandler):
         })
 
     def _admin_ai_calls(self, query: dict):
-        """调用明细（分页 + 筛选）。普通用户只看自己发起的调用。"""
-        uid, _, admin = self._identity()
+        """调用明细（分页 + 筛选）。普通用户只看自己发起的调用；管理员可按用户筛选。"""
+        uid, me_name, admin = self._identity()
 
         def one(key: str, default: str = "") -> str:
             return str((query.get(key) or [default])[0] or "").strip()
@@ -6255,6 +6253,10 @@ class Handler(BaseHTTPRequestHandler):
         if mid:
             conds.append("a.meeting_id=?")
             args.append(mid)
+        owner_filter = one("owner_uid")
+        if owner_filter and admin:
+            conds.append("a.owner_uid=?")
+            args.append(owner_filter)
         if not admin:
             conds.append("a.owner_uid=?")
             args.append(uid)
@@ -6280,10 +6282,39 @@ class Handler(BaseHTTPRequestHandler):
                 args).fetchone()
             rows = conn.execute(
                 "SELECT a.id, a.ts, a.kind, a.action, a.provider, a.model, a.meeting_id,"
+                " CASE WHEN a.meeting_id<>'' AND m.id IS NULL THEN 1 ELSE 0 END AS meeting_deleted,"
                 " COALESCE(NULLIF(m.title,''), a.title) AS title, a.owner_uid, a.ok, a.ms,"
                 " a.amount, a.unit, a.in_tokens, a.out_tokens, a.cost, a.detail" + frm + where
                 + " ORDER BY a.ts DESC, a.id DESC LIMIT ? OFFSET ?",
                 args + [size, (page - 1) * size]).fetchall()
+            name_rows = conn.execute(
+                "SELECT owner_uid, MAX(owner_name) nm FROM meetings"
+                " WHERE owner_uid<>'' GROUP BY owner_uid").fetchall()
+            if admin:
+                own_rows = conn.execute(
+                    "SELECT DISTINCT owner_uid FROM ai_calls"
+                    " WHERE owner_uid<>'' ORDER BY owner_uid").fetchall()
+            else:
+                own_rows = [{"owner_uid": uid}] if uid else []
+        name_map = {str(r["owner_uid"]): str(r["nm"] or "") for r in name_rows}
+        for k, v in _tmeet_users().items():
+            if v and not name_map.get(k):
+                name_map[k] = v
+        if uid and me_name:
+            name_map.setdefault(uid, me_name)
+        items = []
+        for r in rows:
+            d = dict(r)
+            d["meeting_deleted"] = bool(d.pop("meeting_deleted", 0))
+            ou = str(d.get("owner_uid") or "")
+            d["owner_name"] = name_map.get(ou, "") or ou
+            items.append(d)
+        owners = []
+        for r in own_rows:
+            ou = str(r["owner_uid"] or "")
+            if ou:
+                owners.append({"uid": ou, "name": name_map.get(ou, "") or ou})
+        owners.sort(key=lambda x: (x["name"], x["uid"]))
         return self._send_json({
             "total": total,
             "page": page,
@@ -6293,7 +6324,8 @@ class Handler(BaseHTTPRequestHandler):
             "ts_from": ts_from,
             "ts_to": ts_to,
             "kind_labels": self.AI_KIND_LABEL,
-            "items": [dict(r) for r in rows],
+            "items": items,
+            "owners": owners,
         })
 
     def _admin_ai_call_titles(self):
@@ -6421,9 +6453,8 @@ class Handler(BaseHTTPRequestHandler):
             vp_id = 0
         if not vp_id and not name:
             return self._send_json({"detail": "缺少 id 或姓名"}, 400)
-        if not admin:
-            # 普通用户只能删除自己声纹库里的记录（忽略传入的 owner_uid）
-            owner_uid = uid
+        # 所有角色（含管理员）只能操作自己声纹库里的记录（忽略传入的 owner_uid）
+        owner_uid = uid
 
         with db_connect() as conn:
             if vp_id:
@@ -6450,7 +6481,7 @@ class Handler(BaseHTTPRequestHandler):
                     " WHERE owner_uid='' AND name=?", (name,)).fetchall()
         if not rows:
             return self._send_json({"detail": "记录不存在"}, 404)
-        if not admin and any(str(r["owner_uid"] or "") != uid for r in rows):
+        if any(str(r["owner_uid"] or "") != uid for r in rows):
             return self._send_json({"detail": "无权删除该声纹"}, 403)
 
         cloud_err = ""
