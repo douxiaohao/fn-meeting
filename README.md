@@ -775,7 +775,7 @@ workbuddy-relay/             # WorkBuddy 桌面端中继：LLM / ASR / 积分
 
 ## 更新日志
 
-完整逐版本 changelog 见 [`manifest`](manifest) 的 `changelog` 字段（1.0.0 → 1.16.5）。主要里程碑：
+完整逐版本 changelog 已归档到 [`CHANGELOG.md`](CHANGELOG.md)（1.0.0 → 1.16.5）；`manifest` 中只保留最近几个版本用于应用商店展示。主要里程碑：
 
 | 版本 | 里程碑 |
 | --- | --- |
