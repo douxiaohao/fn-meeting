@@ -1637,7 +1637,10 @@ function provMeta(it) {
 
 async function loadAiCalls() {
   const tbody = $('aiRows');
-  tbody.innerHTML = '<tr><td colspan="10" style="color:#8a9099">加载中…</td></tr>';
+  // 用户列只给管理员看；普通用户只看到自己的调用，不需要这一列
+  const showOwner = !!st.admin;
+  const cols = showOwner ? 10 : 9;
+  tbody.innerHTML = `<tr><td colspan="${cols}" style="color:#8a9099">加载中…</td></tr>`;
   const q = new URLSearchParams();
   const kind = $('aiFKind').value;
   const okv = $('aiFOk').value;
@@ -1659,7 +1662,9 @@ async function loadAiCalls() {
   try {
     d = await api('api/admin/ai-calls?' + q.toString());
   } catch (e) {
-    tbody.innerHTML = `<tr><td colspan="10" style="color:#e34d59">加载失败：${esc(e.message)}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="${cols}" style="color:#e34d59">加载失败：${esc(e.message)}</td></tr>`;
+    const sumErr = $('aiSumNote');
+    if (sumErr) sumErr.textContent = '费用合计加载失败';
     return;
   }
   ai.total = d.total;
@@ -1672,7 +1677,7 @@ async function loadAiCalls() {
     if (ownerSel.value !== keep) ownerSel.value = '';
   }
   if (!d.items.length) {
-    tbody.innerHTML = '<tr><td colspan="10" style="color:#8a9099">没有匹配的调用记录</td></tr>';
+    tbody.innerHTML = `<tr><td colspan="${cols}" style="color:#8a9099">没有匹配的调用记录</td></tr>`;
   } else {
     tbody.innerHTML = d.items.map((it) => {
       const pm = provMeta(it);
@@ -1685,7 +1690,7 @@ async function loadAiCalls() {
         <td title="${esc(tip)}">${
           pm ? `<img class="prov-ico" src="${pm.icon}" alt="${esc(pm.name)}" title="${esc(pm.name)}">` : ''}${
           esc(it.model || '—')}</td>
-        <td>${esc(it.owner_name || it.owner_uid || '—')}</td>
+        ${showOwner ? `<td>${esc(it.owner_name || it.owner_uid || '—')}</td>` : ''}
         <td class="title" title="${esc(it.meeting_deleted ? '会议已被删除' : (it.title || it.meeting_id))}">${
           it.meeting_deleted
             ? '<span style="color:var(--danger)">已删除会议</span>'
@@ -1703,8 +1708,15 @@ async function loadAiCalls() {
       </tr>`;
     }).join('');
   }
+  // 当前查询条件下的总费用（后端按同一组筛选条件对全部匹配记录求和，不只是当前页）
+  const sumNote = $('aiSumNote');
+  if (sumNote) {
+    sumNote.innerHTML = d.total
+      ? `当前查询结果：共 <b>${d.total}</b> 条调用 · 费用合计 <b>${fmtMoney(d.cost, false)}</b>`
+      : (rg.from !== null || rg.to !== null ? '该时间段内没有调用记录，费用合计 ¥0' : '当前查询结果：0 条调用 · 费用合计 ¥0');
+  }
   $('aiPagerInfo').textContent = d.total
-    ? `共 ${d.total} 条 · 第 ${d.page}/${d.pages} 页 · 合计 ${fmtMoney(d.cost)}`
+    ? `共 ${d.total} 条 · 第 ${d.page}/${d.pages} 页`
     : (rg.from !== null || rg.to !== null ? '该时间段内没有调用记录' : '共 0 条');
   $('aiPrev').disabled = d.page <= 1;
   $('aiNext').disabled = d.page >= d.pages;
@@ -1748,6 +1760,16 @@ $('aiFFrom').onchange = $('aiFTo').onchange = () => {
   ai.page = 1;
   loadAiCalls();
 };
+
+/* 调用明细时间条件默认「本月」：本月 1 日 00:00 到现在 */
+function aiSetMonthRange() {
+  const now = new Date();
+  const first = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0);
+  $('aiFFrom').value = aiInputOf(Math.floor(first.getTime() / 1000));
+  $('aiFTo').value = aiInputOf(Math.floor(now.getTime() / 1000));
+  $('aiFRange').value = 'month';
+}
+aiSetMonthRange();
 
 $('aiFClear').onclick = () => {
   $('aiFFrom').value = '';
@@ -2164,6 +2186,7 @@ function applyUserRole() {
   hide($('cfgHeroNote'));        // 只读时不再提示「保存后生效 / 写入路径」
   hide(document.querySelector('.tab[data-tab="logs"]'));
   hide($('aiFOwner'));          // 调用明细：普通用户只看到自己发起的调用，无需按用户筛选
+  hide($('aiOwnerTh'));         // 调用明细的「用户」列也只给管理员看
   hide($('spkProbe'));          // 声纹服务检测是全局诊断，仍由管理员操作
   hide($('spkMigrate'));        // 旧声纹迁移是全局维护操作
   // 腾讯会议：普通用户连接的是自己的账号，授权 / 同步 / 断开 / 回溯都可用；

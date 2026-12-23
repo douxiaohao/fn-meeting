@@ -2701,6 +2701,87 @@ def kv_set(key: str, value: str) -> None:
         print(f"[kv] set {key} failed: {e}", flush=True)
 
 
+# ---------------- 用户显示名注册表 ----------------
+# 网关注入 X-Trim-Userid 是数字账号（如 1002），X-Trim-Username 才是登录名（如 wuxuefeng）。
+# 老数据里 meetings.owner_name 可能为空，直接展示 owner_uid 会变成一串数字；
+# 这里把每次请求认到的 uid -> 显示名记下来（kv: user_names），后台展示/筛选统一走这里。
+
+_USER_NAMES_LOCK = threading.RLock()
+_USER_NAMES_CACHE: dict[str, str] | None = None
+
+
+def _valid_user_name(uid: str, name: str) -> bool:
+    name = str(name or "").strip()
+    uid = str(uid or "").strip()
+    if not name or not uid or uid in ("unknown", "local"):
+        return False
+    return name not in ("未识别用户", "本地调试") and name != ("用户" + uid)
+
+
+def _user_names() -> dict[str, str]:
+    global _USER_NAMES_CACHE
+    with _USER_NAMES_LOCK:
+        if _USER_NAMES_CACHE is None:
+            d: dict[str, str] = {}
+            try:
+                raw = kv_get("user_names", "")
+                obj = json.loads(raw) if raw else {}
+                if isinstance(obj, dict):
+                    for k, v in obj.items():
+                        if k and v:
+                            d[str(k)] = str(v)
+            except Exception:  # noqa: BLE001
+                d = {}
+            _USER_NAMES_CACHE = d
+        return dict(_USER_NAMES_CACHE)
+
+
+def _remember_user_name(uid: str, name: str) -> None:
+    """记下 uid -> 登录名；首次见到或改名时落库，并顺手补齐该用户历史会议的空 owner_name。"""
+    global _USER_NAMES_CACHE
+    uid = str(uid or "").strip()
+    name = str(name or "").strip()
+    if not _valid_user_name(uid, name):
+        return
+    with _USER_NAMES_LOCK:
+        d = _user_names()
+        if d.get(uid) == name:
+            return
+        d[uid] = name
+        _USER_NAMES_CACHE = d
+        kv_set("user_names", json.dumps(d, ensure_ascii=False))
+    try:
+        with db_connect() as conn:
+            conn.execute(
+                "UPDATE meetings SET owner_name=? WHERE owner_uid=? AND owner_name=''",
+                (name, uid))
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _known_user_names() -> dict[str, str]:
+    """uid -> 显示名。优先级：登录名注册表 > 腾讯会议昵称 > 会议里留的 owner_name。"""
+    names: dict[str, str] = {}
+    try:
+        with db_connect() as conn:
+            for r in conn.execute(
+                    "SELECT owner_uid, MAX(owner_name) nm FROM meetings"
+                    " WHERE owner_uid<>'' GROUP BY owner_uid"):
+                ou = str(r["owner_uid"] or "")
+                nm = str(r["nm"] or "").strip()
+                if ou and nm and nm != ou and nm != ("用户" + ou):
+                    names[ou] = nm
+    except Exception:  # noqa: BLE001
+        pass
+    for k, v in _tmeet_users().items():
+        if k and v:
+            names[str(k)] = str(v)
+    for k, v in _user_names().items():
+        if k and v:
+            names[str(k)] = str(v)
+    return names
+
+
 # ---------------- AI 调用记账 ----------------
 # 每次真实的外部 AI 调用（录音识别 / 声纹 / 大模型纪要）写一条 ai_calls 流水，
 # 管理后台据此算调用量、失败率、耗时和费用估算。记账失败绝不影响主流程。
@@ -5254,6 +5335,7 @@ class Handler(BaseHTTPRequestHandler):
         name = unquote(self.headers.get("X-Trim-Username", "").strip())
         is_admin = self.headers.get("X-Trim-Isadmin", "").strip().lower() in ("1", "true", "yes")
         if uid:
+            _remember_user_name(uid, name)
             return uid, name or ("用户" + uid), is_admin
         # 统一网关走 Unix Socket：没有身份头就是没登录，绝不当成本地管理员
         ca = self.client_address
@@ -5772,10 +5854,7 @@ class Handler(BaseHTTPRequestHandler):
                 + scope_sql +
                 " ORDER BY provider, owner_uid, name, enrolled_at DESC, id DESC LIMIT 2000",
                 scope_args).fetchall()]
-            owner_names: dict[str, str] = {}
-            for r in conn.execute(
-                    "SELECT owner_uid, MAX(owner_name) nm FROM meetings GROUP BY owner_uid"):
-                owner_names[r["owner_uid"] or ""] = r["nm"] or ""
+            owner_names = _known_user_names()
 
         usage = speaker_usage()
         # 每份模版最后一次被自动命中的会议 + 当时相似度（1.9.0 起才有流水）
@@ -6099,7 +6178,7 @@ class Handler(BaseHTTPRequestHandler):
                 "SELECT t.*" + w + " ORDER BY t.synced_at DESC LIMIT ? OFFSET ?",
                 (uid, uid, size, (page - 1) * size)).fetchall()
         items = []
-        names = _tmeet_users()
+        names = _known_user_names()
         for r in rows:
             d = dict(r)
             d["start_date"] = (time.strftime("%Y-%m-%d %H:%M", time.localtime(d["start_ts"]))
@@ -6287,21 +6366,16 @@ class Handler(BaseHTTPRequestHandler):
                 " a.amount, a.unit, a.in_tokens, a.out_tokens, a.cost, a.detail" + frm + where
                 + " ORDER BY a.ts DESC, a.id DESC LIMIT ? OFFSET ?",
                 args + [size, (page - 1) * size]).fetchall()
-            name_rows = conn.execute(
-                "SELECT owner_uid, MAX(owner_name) nm FROM meetings"
-                " WHERE owner_uid<>'' GROUP BY owner_uid").fetchall()
             if admin:
                 own_rows = conn.execute(
                     "SELECT DISTINCT owner_uid FROM ai_calls"
                     " WHERE owner_uid<>'' ORDER BY owner_uid").fetchall()
             else:
                 own_rows = [{"owner_uid": uid}] if uid else []
-        name_map = {str(r["owner_uid"]): str(r["nm"] or "") for r in name_rows}
-        for k, v in _tmeet_users().items():
-            if v and not name_map.get(k):
-                name_map[k] = v
-        if uid and me_name:
-            name_map.setdefault(uid, me_name)
+        # 显示名优先取登录名注册表（uid 1002 -> wuxuefeng），避免老数据回退成一串数字
+        name_map = _known_user_names()
+        if uid and me_name and _valid_user_name(uid, me_name):
+            name_map[uid] = me_name
         items = []
         for r in rows:
             d = dict(r)

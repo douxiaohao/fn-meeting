@@ -573,22 +573,25 @@
             <div class="s" id="aiFailSub"></div></div>
         </div>
 
-        <div class="split" style="margin-top:18px">
-          <div>
-            <h3>按能力分布</h3>
-            <div id="aiKindBars" class="mini"></div>
+        <!-- 按能力分布 / 按动作分布 / 每日调用趋势 / 费用最高的会议：暂时隐藏，代码保留方便以后恢复 -->
+        <div id="aiCharts" class="hidden">
+          <div class="split" style="margin-top:18px">
+            <div>
+              <h3>按能力分布</h3>
+              <div id="aiKindBars" class="mini"></div>
+            </div>
+            <div>
+              <h3>按动作分布</h3>
+              <div id="aiActBars" class="mini"></div>
+            </div>
           </div>
-          <div>
-            <h3>按动作分布</h3>
-            <div id="aiActBars" class="mini"></div>
-          </div>
+
+          <h3>每日调用趋势</h3>
+          <div class="trend" id="aiTrend"></div>
+
+          <h3>费用最高的会议</h3>
+          <div id="aiTop" class="mini"></div>
         </div>
-
-        <h3>每日调用趋势</h3>
-        <div class="trend" id="aiTrend"></div>
-
-        <h3>费用最高的会议</h3>
-        <div id="aiTop" class="mini"></div>
 
 
         <div class="note" id="aiPricing" style="margin-top:16px"></div>
@@ -628,11 +631,12 @@
           <input id="aiFq" class="grow" placeholder="搜索会议标题 / 动作 / 模型 / 错误">
           <button class="btn primary" id="aiSearch">查询</button>
         </div>
+        <div class="note" id="aiSumNote" style="margin:10px 0 0">–</div>
         <div class="tablewrap">
           <table class="grid">
             <thead>
               <tr>
-                <th>时间</th><th>能力</th><th>动作</th><th>模型</th><th>用户</th><th>会议</th>
+                <th>时间</th><th>能力</th><th>动作</th><th>模型</th><th id="aiOwnerTh">用户</th><th>会议</th>
                 <th>耗时</th><th>用量</th><th>费用</th><th>状态</th>
               </tr>
             </thead>
