@@ -12,7 +12,7 @@ const STATUS = {
   done: '已完成', failed: '失败', recording: '录音中',
 };
 
-const st = { page: 1, size: 20, pages: 1, total: 0, overview: null, loaded: {} };
+const st = { page: 1, size: 20, pages: 1, total: 0, overview: null, loaded: {}, admin: false };
 
 /* ---------- 工具 ---------- */
 
@@ -129,7 +129,8 @@ async function loadOverview() {
   $('stDurSub').textContent = d.total ? `平均 ${fmtDur(d.duration / d.total)}` : '暂无录音';
 
   $('stStore').textContent = fmtBytes(d.media_bytes);
-  $('stStoreSub').textContent = `${d.files} 个文件 · 库 ${fmtBytes(d.db_bytes)}`;
+  $('stStoreSub').textContent = `${d.files} 个文件`
+    + (d.db_bytes ? ` · 库 ${fmtBytes(d.db_bytes)}` : '');
 
   $('stVp').textContent = d.voiceprints;
   $('stVpSub').textContent = `共 ${d.speaker_names} 个人`;
@@ -216,7 +217,7 @@ function currentQuery() {
   const q = new URLSearchParams();
   const pairs = [
     ['q', $('fq').value.trim()],
-    ['owner_uid', $('fOwner').value.trim()],
+    ['owner_uid', st.admin ? $('fOwner').value.trim() : ''],
     ['project', $('fProject').value.trim()],
     ['level', $('fLevel').value],
     ['status', $('fStatus').value],
@@ -1605,7 +1606,7 @@ async function loadAiStats() {
   $('aiPricing').textContent =
     `折算单价：录音识别 ${p.asr_hour} 元/小时 · 声纹比对 ${p.vp_kcall} 元/千次 · `
     + `纪要输入 ${p.llm_in} 元/百万 token · 输出 ${p.llm_out} 元/百万 token。`
-    + '单价可在「参数配置」里调整。';
+    + (st.admin ? '单价可在「参数配置」里调整。' : '单价按系统配置折算。');
 }
 
 /* 调用明细的「会议标题」下拉：系统内所有会议，按创建时间倒序 */
@@ -1817,6 +1818,24 @@ async function loadTmeet() {
     s = await api('api/tmeet/status');
   } catch (e) {
     $('tmStats').innerHTML = tmStat('连接状态', '读取失败', e.message, true);
+    return;
+  }
+  if (s.readonly || !st.admin) {
+    // 普通用户：只读概况，不暴露腾讯会议账号 / 令牌细节
+    const cards = [];
+    if (!s.installed) {
+      cards.push(tmStat('连接状态', '组件缺失', '安装包里没有 app/bin/tmeet', true));
+    } else if (!s.logged_in) {
+      cards.push(tmStat('连接状态', '未连接', '管理员尚未连接腾讯会议', true));
+    } else {
+      cards.push(tmStat('连接状态', '已连接', '由管理员统一连接', true));
+    }
+    cards.push(tmStat('自动同步', s.auto_sync ? `每天 ${s.sync_hour}:00` : '已关闭',
+      `范围 ${s.sync_days} 天`));
+    cards.push(tmStat('上次同步',
+      s.last_sync ? String(s.last_sync).slice(5, 16) : '从未',
+      s.last_auto ? '自动同步 ' + s.last_auto : ''));
+    $('tmStats').innerHTML = cards.join('');
     return;
   }
   const cards = [];
@@ -2121,9 +2140,14 @@ $('logDownload').onclick = () => {
 
 /* ---------- Tab ---------- */
 
+const ALL_TABS = ['history', 'ai', 'config', 'speakers', 'tmeet', 'logs'];
+const USER_TABS = ['history', 'ai', 'speakers', 'tmeet'];
+
 function switchTab(tab) {
+  const allowed = st.admin ? ALL_TABS : USER_TABS;
+  if (allowed.indexOf(tab) < 0) tab = 'history';
   document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
-  ['history', 'ai', 'config', 'speakers', 'tmeet', 'logs'].forEach((k) => {
+  ALL_TABS.forEach((k) => {
     $('tab-' + k).classList.toggle('hidden', k !== tab);
   });
   // 概览只在历史记录页显示，其他页留出干净的版面
@@ -2182,20 +2206,40 @@ $('nextPage').onclick = () => {
 
 /* ---------- 启动 ---------- */
 
+function applyUserRole() {
+  // 普通用户只能使用 历史记录 / AI 调用 / 声纹库 / 腾讯会议 四个模块；
+  // 数据范围由后端按 owner_uid 收敛（这里的隐藏只是界面简化）。
+  const hide = (el) => { if (el) el.classList.add('hidden'); };
+  hide(document.querySelector('.tab[data-tab="config"]'));
+  hide(document.querySelector('.tab[data-tab="logs"]'));
+  hide($('fOwner'));            // 历史记录：不能按其他用户筛选
+  hide($('ownerBarsBox'));      // 概览：用户分布对个人无意义
+  hide($('spkOwner'));          // 声纹库：只看到自己的，无需按用户筛选
+  hide($('spkProbe'));          // 声纹服务检测是全局诊断，仍由管理员操作
+  hide($('spkMigrate'));        // 旧声纹迁移是全局维护操作
+  hide($('tmLogin'));
+  hide($('tmLogout'));
+  hide($('tmSync'));
+  hide($('tmDays'));
+  hide($('tmPlan'));
+  $('tmReadonlyNote').classList.remove('hidden');
+  document.querySelector('header h1').textContent = '会议助手 · 工作台';
+  document.title = '工作台 · AI 会议助手';
+}
+
 (async () => {
   try {
     const me = await api('api/me');
+    st.admin = !!me.admin;
     $('hdUser').textContent = (me.admin ? '管理员 · ' : '') + (me.name || '');
-    if (!me.admin) {
-      document.body.innerHTML =
-        '<div style="padding:48px;text-align:center;color:#8a9099">只有管理员可以打开管理后台</div>';
-      return;
-    }
-  } catch (e) { /* 继续，接口会再拦一次 */ }
+  } catch (e) { /* 继续：未登录时各接口会分别拦截 */ }
+  if (!st.admin) applyUserRole();
   loadOverview();
   loadList();
   const hash = (location.hash || '').replace('#', '');
-  if (['config', 'speakers', 'ai', 'tmeet', 'logs'].includes(hash)) switchTab(hash);
+  const early = st.admin ? ['history', 'config', 'speakers', 'ai', 'tmeet', 'logs']
+    : ['history', 'ai', 'speakers', 'tmeet'];
+  if (early.includes(hash)) switchTab(hash);
 })();
 
 $('spkMigrate').onclick = async () => {

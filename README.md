@@ -9,7 +9,7 @@
 
 [![License](https://img.shields.io/badge/License-Non--Commercial-orange.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-fnOS%20FPK-1f6feb.svg)](https://www.fnnas.com/)
-[![Version](https://img.shields.io/badge/Version-1.16.4-2ea043.svg)](manifest)
+[![Version](https://img.shields.io/badge/Version-1.16.5-2ea043.svg)](manifest)
 [![Backend](https://img.shields.io/badge/Backend-Python%20stdlib-3776AB?logo=python&logoColor=white)](app/bin/server.py)
 [![Frontend](https://img.shields.io/badge/Frontend-Vanilla%20JS-F7DF1E?logo=javascript&logoColor=black)](app/web)
 [![PRs](https://img.shields.io/badge/PRs-Welcome-brightgreen.svg)](#贡献与反馈)
@@ -67,8 +67,8 @@ fn-meeting 是一个运行在 **飞牛 fnOS** 上的原生 FPK 应用：通过�
   前端是原生 HTML/CSS/JS，没有构建步骤，方便在 NAS 上直接热修；
 - **可观测**：每一次 ASR / 声纹 / 大模型调用都写入 `ai_calls` 流水，能看调用量、耗时、估算费用与失败原因。
 
-> 项目从 1.0.0 迭代到 1.16.4，经历了「腾讯云单引擎 → 本地模型 → Qwen → WorkBuddy 中继 → 管理后台改版」
-> 多轮演进。这份 README 描述的是 **1.16.4 的完整形态与技术路线**，历史细节见 [更新日志](#更新日志) 与 `manifest`。
+> 项目从 1.0.0 迭代到 1.16.5，经历了「腾讯云单引擎 → 本地模型 → Qwen → WorkBuddy 中继 → 管理后台改版」
+> 多轮演进。这份 README 描述的是 **1.16.5 的完整形态与技术路线**，历史细节见 [更新日志](#更新日志) 与 `manifest`。
 
 ---
 
@@ -115,12 +115,13 @@ fn-meeting 是一个运行在 **飞牛 fnOS** 上的原生 FPK 应用：通过�
 
 ### 管理与运维
 
-- **管理后台**（仅管理员，`/admin`）：概览统计、全量检索、AI 调用统计与明细、参数配置、声纹库、腾讯会议、运行日志。
+- **工作台 / 管理后台**（`/admin`）：普通用户可使用「历史记录 / AI 调用 / 声纹库 / 腾讯会议」四个模块（只看到本人的数据）；管理员另有概览全局统计、参数配置、运行日志、积分查询与腾讯会议连接/同步。
 - **参数配置**：左侧「当前生效链路 + 配置分区」，右侧单分区编辑；模型来源带图标卡片选择，
   选中哪个来源只展开该来源参数；**保存后才刷新生效链路**；密钥留空不修改，永不回显明文。
 - **运行日志页**：只读查看 `server.log` / `info.log` 末尾 300 行，按级别筛选、自动刷新、下载。
-- **权限**：只信任飞牛网关注入的 `X-Trim-Userid / Username / Isadmin`，普通用户只能看到自己的会议，
-  管理员看全部；静态资源与接口同样校验。
+- **权限**：只信任飞牛网关注入的 `X-Trim-Userid / Username / Isadmin`。普通用户只能看到自己的会议、调用流水、
+  声纹与同步记录（历史无归属会议与首页口径一致可见），实时识别开关只读；管理员看全部并可改全局配置。
+  权限校验全部在服务端接口完成。
 
 ---
 
@@ -222,9 +223,9 @@ cd fn-meeting
 在飞牛应用中心上传 fpk 安装；或使用 `fnos-cli`：
 
 ```bash
-fnos-cli file upload '/vol2/1000/04_软件与工具' ./fn-meeting-1.16.4.fpk --overwrite replace --yes
+fnos-cli file upload '/vol2/1000/04_软件与工具' ./fn-meeting-1.16.5.fpk --overwrite replace --yes
 
-fnos-cli app install-fpk --remote-path '/vol2/1000/04_软件与工具/fn-meeting-1.16.4.fpk' \
+fnos-cli app install-fpk --remote-path '/vol2/1000/04_软件与工具/fn-meeting-1.16.5.fpk' \
   --volume-id 2 --data-volume-id 2 \
   --custom-parameters '[{"key":"APP_PORT","value":"12770"}]' --yes
 ```
@@ -262,16 +263,16 @@ APP_PORT=12770 WEBROOT=./app/web python3 app/bin/server.py
 
 ### 管理后台
 
-入口：`{网关前缀}/admin`，仅管理员可访问。
+入口：`{网关前缀}/admin`。普通用户（工作台）可用「历史记录 / AI 调用 / 声纹库 / 腾讯会议」，数据范围自动收敛为本人；管理员可见全部页签。
 
-| 页签 | 作用 |
-| --- | --- |
-| 历史记录 | 概览统计 + 全量会议检索、详情、下载、删除、重新生成 |
-| AI 调用 | 调用量 / 估算费用 / 识别时长 / 失败率 / 每日趋势 / 明细筛选 |
-| 参数配置 | 实时上屏、整段识别、声纹认人、AI 纪要、费用估算单价 |
-| 声纹库 | 腾讯云 / 本地两个库，按人分组、展开模版、新增预设姓名（无声纹模版）、会议追溯、删除、检测服务 |
-| 腾讯会议 | 授权、手动 / 定时同步、历史回溯、同步记录 |
-| 运行日志 | `server.log` / `info.log` 查看、筛选、下载 |
+| 页签 | 普通用户 | 管理员 | 作用 |
+| --- | --- | --- | --- |
+| 历史记录 | ✅ 仅本人 | ✅ 全部 | 概览统计 + 会议检索、详情、下载、删除、重新生成 |
+| AI 调用 | ✅ 仅本人 | ✅ 全部 | 调用量 / 估算费用 / 识别时长 / 失败率 / 每日趋势 / 明细筛选 |
+| 参数配置 | ❌ | ✅ | 实时上屏、整段识别、声纹认人、AI 纪要、费用估算单价 |
+| 声纹库 | ✅ 仅本人 | ✅ 全部 | 腾讯云 / 本地两个库，按人分组、展开模版、新增预设姓名、会议追溯、删除；检测服务与旧声纹迁移仅管理员 |
+| 腾讯会议 | ✅ 只读（本人记录） | ✅ 完整 | 授权、手动 / 定时同步、历史回溯、同步记录 |
+| 运行日志 | ❌ | ✅ | `server.log` / `info.log` 查看、筛选、下载 |
 
 ### 声纹怎么用
 
@@ -293,7 +294,7 @@ APP_PORT=12770 WEBROOT=./app/web python3 app/bin/server.py
 
 - 进程同时监听 Unix Socket `${TRIM_APPDEST}/app.sock`（网关）与 `127.0.0.1:APP_PORT`（健康检查 / 排障）；
 - 请求路径先剥离 `/app/fn-meeting` 前缀；入口不带结尾斜杠时 302 到带斜杠版本，保证相对资源不 404；
-- 身份只取自网关 Header，不信任请求体或查询参数里的 uid；普通用户按 `owner_uid` 隔离，管理员可看全部；
+- 身份只取自网关 Header，不信任请求体或查询参数里的 uid；普通用户按 `owner_uid` 隔离（后台四个模块同样按本人收敛），管理员可看全部；
 - 本地 TCP 调试时（无身份头）按 Host 判断，`127.0.0.1 / localhost` 视为本地管理员。
 
 ### 2. 录音与识别链路
@@ -701,19 +702,19 @@ flowchart LR
 | POST | `/api/import/audio`、`/api/import/text` | 语音 / 文本导入 |
 | GET | `/media/{file}` | 录音回放（Range）/ 下载 |
 
-### 管理员（`/api/admin/*`，需 `X-Trim-Isadmin`）
+### 工作台 / 管理后台（`/api/admin/*`，登录用户可用，按角色收敛数据范围）
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/overview` / `/meetings` | 概览 / 全量检索 |
-| GET | `/speakers` / `/speakers/trace` | 声纹库分组列表 / 会议追溯 |
-| POST | `/speakers/add` / `/speakers/delete` | 新增预设姓名（无声纹模版）/ 删除单份模版或整组（可按 `provider` 限定库） |
-| POST | `/vp-probe` / `/vp-migrate` | 声纹服务自检 / 旧声纹迁移 |
-| GET | `/ai-stats` / `/ai-calls` / `/ai-calls/titles` | AI 调用统计 / 明细 / 会议标题下拉 |
-| GET | `/logs` | 运行日志（只读） |
-| GET / POST | `/api/config` | 读取（脱敏）/ 保存配置 |
-| GET / POST | `/api/tmeet/*` | 腾讯会议状态、授权、同步、回溯、记录 |
-| POST | `/api/asr/wb/check`、`/api/asr/wb/credits` | WorkBuddy 通道检测 / 积分查询（返回本次结果 + 历史记录，最多 30 条） |
+| GET | `/overview` / `/meetings` | 概览 / 会议检索（普通用户仅本人 + 无归属历史记录） |
+| GET | `/speakers` / `/speakers/trace` | 声纹库分组列表 / 会议追溯（普通用户仅本人声纹与本人会议） |
+| POST | `/speakers/add` / `/speakers/delete` | 新增预设姓名（无声纹模版）/ 删除单份模版或整组（普通用户只能操作自己名下的记录） |
+| POST | `/vp-probe` / `/vp-migrate` | 声纹服务自检 / 旧声纹迁移（**仅管理员**） |
+| GET | `/ai-stats` / `/ai-calls` / `/ai-calls/titles` | AI 调用统计 / 明细 / 会议标题下拉（普通用户仅本人调用） |
+| GET | `/logs` | 运行日志（只读，**仅管理员**） |
+| GET / POST | `/api/config` | 读取（脱敏）/ 保存配置（保存**仅管理员**） |
+| GET / POST | `/api/tmeet/*` | 状态、记录（普通用户只读且仅本人相关）；授权、同步、回溯、登录状态**仅管理员** |
+| POST | `/api/asr/wb/check`、`/api/asr/wb/credits` | WorkBuddy 通道检测 / 积分查询（**仅管理员**，返回本次结果 + 历史记录，最多 30 条） |
 
 ---
 
@@ -769,7 +770,7 @@ workbuddy-relay/             # WorkBuddy 桌面端中继：LLM / ASR / 积分
 
 ## 更新日志
 
-完整逐版本 changelog 见 [`manifest`](manifest) 的 `changelog` 字段（1.0.0 → 1.16.4）。主要里程碑：
+完整逐版本 changelog 见 [`manifest`](manifest) 的 `changelog` 字段（1.0.0 → 1.16.5）。主要里程碑：
 
 | 版本 | 里程碑 |
 | --- | --- |
@@ -795,6 +796,7 @@ workbuddy-relay/             # WorkBuddy 桌面端中继：LLM / ASR / 积分
 | 1.16.2 | 后台「查询积分」改为弹窗展示历次查询记录（按时间倒序，最多 30 条，点击弹窗外关闭） |
 | 1.16.3 | 修复编辑纪要后切换其他记录卡在「加载中…」；AI 编辑示例改为「把“小明”改成“晓明”」 |
 | 1.16.4 | 按应用中心审核要求，`os_min_version` 提高到 1.1.3100（统一网关要求） |
+| 1.16.5 | 普通用户开放后台「历史记录 / AI 调用 / 声纹库 / 腾讯会议」并按本人隔离数据；实时识别开关只读；页签栏固定顶部 |
 
 ---
 

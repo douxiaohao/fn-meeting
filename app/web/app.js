@@ -18,6 +18,7 @@ const BASE = location.pathname.indexOf('/app/fn-meeting') === 0
   : (location.pathname.replace(/[^/]*$/, '') || '/');
 
 const st = {
+  me: null,
   recording: false,
   sessionId: null,
   seq: 0,
@@ -621,10 +622,17 @@ function syncRtToggle() {
   // 勾选状态只反映「用户开没开」；真不可用（比如本地服务连不上）写在提示里
   const enabled = !st.caps || st.caps.rt_enabled !== false;
   const usable = !st.caps || st.caps.realtime === true;
+  const isAdmin = !!(st.me && st.me.admin);
   box.checked = enabled;
+  // 实时识别开关是全局配置，只有管理员能改；普通用户只读展示当前状态
+  box.disabled = !isAdmin;
+  box.title = isAdmin ? '' : '实时识别开关由管理员统一设置';
   hint.textContent = !enabled
     ? '未开启：结束录音后整段识别'
     : (usable ? '' : (st.caps.rt_why || '实时识别当前不可用，结束录音后整段识别'));
+  if (!isAdmin) {
+    hint.textContent = (hint.textContent ? hint.textContent + ' · ' : '') + '由管理员统一开启/关闭';
+  }
 }
 
 async function rtStart() {
@@ -2133,6 +2141,7 @@ $('rtToggle').addEventListener('change', async (e) => {
     const el = $('whoami');
     if (el && me && me.name) el.textContent = (me.admin ? '管理员 · ' : '') + me.name;
   } catch (e) { /* 忽略 */ }
+  st.me = me || { admin: false };
   if (me && me.admin) showAdminLink();
   try {
     const c = await api('api/caps');
