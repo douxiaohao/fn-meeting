@@ -1820,24 +1820,6 @@ async function loadTmeet() {
     $('tmStats').innerHTML = tmStat('连接状态', '读取失败', e.message, true);
     return;
   }
-  if (s.readonly || !st.admin) {
-    // 普通用户：只读概况，不暴露腾讯会议账号 / 令牌细节
-    const cards = [];
-    if (!s.installed) {
-      cards.push(tmStat('连接状态', '组件缺失', '安装包里没有 app/bin/tmeet', true));
-    } else if (!s.logged_in) {
-      cards.push(tmStat('连接状态', '未连接', '管理员尚未连接腾讯会议', true));
-    } else {
-      cards.push(tmStat('连接状态', '已连接', '由管理员统一连接', true));
-    }
-    cards.push(tmStat('自动同步', s.auto_sync ? `每天 ${s.sync_hour}:00` : '已关闭',
-      `范围 ${s.sync_days} 天`));
-    cards.push(tmStat('上次同步',
-      s.last_sync ? String(s.last_sync).slice(5, 16) : '从未',
-      s.last_auto ? '自动同步 ' + s.last_auto : ''));
-    $('tmStats').innerHTML = cards.join('');
-    return;
-  }
   const cards = [];
   if (!s.installed) {
     cards.push(tmStat('连接状态', '组件缺失', '安装包里没有 app/bin/tmeet，请重装完整包', true));
@@ -2037,17 +2019,18 @@ async function loadTmeetItems() {
   try {
     d = await api('api/tmeet/items?page=' + tmd.page);
   } catch (e) {
-    tb.innerHTML = `<tr><td colspan="6" style="color:#e34d59">加载失败：${esc(e.message)}</td></tr>`;
+    tb.innerHTML = `<tr><td colspan="7" style="color:#e34d59">加载失败：${esc(e.message)}</td></tr>`;
     return;
   }
   tmd.pages = d.pages;
   if (!d.items.length) {
-    tb.innerHTML = '<tr><td colspan="6" style="color:#8a9099">还没有同步记录</td></tr>';
+    tb.innerHTML = '<tr><td colspan="7" style="color:#8a9099">还没有同步记录</td></tr>';
   } else {
     tb.innerHTML = d.items.map((it) => `
       <tr>
         <td>${esc(it.start_date || '—')}</td>
         <td class="title" title="${esc(it.subject)}">${esc(it.subject || '—')}</td>
+        <td>${esc(it.owner_name || '—')}</td>
         <td>${esc(it.meeting_code)}</td>
         <td><span class="badge ${it.status === 'ok' ? 'done' : 'failed'}">${it.status === 'ok' ? '已同步' : '失败'}</span></td>
         <td>${fmtTime(it.synced_at)}</td>
@@ -2217,10 +2200,8 @@ function applyUserRole() {
   hide($('spkOwner'));          // 声纹库：只看到自己的，无需按用户筛选
   hide($('spkProbe'));          // 声纹服务检测是全局诊断，仍由管理员操作
   hide($('spkMigrate'));        // 旧声纹迁移是全局维护操作
-  hide($('tmLogin'));
-  hide($('tmLogout'));
-  hide($('tmSync'));
-  hide($('tmDays'));
+  // 腾讯会议：普通用户连接的是自己的账号，授权 / 同步 / 断开 / 回溯都可用；
+  // 仅「同步计划」（每日自动同步时间与范围）是全局配置，仍由管理员设置
   hide($('tmPlan'));
   $('tmReadonlyNote').classList.remove('hidden');
   document.querySelector('header h1').textContent = '会议助手 · 工作台';

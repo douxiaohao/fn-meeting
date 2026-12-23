@@ -1514,19 +1514,87 @@ def find_ffmpeg() -> str | None:
 # ---------------- 腾讯会议（元宝纪要）----------------
 # 官方 tmeet CLI 自带各平台原生二进制，这里随包分发 Linux 版，
 # 由服务进程直接以子进程方式调用，不依赖任何外部中转。
-# 登录态（master.key + <openid>.enc）落在 DATA_DIR/tmeet/home 下，
-# 与会议数据一起备份；refresh token 有效期 30 天，每次调用自动续期。
+# 1.16.5 起每个登录用户各自连接自己的腾讯会议账号：登录态（master.key + <openid>.enc）
+# 与缓存按用户隔离在 DATA_DIR/tmeet/users/<用户目录> 下，互不串号；
+# 老版本单账号的登录态（DATA_DIR/tmeet/home 等）启动时自动迁给原来的绑定用户，无需重新授权。
 TMEET_BIN = Path(os.environ.get("TMEET_BIN", str(Path(__file__).parent / "tmeet"))).resolve()
 TMEET_DIR = Path(os.environ.get("TMEET_DIR", str(DATA_DIR / "tmeet"))).resolve()
-TMEET_HOME = Path(os.environ.get("TMEET_HOME", str(TMEET_DIR / "home"))).resolve()
-TMEET_CONF = TMEET_DIR / "conf"
+TMEET_USERS_DIR = TMEET_DIR / "users"
 TMEET_LOGIN_TIMEOUT = int(os.environ.get("TMEET_LOGIN_TIMEOUT", "240"))
+TMEET_MIGRATION_KEY = "tmeet:migration"
 
-# 登录是一次性的：后台拉起 auth login，把授权链接交给前端，进程自己等待回调。
+# 老版本全局（单账号）目录，仅用于迁移
+_TMEET_LEGACY_DIRS = {
+    "home": TMEET_DIR / "home",
+    "conf": TMEET_DIR / "conf",
+    "xdgconf": TMEET_DIR / "xdgconf",
+    "xdgdata": TMEET_DIR / "xdgdata",
+    "xdgcache": TMEET_DIR / "xdgcache",
+}
+
+# 登录 / 同步 / 回溯都按用户各自进行：一个用户在授权或同步，不影响其他人
 _TMEET_LOGIN_LOCK = threading.Lock()
-_TMEET_LOGIN = {"state": "idle", "url": "", "msg": "", "started": 0, "done_at": 0}
-_TMEET_SYNC_LOCK = threading.Lock()
-_TMEET_BACKFILL_LOCK = threading.Lock()
+_TMEET_LOGIN: dict[str, dict] = {}
+_TMEET_SYNC_LOCKS: dict[str, threading.Lock] = {}
+_TMEET_BACKFILL_LOCKS: dict[str, threading.Lock] = {}
+_TMEET_LOCKS_GUARD = threading.Lock()
+
+
+def _tmeet_lock(table: dict, uid: str) -> threading.Lock:
+    with _TMEET_LOCKS_GUARD:
+        lk = table.get(uid)
+        if lk is None:
+            lk = threading.Lock()
+            table[uid] = lk
+        return lk
+
+
+def _tmeet_dir_name(uid: str) -> str:
+    """uid → 目录名：可读前缀 + 哈希后缀，避免特殊字符或重名。"""
+    raw = str(uid or "")
+    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", raw)[:40] or "u"
+    tail = uuid.uuid5(uuid.NAMESPACE_URL, "tmeet-user:" + raw).hex[:10]
+    return f"{safe}-{tail}"
+
+
+def tmeet_user_dir(uid: str) -> Path:
+    return TMEET_USERS_DIR / _tmeet_dir_name(uid)
+
+
+def _tk(uid: str, name: str) -> str:
+    return f"tmeet:u:{uid}:{name}"
+
+
+def _tget(uid: str, name: str, default: str = "") -> str:
+    return kv_get(_tk(uid, name), default)
+
+
+def _tset(uid: str, name: str, value) -> None:
+    if uid:
+        kv_set(_tk(uid, name), str(value))
+
+
+def _tmeet_users() -> dict[str, str]:
+    """登记过腾讯会议授权的用户 {uid: 显示名}。"""
+    raw = kv_get("tmeet:users", "{}")
+    try:
+        d = json.loads(raw or "{}")
+    except Exception:  # noqa: BLE001
+        return {}
+    if not isinstance(d, dict):
+        return {}
+    return {str(k): str(v or "") for k, v in d.items()}
+
+
+def _tmeet_register_user(uid: str, name: str = "") -> None:
+    if not uid:
+        return
+    d = _tmeet_users()
+    old = d.get(uid, "")
+    if uid in d and (not name or name == old):
+        return
+    d[uid] = name or old
+    kv_set("tmeet:users", json.dumps(d, ensure_ascii=False))
 
 
 def tmeet_ready() -> bool:
@@ -1536,32 +1604,57 @@ def tmeet_ready() -> bool:
         return False
 
 
-def tmeet_env() -> dict:
-    """tmeet 的登录态、配置、缓存全部收在 DATA_DIR/tmeet 下，方便随数据备份。"""
-    for d in (TMEET_HOME, TMEET_CONF, TMEET_DIR / "xdgconf",
-              TMEET_DIR / "xdgdata", TMEET_DIR / "xdgcache"):
+def _tmeet_cfg_hour() -> int:
+    """同步时刻：0 点是合法值，不能写成 `int(...) or 21` 把它吃掉。"""
+    try:
+        h = int(CFG.get("TMEET_SYNC_HOUR", 21))
+    except (TypeError, ValueError):
+        h = 21
+    return h if 0 <= h <= 23 else 21
+
+
+def _tmeet_cfg_days() -> int:
+    try:
+        d = int(CFG.get("TMEET_SYNC_DAYS", 7))
+    except (TypeError, ValueError):
+        d = 7
+    return max(1, min(400, d))
+
+
+def tmeet_env(uid: str) -> dict:
+    """每个用户的登录态、配置、缓存收在自己的目录下，方便随数据备份，也互不串号。"""
+    base = tmeet_user_dir(uid)
+    home = base / "home"
+    conf = base / "conf"
+    for d in (home, conf, base / "xdgconf", base / "xdgdata", base / "xdgcache"):
         try:
             d.mkdir(parents=True, exist_ok=True)
         except OSError:
             pass
+    try:
+        os.chmod(base, 0o700)
+    except OSError:
+        pass
     e = dict(os.environ)
-    e["HOME"] = str(TMEET_HOME)
-    e["TMEET_CLI_CONFIG_DIR"] = str(TMEET_CONF)
-    e["XDG_CONFIG_HOME"] = str(TMEET_DIR / "xdgconf")
-    e["XDG_DATA_HOME"] = str(TMEET_DIR / "xdgdata")
-    e["XDG_CACHE_HOME"] = str(TMEET_DIR / "xdgcache")
+    e["HOME"] = str(home)
+    e["TMEET_CLI_CONFIG_DIR"] = str(conf)
+    e["XDG_CONFIG_HOME"] = str(base / "xdgconf")
+    e["XDG_DATA_HOME"] = str(base / "xdgdata")
+    e["XDG_CACHE_HOME"] = str(base / "xdgcache")
     # NAS 内网直连，别继承外层可能存在的代理
     for k in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "all_proxy"):
         e.pop(k, None)
     return e
 
 
-def tmeet_run(args: list[str], timeout: int = 120) -> tuple[int, str, str]:
+def tmeet_run(args: list[str], timeout: int = 120, uid: str = "") -> tuple[int, str, str]:
     exe = str(TMEET_BIN)
     if not tmeet_ready():
         raise RuntimeError("应用内未找到腾讯会议组件（app/bin/tmeet），请重新安装完整安装包")
+    if not uid:
+        raise RuntimeError("缺少用户身份，无法访问腾讯会议")
     p = subprocess.run([exe] + args, capture_output=True, text=True,
-                       timeout=timeout, env=tmeet_env())
+                       timeout=timeout, env=tmeet_env(uid))
     return p.returncode, p.stdout or "", p.stderr or ""
 
 
@@ -1584,7 +1677,8 @@ def _tmeet_parse_expire(text: str, label: str) -> tuple[str, int]:
     return exp, days
 
 
-def tmeet_status() -> dict:
+def tmeet_status(uid: str) -> dict:
+    """当前用户的腾讯会议连接与同步概况。自动同步计划是全局配置，其它都是个人维度。"""
     info = {
         "installed": tmeet_ready(),
         "logged_in": False,
@@ -1595,25 +1689,28 @@ def tmeet_status() -> dict:
         "refresh_expire": "",
         "refresh_days": -1,
         "auto_sync": str(CFG.get("TMEET_AUTO_SYNC", "on")).lower() not in ("off", "0", "false"),
-        "sync_hour": int(CFG.get("TMEET_SYNC_HOUR", "21") or 21),
-        "sync_days": int(CFG.get("TMEET_SYNC_DAYS", "7") or 7),
-        "last_sync": kv_get("tmeet_last_sync", ""),
-        "last_auto": kv_get("tmeet_last_auto", ""),
+        "sync_hour": _tmeet_cfg_hour(),
+        "sync_days": _tmeet_cfg_days(),
+        "last_sync": _tget(uid, "last_sync", ""),
+        "last_auto": _tget(uid, "last_auto", ""),
         "backfill": {
-            "state": kv_get("tmeet_backfill_state", ""),
-            "to": kv_get("tmeet_backfill_to", ""),
-            "cursor": kv_get("tmeet_backfill_cursor", ""),
-            "attempt": kv_get("tmeet_backfill_attempt", ""),
-            "scanned": int(kv_get("tmeet_backfill_scanned", "0") or 0),
-            "created": int(kv_get("tmeet_backfill_created", "0") or 0),
+            "state": _tget(uid, "bf_state", ""),
+            "to": _tget(uid, "bf_to", ""),
+            "cursor": _tget(uid, "bf_cursor", ""),
+            "attempt": _tget(uid, "bf_attempt", ""),
+            "scanned": int(_tget(uid, "bf_scanned", "0") or 0),
+            "created": int(_tget(uid, "bf_created", "0") or 0),
         },
         "error": "",
     }
     if not info["installed"]:
         info["error"] = "未内置 tmeet 组件"
         return info
+    if not uid:
+        info["error"] = "缺少用户身份"
+        return info
     try:
-        rc, out, err = tmeet_run(["auth", "status"], 30)
+        rc, out, err = tmeet_run(["auth", "status"], 30, uid=uid)
     except Exception as e:  # noqa: BLE001
         info["error"] = str(e)
         return info
@@ -1633,20 +1730,12 @@ def tmeet_status() -> dict:
     return info
 
 
-def tmeet_login(uid: str, name: str) -> dict:
-    """启动一次后台授权。返回当前状态；已在进行中则直接复用。"""
+def _tmeet_login_get(uid: str) -> dict:
     with _TMEET_LOGIN_LOCK:
-        if _TMEET_LOGIN["state"] in ("starting", "waiting") and \
-                time.time() - _TMEET_LOGIN["started"] < TMEET_LOGIN_TIMEOUT:
-            return dict(_TMEET_LOGIN)
-        _TMEET_LOGIN.update(state="starting", url="", msg="", started=int(time.time()),
-                            done_at=0)
-    threading.Thread(target=_tmeet_login_worker, args=(uid, name), daemon=True).start()
-    return dict(_TMEET_LOGIN)
-
-
-def tmeet_login_state() -> dict:
-    st = dict(_TMEET_LOGIN)
+        cur = _TMEET_LOGIN.get(uid)
+        if not cur:
+            return {"state": "idle", "url": "", "msg": "", "started": 0, "done_at": 0}
+        st = dict(cur)
     if st["state"] in ("starting", "waiting") and \
             time.time() - st["started"] > TMEET_LOGIN_TIMEOUT + 30:
         st["state"] = "failed"
@@ -1654,16 +1743,46 @@ def tmeet_login_state() -> dict:
     return st
 
 
-def _tmeet_login_worker(uid: str, name: str) -> None:
+def _tmeet_login_set(uid: str, token: int, **kw) -> None:
+    """只在同一个授权会话（token 相同）下更新状态，避免过期 worker 覆盖新一次授权。"""
+    with _TMEET_LOGIN_LOCK:
+        cur = _TMEET_LOGIN.get(uid)
+        if not cur or cur.get("started") != token:
+            return
+        cur.update(kw)
+
+
+def tmeet_login(uid: str, name: str) -> dict:
+    """启动一次后台授权。返回当前状态；该用户已有授权在进行中则直接复用。"""
+    if not uid:
+        raise RuntimeError("缺少用户身份")
+    with _TMEET_LOGIN_LOCK:
+        cur = _TMEET_LOGIN.get(uid)
+        if cur and cur["state"] in ("starting", "waiting") and \
+                time.time() - cur["started"] < TMEET_LOGIN_TIMEOUT:
+            return dict(cur)
+        started = int(time.time())
+        _TMEET_LOGIN[uid] = {"state": "starting", "url": "", "msg": "",
+                             "started": started, "done_at": 0}
+        st = dict(_TMEET_LOGIN[uid])
+    threading.Thread(target=_tmeet_login_worker, args=(uid, name, started), daemon=True).start()
+    return st
+
+
+def tmeet_login_state(uid: str) -> dict:
+    return _tmeet_login_get(uid)
+
+
+def _tmeet_login_worker(uid: str, name: str, token: int) -> None:
     import queue
 
     deadline = time.time() + TMEET_LOGIN_TIMEOUT
     try:
         p = subprocess.Popen([str(TMEET_BIN), "auth", "login", "--no-browser"],
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                             text=True, env=tmeet_env())
+                             text=True, env=tmeet_env(uid))
     except Exception as e:  # noqa: BLE001
-        _TMEET_LOGIN.update(state="failed", msg=f"启动授权失败：{e}")
+        _tmeet_login_set(uid, token, state="failed", msg=f"启动授权失败：{e}")
         return
 
     q: "queue.Queue" = queue.Queue()
@@ -1694,9 +1813,10 @@ def _tmeet_login_worker(uid: str, name: str) -> None:
             buf.append(s)
             if "authorize url" in s:
                 url = s.split("url:", 1)[-1].strip()
-                _TMEET_LOGIN.update(state="waiting", url=url, msg="等待你在浏览器里确认授权")
+                _tmeet_login_set(uid, token, state="waiting", url=url,
+                                 msg="等待你在浏览器里确认授权")
             if "Login successful" in s:
-                _TMEET_LOGIN.update(msg="授权成功，正在保存登录态")
+                _tmeet_login_set(uid, token, msg="授权成功，正在保存登录态")
     finally:
         if p.poll() is None:
             p.kill()
@@ -1705,17 +1825,15 @@ def _tmeet_login_worker(uid: str, name: str) -> None:
         except Exception:  # noqa: BLE001
             pass
 
-    st = tmeet_status()
+    st = tmeet_status(uid)
     if st.get("logged_in"):
-        kv_set("tmeet_openid", st.get("openid", ""))
-        kv_set("tmeet_user", st.get("user_name", ""))
-        # 会议归属人：谁在后台点的授权，同步进来的会议就归谁
-        if uid:
-            kv_set("tmeet_owner_uid", uid)
-            kv_set("tmeet_owner_name", name or st.get("user_name", ""))
-        _TMEET_LOGIN.update(state="done", msg="已连接：" + st.get("user_name", ""),
-                            done_at=int(time.time()))
-        print(f"[tmeet] 登录成功 user={st.get('user_name')}", flush=True)
+        _tset(uid, "openid", st.get("openid", ""))
+        _tset(uid, "user", st.get("user_name", ""))
+        _tmeet_register_user(uid, name or st.get("user_name", ""))
+        _tmeet_login_set(uid, token, state="done",
+                         msg="已连接：" + st.get("user_name", ""),
+                         done_at=int(time.time()))
+        print(f"[tmeet] 登录成功 user={st.get('user_name')} uid={uid}", flush=True)
     else:
         # tmeet 的原始输出里既有授权链接又有等待提示，链接已经放到 url 字段了，
         # 这里只保留真正有信息量的行，避免前端把整段输出原样弹出来。
@@ -1729,8 +1847,18 @@ def _tmeet_login_worker(uid: str, name: str) -> None:
             reason = f"授权超时（约 {TMEET_LOGIN_TIMEOUT // 60} 分钟），请重新点「连接腾讯会议」"
         else:
             reason = "授权没有完成，请重新点「连接腾讯会议」"
-        _TMEET_LOGIN.update(state="failed", msg=reason)
-        print(f"[tmeet] 登录失败: {buf[-3:]}", flush=True)
+        _tmeet_login_set(uid, token, state="failed", msg=reason)
+        print(f"[tmeet] 登录失败 uid={uid}: {buf[-3:]}", flush=True)
+
+
+def tmeet_logout(uid: str) -> dict:
+    """断开当前用户自己的腾讯会议授权。"""
+    rc, out, err = tmeet_run(["auth", "logout"], 60, uid=uid)
+    with _TMEET_LOGIN_LOCK:
+        _TMEET_LOGIN[uid] = {"state": "idle", "url": "", "msg": "", "started": 0, "done_at": 0}
+    _tset(uid, "openid", "")
+    _tset(uid, "user", "")
+    return {"ok": rc == 0, "output": (out or err).strip()[:300]}
 
 
 def _tmeet_parties(overview: str) -> str:
@@ -1820,8 +1948,10 @@ def _backfill_is_quota(errors) -> bool:
     return False
 
 
-def tmeet_backfill_start(to_day: str = "") -> dict:
-    """从今天往回按 30 天一段补历史，直到 to_day（默认今年 1 月 1 日）。"""
+def tmeet_backfill_start(uid: str, to_day: str = "") -> dict:
+    """从今天往回按 30 天一段补历史，直到 to_day（默认今年 1 月 1 日）。按用户各自推进。"""
+    if not uid:
+        raise RuntimeError("缺少用户身份")
     to = (to_day or "").strip()[:10] or (time.strftime("%Y") + "-01-01")
     try:
         datetime.strptime(to, "%Y-%m-%d")
@@ -1829,27 +1959,27 @@ def tmeet_backfill_start(to_day: str = "") -> dict:
         raise RuntimeError("回溯起点格式应为 YYYY-MM-DD")
     if to >= time.strftime("%Y-%m-%d"):
         raise RuntimeError("回溯起点必须早于今天")
-    kv_set("tmeet_backfill_to", to)
-    kv_set("tmeet_backfill_cursor", time.strftime("%Y-%m-%d"))
-    kv_set("tmeet_backfill_state", "running")
-    kv_set("tmeet_backfill_attempt", "")
-    kv_set("tmeet_backfill_scanned", "0")
-    kv_set("tmeet_backfill_created", "0")
-    threading.Thread(target=_tmeet_backfill_worker, daemon=True).start()
-    return tmeet_status().get("backfill") or {}
+    _tset(uid, "bf_to", to)
+    _tset(uid, "bf_cursor", time.strftime("%Y-%m-%d"))
+    _tset(uid, "bf_state", "running")
+    _tset(uid, "bf_attempt", "")
+    _tset(uid, "bf_scanned", "0")
+    _tset(uid, "bf_created", "0")
+    threading.Thread(target=_tmeet_backfill_worker, args=(uid,), daemon=True).start()
+    return tmeet_status(uid).get("backfill") or {}
 
 
-def _tmeet_backfill_worker(max_windows: int = 4) -> None:
-    """往回一段段拉；撞到每日额度就停，游标留着等明天。"""
-    if not _TMEET_BACKFILL_LOCK.acquire(blocking=False):
+def _tmeet_backfill_worker(uid: str, max_windows: int = 4) -> None:
+    """往回一段段拉；撞到该用户的每日额度就停，游标留着等明天。"""
+    if not _tmeet_lock(_TMEET_BACKFILL_LOCKS, uid).acquire(blocking=False):
         return
     try:
-        to = kv_get("tmeet_backfill_to", "") or (time.strftime("%Y") + "-01-01")
-        cursor = kv_get("tmeet_backfill_cursor", "") or time.strftime("%Y-%m-%d")
-        scanned = int(kv_get("tmeet_backfill_scanned", "0") or 0)
-        created = int(kv_get("tmeet_backfill_created", "0") or 0)
+        to = _tget(uid, "bf_to", "") or (time.strftime("%Y") + "-01-01")
+        cursor = _tget(uid, "bf_cursor", "") or time.strftime("%Y-%m-%d")
+        scanned = int(_tget(uid, "bf_scanned", "0") or 0)
+        created = int(_tget(uid, "bf_created", "0") or 0)
         to_date = datetime.strptime(to, "%Y-%m-%d").date()
-        kv_set("tmeet_backfill_state", "running")
+        _tset(uid, "bf_state", "running")
         for _ in range(max(1, max_windows)):
             try:
                 d1 = datetime.strptime(cursor, "%Y-%m-%d").date()
@@ -1858,40 +1988,37 @@ def _tmeet_backfill_worker(max_windows: int = 4) -> None:
             d0 = max(d1 - timedelta(days=29), to_date)
             try:
                 res = tmeet_sync(start_day=d0.isoformat(), end_day=d1.isoformat(),
-                                 trigger="backfill")
+                                 trigger="backfill", uid=uid)
             except Exception as e:  # noqa: BLE001
-                kv_set("tmeet_backfill_state", "error")
-                print(f"[tmeet] 回溯失败 {d0}~{d1}: {e}", flush=True)
+                _tset(uid, "bf_state", "error")
+                print(f"[tmeet] 回溯失败 uid={uid} {d0}~{d1}: {e}", flush=True)
                 return
             scanned += int(res.get("scanned") or 0)
             created += int(res.get("created") or 0)
-            kv_set("tmeet_backfill_scanned", str(scanned))
-            kv_set("tmeet_backfill_created", str(created))
+            _tset(uid, "bf_scanned", scanned)
+            _tset(uid, "bf_created", created)
             if _backfill_is_quota(res.get("errors") or []):
-                kv_set("tmeet_backfill_state", "quota")
-                kv_set("tmeet_backfill_cursor", d1.isoformat())
-                kv_set("tmeet_backfill_attempt", time.strftime("%Y-%m-%d"))
-                print(f"[tmeet] 回溯停在 {d0}~{d1}：今日额度用完，明天接着来", flush=True)
+                _tset(uid, "bf_state", "quota")
+                _tset(uid, "bf_cursor", d1.isoformat())
+                _tset(uid, "bf_attempt", time.strftime("%Y-%m-%d"))
+                print(f"[tmeet] 回溯停在 uid={uid} {d0}~{d1}：今日额度用完，明天接着来", flush=True)
                 return
             if d0 <= to_date:
-                kv_set("tmeet_backfill_cursor", "")
-                kv_set("tmeet_backfill_state", "done")
-                print(f"[tmeet] 回溯完成，累计新增 {created} 条", flush=True)
+                _tset(uid, "bf_cursor", "")
+                _tset(uid, "bf_state", "done")
+                print(f"[tmeet] 回溯完成 uid={uid}，累计新增 {created} 条", flush=True)
                 return
             cursor = (d0 - timedelta(days=1)).isoformat()
-            kv_set("tmeet_backfill_cursor", cursor)
+            _tset(uid, "bf_cursor", cursor)
     finally:
-        _TMEET_BACKFILL_LOCK.release()
+        _tmeet_lock(_TMEET_BACKFILL_LOCKS, uid).release()
 
 
 def tmeet_owner(uid: str = "", name: str = "") -> tuple[str, str]:
-    """腾讯会议导入的记录一律归给「这个腾讯会议账号绑定的飞牛用户」。
+    """老版本（单账号）时代：这个腾讯会议账号绑定的飞牛用户是谁。
 
-    取值顺序：
-      1) 已登记的绑定（点授权登录 / 首次手动同步时写入 kv）
-      2) 库里已有的 tmeet 记录带归属的，认作绑定（老版本只有手动同步带身份）
-      3) 当前操作人（首次同步的人即绑定的用户）
-    自动同步没有请求身份，靠 1、2 兜底，保证手动/自动口径一致。
+    1.16.5 起登录态和同步都按用户各自进行，不再需要「认领」；
+    这里仅用于启动时把老登录态迁移给原来的绑定用户，以及补齐老记录的归属人。
     """
     b_uid = kv_get("tmeet_owner_uid", "")
     b_name = kv_get("tmeet_owner_name", "")
@@ -1925,7 +2052,7 @@ def tmeet_owner(uid: str = "", name: str = "") -> tuple[str, str]:
 
 
 def tmeet_backfill_owner() -> int:
-    """把历史上归属人为空的腾讯会议记录补成绑定用户，幂等。"""
+    """把历史上归属人为空的腾讯会议记录补成原绑定用户，幂等。"""
     uid, name = tmeet_owner()
     if not uid and not name:
         return 0
@@ -1945,6 +2072,86 @@ def tmeet_backfill_owner() -> int:
     return fixed
 
 
+def tmeet_migrate_legacy() -> dict:
+    """老版本单账号登录态 → 按用户隔离目录，幂等，只跑一次。
+
+    原来的 master.key / <openid>.enc、上次同步时间、回溯游标、同步台账全部归给
+    老版本绑定的那个用户，升级后不用重新授权；旧目录原地保留作回滚备份。
+    """
+    stats = {"skipped": False, "uid": "", "files": 0, "rows": 0}
+    if kv_get(TMEET_MIGRATION_KEY, "") == "per-user-1":
+        stats["skipped"] = True
+        return stats
+    uid, name = tmeet_owner()
+    if not uid:
+        # 还没有任何绑定关系（未登录过）：不写标记，下次启动再试
+        return stats
+
+    dst = tmeet_user_dir(uid)
+    copied = 0
+    for sub, src in _TMEET_LEGACY_DIRS.items():
+        if not src.is_dir():
+            continue
+        try:
+            files = [p for p in src.rglob("*") if p.is_file()]
+        except OSError:
+            files = []
+        for p in files:
+            try:
+                target = dst / sub / p.relative_to(src)
+                if target.exists():
+                    continue
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(p, target)
+                copied += 1
+            except OSError as e:  # noqa: PERF203
+                print(f"[tmeet] 迁移登录文件失败 {p}: {e}", flush=True)
+    for sub in _TMEET_LEGACY_DIRS:
+        try:
+            (dst / sub).mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
+    try:
+        os.chmod(dst, 0o700)
+    except OSError:
+        pass
+
+    # 老的全局 kv → 该用户的命名空间
+    for old, new in (("tmeet_last_sync", "last_sync"), ("tmeet_last_auto", "last_auto"),
+                     ("tmeet_openid", "openid"), ("tmeet_user", "user"),
+                     ("tmeet_backfill_to", "bf_to"), ("tmeet_backfill_cursor", "bf_cursor"),
+                     ("tmeet_backfill_state", "bf_state"),
+                     ("tmeet_backfill_attempt", "bf_attempt"),
+                     ("tmeet_backfill_scanned", "bf_scanned"),
+                     ("tmeet_backfill_created", "bf_created")):
+        val = kv_get(old, "")
+        if val and not _tget(uid, new, ""):
+            _tset(uid, new, val)
+    _tmeet_register_user(uid, name or kv_get("tmeet_user", ""))
+
+    # 同步台账：能对上会议记录的按会议归属人，剩下的（失败记录等）归老绑定用户
+    try:
+        with db_connect() as conn:
+            conn.execute(
+                "UPDATE tmeet_sync SET owner_uid=("
+                "  SELECT m.owner_uid FROM meetings m WHERE m.id=tmeet_sync.local_id"
+                ") WHERE owner_uid='' AND local_id<>'' AND EXISTS ("
+                "  SELECT 1 FROM meetings m WHERE m.id=tmeet_sync.local_id"
+                "  AND m.owner_uid<>'')")
+            cur = conn.execute("UPDATE tmeet_sync SET owner_uid=? WHERE owner_uid=''", (uid,))
+            fixed = cur.rowcount or 0
+            conn.commit()
+    except Exception as e:  # noqa: BLE001
+        print(f"[tmeet] 迁移同步台账失败: {e}", flush=True)
+        fixed = 0
+
+    kv_set(TMEET_MIGRATION_KEY, "per-user-1")
+    stats.update(uid=uid, files=copied, rows=fixed)
+    print(f"[tmeet] 老登录态已迁移给用户 {name or uid}：文件 {copied} 个，台账 {fixed} 行",
+          flush=True)
+    return stats
+
+
 def tmeet_sync(days: int = 7, trigger: str = "manual", uid: str = "", name: str = "",
                start_day: str = "", end_day: str = "") -> dict:
     """拉取腾讯会议元宝纪要，按「会议号 + 纪要 ID」去重入库。
@@ -1952,15 +2159,17 @@ def tmeet_sync(days: int = 7, trigger: str = "manual", uid: str = "", name: str 
     days：最近 N 天；start_day / end_day（YYYY-MM-DD）：指定区间（同步整年用，
     前端按月分段调用，单次请求不会太长）。
     """
-    if not _TMEET_SYNC_LOCK.acquire(timeout=90):
+    if not uid:
+        raise RuntimeError("缺少用户身份")
+    if not _tmeet_lock(_TMEET_SYNC_LOCKS, uid).acquire(timeout=90):
         raise RuntimeError("已有同步任务在跑，请稍后")
     try:
         return _tmeet_sync_impl(days, trigger, uid, name, start_day, end_day)
     finally:
-        _TMEET_SYNC_LOCK.release()
+        _tmeet_lock(_TMEET_SYNC_LOCKS, uid).release()
 
 
-def _tmeet_list(start: str, end: str) -> list[dict]:
+def _tmeet_list(uid: str, start: str, end: str) -> list[dict]:
     """拉一段时间的已结束会议。列表接口分页时自动翻页，避免长区间只拿到第一页。"""
     items: list[dict] = []
     token = ""
@@ -1968,7 +2177,7 @@ def _tmeet_list(start: str, end: str) -> list[dict]:
         args = ["meeting", "list-ended", "--start", start, "--end", end, "--compact"]
         if token:
             args += ["--page-token", token]
-        rc, out, err = tmeet_run(args, 180)
+        rc, out, err = tmeet_run(args, 180, uid=uid)
         if rc != 0:
             raise RuntimeError(_tmeet_tidy_error(err or out))
         try:
@@ -2004,7 +2213,9 @@ def _tmeet_windows(start_day: str, end_day: str, step: int = 30) -> list[tuple[s
 
 def _tmeet_sync_impl(days: int, trigger: str, uid: str, name: str,
                      start_day: str = "", end_day: str = "") -> dict:
-    st = tmeet_status()
+    if not uid:
+        raise RuntimeError("缺少用户身份")
+    st = tmeet_status(uid)
     if not st.get("logged_in"):
         raise RuntimeError("还没有连接腾讯会议，请先点「连接腾讯会议」")
     try:
@@ -2042,7 +2253,7 @@ def _tmeet_sync_impl(days: int, trigger: str, uid: str, name: str,
     list_errors: list[str] = []
     for ws, we in windows:
         try:
-            meetings.extend(_tmeet_list(ws + "T00:00+08:00", we + "T23:59+08:00"))
+            meetings.extend(_tmeet_list(uid, ws + "T00:00+08:00", we + "T23:59+08:00"))
         except RuntimeError as e:  # noqa: PERF203
             list_errors.append(f"{ws}~{we}: {e}")
 
@@ -2058,13 +2269,18 @@ def _tmeet_sync_impl(days: int, trigger: str, uid: str, name: str,
         uniq.append(m)
     meetings = uniq
 
-    # 手动/自动统一口径：都用腾讯会议账号绑定的那个飞牛用户
-    owner_uid, owner_name = tmeet_owner(uid, name)
+    # 每个用户的同步记录只归他自己：手动 / 自动 / 回溯都按登录身份落归属
+    owner_uid = uid
+    owner_name = (name or _tget(uid, "user", "") or _tmeet_users().get(uid, "")
+                  or ("用户" + uid))
+    if name and _tget(uid, "user", "") != name:
+        _tmeet_register_user(uid, name)
 
     result = {"scanned": len(meetings), "created": 0, "updated": 0,
               "skipped": 0, "no_minute": 0, "failed": 0, "errors": list_errors,
               "start": start, "end": end, "windows": len(windows)}
 
+    ukey = _tmeet_dir_name(uid)
     for m in meetings:
         code = str(m.get("meeting_code") or "").strip()
         if not code:
@@ -2075,18 +2291,25 @@ def _tmeet_sync_impl(days: int, trigger: str, uid: str, name: str,
             result["no_minute"] += 1
             continue
         start_ts = _tmeet_ts(m.get("start_time")) or 0
-        sync_key = f"{code}:{minute_id}"
+        base_key = f"{code}:{minute_id}"
+        # 按用户隔离幂等键：同一个人同一场会只入库一次，不同用户在同一场会各自入库
+        sync_key = f"{ukey}:{base_key}"
 
         with db_connect() as conn:
             done = conn.execute("SELECT local_id FROM tmeet_sync WHERE sync_key=?",
                                 (sync_key,)).fetchone()
+            if not done:
+                # 老版本单账号的台账键没有用户前缀，按归属人认领，避免重复入库
+                done = conn.execute(
+                    "SELECT local_id FROM tmeet_sync WHERE sync_key=? AND owner_uid=?",
+                    (base_key, uid)).fetchone()
             exists = bool(done and done["local_id"] and conn.execute(
                 "SELECT 1 FROM meetings WHERE id=?", (done["local_id"],)).fetchone())
         if exists:
             result["skipped"] += 1
             continue
 
-        rc, out2, err2 = tmeet_run(["minutes", "get", "--meeting-code", code], 120)
+        rc, out2, err2 = tmeet_run(["minutes", "get", "--meeting-code", code], 120, uid=uid)
         if rc != 0:
             result["failed"] += 1
             raw = (err2 or out2).strip()
@@ -2095,11 +2318,11 @@ def _tmeet_sync_impl(days: int, trigger: str, uid: str, name: str,
             with db_connect() as conn:
                 conn.execute(
                     "INSERT OR REPLACE INTO tmeet_sync (sync_key, meeting_code, minute_id,"
-                    " subject, start_ts, local_id, status, error, synced_at)"
-                    " VALUES (?,?,?,?,?,'','failed',?,?)",
+                    " subject, start_ts, local_id, status, error, synced_at, owner_uid)"
+                    " VALUES (?,?,?,?,?,'','failed',?,?,?)",
                     (sync_key, code, minute_id, str(m.get("subject") or ""),
                      start_ts, (tail + "｜原始: " + raw.replace("\n", " "))[:500],
-                     int(time.time())))
+                     int(time.time()), owner_uid))
                 conn.commit()
             continue
         try:
@@ -2154,17 +2377,17 @@ def _tmeet_sync_impl(days: int, trigger: str, uid: str, name: str,
                 result["created"] += 1
             conn.execute(
                 "INSERT OR REPLACE INTO tmeet_sync (sync_key, meeting_code, minute_id,"
-                " subject, start_ts, local_id, status, error, synced_at)"
-                " VALUES (?,?,?,?,?,?,'ok','',?)",
-                (sync_key, code, minute_id, subject, start_ts, mid, int(time.time())))
+                " subject, start_ts, local_id, status, error, synced_at, owner_uid)"
+                " VALUES (?,?,?,?,?,?,'ok','',?,?)",
+                (sync_key, code, minute_id, subject, start_ts, mid, int(time.time()), owner_uid))
             conn.commit()
 
-    kv_set("tmeet_last_sync", time.strftime("%Y-%m-%d %H:%M:%S"))
+    _tset(uid, "last_sync", time.strftime("%Y-%m-%d %H:%M:%S"))
     if trigger == "auto":
-        kv_set("tmeet_last_auto", time.strftime("%Y-%m-%d"))
+        _tset(uid, "last_auto", time.strftime("%Y-%m-%d"))
     result["ok"] = True
     result["owner_uid"] = owner_uid
-    print(f"[tmeet] 同步完成 trigger={trigger} {result}", flush=True)
+    print(f"[tmeet] 同步完成 uid={uid} trigger={trigger} {result}", flush=True)
     return result
 
 
@@ -2186,8 +2409,37 @@ def _tmeet_ts(value) -> int:
         return 0
 
 
+def _tmeet_auto_user(uid: str, name: str) -> None:
+    """单个用户的每日自动同步（独立线程，互不阻塞）。"""
+    try:
+        today = time.strftime("%Y-%m-%d")
+        if _tget(uid, "last_auto", "") == today:
+            return
+        st = tmeet_status(uid)
+        if not st.get("logged_in"):
+            return
+        tmeet_sync(days=_tmeet_cfg_days(), trigger="auto", uid=uid, name=name)
+    except Exception as e:  # noqa: BLE001
+        print(f"[tmeet] 自动同步失败 uid={uid}: {e}", flush=True)
+
+
+def _tmeet_backfill_tick(uid: str, today: str) -> None:
+    """单个用户的历史回溯推进（额度撞上限后隔天自动接着走）。"""
+    try:
+        bf = _tget(uid, "bf_state", "")
+        if bf not in ("quota", "running"):
+            return
+        if bf == "quota" and _tget(uid, "bf_attempt", "") == today:
+            return
+        if bf == "quota":
+            _tset(uid, "bf_attempt", today)
+        _tmeet_backfill_worker(uid)
+    except Exception as e:  # noqa: BLE001
+        print(f"[tmeet] 回溯推进失败 uid={uid}: {e}", flush=True)
+
+
 def tmeet_scheduler() -> None:
-    """每天到点自动同步一次；服务晚启动错过时间也会补跑。"""
+    """每天到点给每个已连接的用户各自动同步一次；服务晚启动错过时间也会补跑。"""
     time.sleep(20)
     while True:
         try:
@@ -2195,34 +2447,25 @@ def tmeet_scheduler() -> None:
             if auto in ("off", "0", "false"):
                 time.sleep(300)
                 continue
-            try:
-                hour = int(CFG.get("TMEET_SYNC_HOUR", "21") or 21)
-            except ValueError:
-                hour = 21
+            hour = _tmeet_cfg_hour()
             now = time.localtime()
             today = time.strftime("%Y-%m-%d", now)
-            if now.tm_hour >= hour and kv_get("tmeet_last_auto", "") != today:
-                st = tmeet_status()
-                if st.get("logged_in"):
-                    try:
-                        days = int(CFG.get("TMEET_SYNC_DAYS", "7") or 7)
-                    except ValueError:
-                        days = 7
-                    tmeet_sync(days=days, trigger="auto")
-                else:
-                    print("[tmeet] 自动同步跳过：未登录", flush=True)
-
-            # 历史回溯：额度按自然日重置，撞过上限的隔天自动接着往回走
-            bf = kv_get("tmeet_backfill_state", "")
-            if bf in ("quota", "running"):
-                if bf == "quota" and kv_get("tmeet_backfill_attempt", "") == today:
-                    pass
-                else:
-                    if bf == "quota":
-                        kv_set("tmeet_backfill_attempt", today)
-                    _tmeet_backfill_worker()
+            users = _tmeet_users()
+            for uid, name in list(users.items()):
+                if not uid:
+                    continue
+                # 到点且今天还没自动同步过、且当前没有同步任务在跑
+                if now.tm_hour >= hour and _tget(uid, "last_auto", "") != today \
+                        and not _tmeet_lock(_TMEET_SYNC_LOCKS, uid).locked():
+                    threading.Thread(target=_tmeet_auto_user, args=(uid, name),
+                                     daemon=True).start()
+                # 历史回溯：额度按自然日重置，撞过上限的隔天自动接着往回走
+                if _tget(uid, "bf_state", "") in ("quota", "running") \
+                        and not _tmeet_lock(_TMEET_BACKFILL_LOCKS, uid).locked():
+                    threading.Thread(target=_tmeet_backfill_tick, args=(uid, today),
+                                     daemon=True).start()
         except Exception as e:  # noqa: BLE001
-            print(f"[tmeet] 自动同步失败: {e}", flush=True)
+            print(f"[tmeet] 自动同步巡检失败: {e}", flush=True)
         time.sleep(300)
 
 
@@ -2409,7 +2652,8 @@ def init_db() -> None:
         conn.execute("CREATE INDEX IF NOT EXISTS idx_ai_ts ON ai_calls(ts)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_ai_kind ON ai_calls(kind, ts)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_ai_meeting ON ai_calls(meeting_id)")
-        # 腾讯会议同步台账：以「会议号 + 元宝纪要 ID」为幂等键，避免重复入库
+        # 腾讯会议同步台账：以「纪要 ID + 会议号」为幂等键，避免重复入库；
+        # 1.16.5 起按用户隔离（owner_uid），同一场会议不同用户各自入库互不影响。
         conn.execute("""
             CREATE TABLE IF NOT EXISTS tmeet_sync (
                 sync_key     TEXT PRIMARY KEY,
@@ -2420,10 +2664,15 @@ def init_db() -> None:
                 local_id     TEXT NOT NULL DEFAULT '',
                 status       TEXT NOT NULL DEFAULT '',
                 error        TEXT NOT NULL DEFAULT '',
-                synced_at    INTEGER NOT NULL DEFAULT 0
+                synced_at    INTEGER NOT NULL DEFAULT 0,
+                owner_uid    TEXT NOT NULL DEFAULT ''
             )
         """)
+        _ts_cols = {r[1] for r in conn.execute("PRAGMA table_info(tmeet_sync)")}
+        if "owner_uid" not in _ts_cols:
+            conn.execute("ALTER TABLE tmeet_sync ADD COLUMN owner_uid TEXT NOT NULL DEFAULT ''")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_tmeet_start ON tmeet_sync(start_ts)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_tmeet_owner ON tmeet_sync(owner_uid)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_meeting_source ON meetings(source)")
         conn.commit()
 
@@ -5759,51 +6008,44 @@ class Handler(BaseHTTPRequestHandler):
     # ---- 腾讯会议同步 ----
 
     def _tmeet_status(self):
-        _, _, admin = self._identity()
-        st = tmeet_status()
-        if not admin:
-            # 普通用户只看到连接/同步概况；腾讯会议账号、OpenID、令牌到期与回溯进度属全局信息
-            st = {
-                "installed": st.get("installed"),
-                "logged_in": st.get("logged_in"),
-                "auto_sync": st.get("auto_sync"),
-                "sync_hour": st.get("sync_hour"),
-                "sync_days": st.get("sync_days"),
-                "last_sync": st.get("last_sync", ""),
-                "last_auto": st.get("last_auto", ""),
-                "readonly": True,
-                "error": st.get("error", ""),
-            }
-        return self._send_json(st)
+        r = self._require_login()
+        if not r:
+            return
+        uid, _, _ = r
+        return self._send_json(tmeet_status(uid))
 
     def _tmeet_login_status(self):
-        if not self._require_admin():
+        r = self._require_login()
+        if not r:
             return
-        return self._send_json(tmeet_login_state())
+        uid, _, _ = r
+        return self._send_json(tmeet_login_state(uid))
 
     def _tmeet_login(self):
-        uid, name, admin = self._identity()
-        if not admin:
-            return self._send_json({"detail": "仅管理员可连接腾讯会议"}, 403)
+        r = self._require_login()
+        if not r:
+            return
+        uid, name, _ = r
         if not tmeet_ready():
             return self._send_json({"detail": "应用内未找到腾讯会议组件，请重装完整安装包"}, 400)
         return self._send_json(tmeet_login(uid, name))
 
     def _tmeet_logout(self):
-        if not self._require_admin():
+        r = self._require_login()
+        if not r:
             return
+        uid, _, _ = r
         try:
-            rc, out, err = tmeet_run(["auth", "logout"], 60)
+            res = tmeet_logout(uid)
         except Exception as e:  # noqa: BLE001
             return self._send_json({"detail": str(e)}, 500)
-        with _TMEET_LOGIN_LOCK:
-            _TMEET_LOGIN.update(state="idle", url="", msg="", started=0, done_at=0)
-        return self._send_json({"ok": rc == 0, "output": (out or err).strip()[:300]})
+        return self._send_json(res)
 
     def _tmeet_sync(self):
-        uid, name, admin = self._identity()
-        if not admin:
-            return self._send_json({"detail": "仅管理员可同步腾讯会议"}, 403)
+        r = self._require_login()
+        if not r:
+            return
+        uid, name, _ = r
         payload: dict = {}
         ctype = self.headers.get("Content-Type", "")
         if "application/json" in ctype:
@@ -5812,13 +6054,13 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 payload = {}
         try:
-            days = int(payload.get("days") or CFG.get("TMEET_SYNC_DAYS", "7") or 7)
+            days = int(payload.get("days") or _tmeet_cfg_days())
         except (TypeError, ValueError):
-            days = 7
+            days = _tmeet_cfg_days()
         start_day = str(payload.get("start") or "").strip()
         end_day = str(payload.get("end") or "").strip()
         try:
-            res = tmeet_sync(days=days, trigger=str(payload.get("trigger") or "manual"),
+            res = tmeet_sync(days=days, trigger="manual",
                              uid=uid, name=name, start_day=start_day, end_day=end_day)
         except Exception as e:  # noqa: BLE001
             traceback.print_exc()
@@ -5826,9 +6068,10 @@ class Handler(BaseHTTPRequestHandler):
         return self._send_json(res)
 
     def _tmeet_backfill(self):
-        uid, name, admin = self._identity()
-        if not admin:
-            return self._send_json({"detail": "仅管理员可同步腾讯会议"}, 403)
+        r = self._require_login()
+        if not r:
+            return
+        uid, _, _ = r
         payload: dict = {}
         if "application/json" in self.headers.get("Content-Type", ""):
             try:
@@ -5836,14 +6079,17 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 payload = {}
         try:
-            res = tmeet_backfill_start(str(payload.get("start") or ""))
+            res = tmeet_backfill_start(uid, str(payload.get("start") or ""))
         except Exception as e:  # noqa: BLE001
             traceback.print_exc()
             return self._send_json({"detail": str(e)}, 400)
         return self._send_json({"ok": True, "backfill": res})
 
     def _tmeet_items(self, query: dict):
-        uid, _, admin = self._identity()
+        r = self._require_login()
+        if not r:
+            return
+        uid, _, admin = r
         try:
             page = max(1, int(str((query.get("page") or ["1"])[0])))
         except ValueError:
@@ -5856,18 +6102,22 @@ class Handler(BaseHTTPRequestHandler):
                     "SELECT * FROM tmeet_sync ORDER BY synced_at DESC LIMIT ? OFFSET ?",
                     (size, (page - 1) * size)).fetchall()
             else:
-                # 普通用户只看「已同步且归属自己」的记录，失败记录等运维信息仅管理员可见
-                jn = (" FROM tmeet_sync t JOIN meetings m ON m.id=t.local_id"
-                      " WHERE t.status='ok' AND (m.owner_uid=? OR m.owner_uid='')")
-                total = conn.execute("SELECT COUNT(*) c" + jn, (uid,)).fetchone()["c"]
+                # 普通用户只看自己账号的同步记录（含失败记录，方便排查授权/额度问题）
+                w = (" FROM tmeet_sync t LEFT JOIN meetings m ON m.id=t.local_id"
+                     " WHERE t.owner_uid=? OR (t.owner_uid='' AND m.owner_uid=?)")
+                total = conn.execute("SELECT COUNT(*) c" + w, (uid, uid)).fetchone()["c"]
                 rows = conn.execute(
-                    "SELECT t.*" + jn + " ORDER BY t.synced_at DESC LIMIT ? OFFSET ?",
-                    (uid, size, (page - 1) * size)).fetchall()
+                    "SELECT t.*" + w + " ORDER BY t.synced_at DESC LIMIT ? OFFSET ?",
+                    (uid, uid, size, (page - 1) * size)).fetchall()
         items = []
+        names = _tmeet_users()
         for r in rows:
             d = dict(r)
             d["start_date"] = (time.strftime("%Y-%m-%d %H:%M", time.localtime(d["start_ts"]))
                                if d.get("start_ts") else "")
+            # 管理员看全部记录时能分清归属；普通用户看到的是自己
+            ou = str(d.get("owner_uid") or "")
+            d["owner_name"] = names.get(ou, "") or ou
             items.append(d)
         return self._send_json({"total": total, "page": page,
                                 "pages": max(1, (total + size - 1) // size),
@@ -7563,6 +7813,11 @@ def main():
             tmeet_backfill_owner()
         except Exception as e:  # noqa: BLE001
             print(f"[tmeet] 归属人回填跳过: {e}", flush=True)
+        # 1.16.5：单账号登录态迁移为「每个用户各自连接」，老绑定用户无需重新授权
+        try:
+            tmeet_migrate_legacy()
+        except Exception as e:  # noqa: BLE001
+            print(f"[tmeet] 老登录态迁移跳过: {e}", flush=True)
         threading.Thread(target=tmeet_scheduler, daemon=True).start()
     else:
         print("[tmeet] 未找到 app/bin/tmeet，跳过腾讯会议同步", flush=True)

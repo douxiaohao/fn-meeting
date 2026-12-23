@@ -1179,7 +1179,8 @@
         <h2>腾讯会议</h2>
         <p class="note">
           应用内直接调用腾讯会议官方 CLI 拉取<strong>元宝纪要</strong>，不经过电脑中转，也不影响你的会议客户端。
-          只需授权一次：点「连接腾讯会议」后，把链接在任意浏览器打开确认即可；登录态保存在本机数据目录，
+          每个用户连接<strong>自己的</strong>腾讯会议账号：点「连接腾讯会议」后用你的腾讯会议账号确认授权即可，
+          登录态按用户隔离保存，同步进来的会议也只归属你本人。
           刷新令牌有效期 30 天，每次同步都会自动续期。
           同步进来的是腾讯会议 AI 加工后的结构化纪要（会议概览 / 主要内容 / 待办），
           腾讯会议不提供逐字稿，因此这类记录没有逐字稿，也不能再「重新生成纪要」。
@@ -1215,16 +1216,17 @@
         <div id="tmOut" class="note" style="display:none"></div>
 
         <div id="tmReadonlyNote" class="note hidden" style="margin-top:14px">
-          腾讯会议的连接授权、立即同步与同步计划由管理员统一配置；普通用户可查看连接状态和归属自己的同步记录。
+          连接授权、立即同步、断开与历史回溯都以你当前登录的账号进行，同步进来的会议仅你自己可见；
+          每日自动同步等同步计划由管理员统一配置，对本应用里所有已连接的账号生效。
         </div>
 
         <div id="tmPlan">
-        <h3>同步计划</h3>
+        <h3>同步计划（全局）</h3>
         <div class="form-grid">
           <div class="field">
             <label>每日自动同步</label>
             <select id="tmAuto"><option value="on">开启</option><option value="off">关闭</option></select>
-            <div class="hint">到点自动拉一次；服务在当天该时间之后才启动也会补跑。</div>
+            <div class="hint">到点给每个已连接的用户各自动拉一次；服务在当天该时间之后才启动也会补跑。</div>
           </div>
           <div class="field">
             <label>同步时间（0~23 点）</label>
@@ -1249,10 +1251,10 @@
         <div class="tablewrap">
           <table class="grid">
             <thead>
-              <tr><th>会议时间</th><th>主题</th><th>会议号</th><th>状态</th>
+              <tr><th>会议时间</th><th>主题</th><th>用户</th><th>会议号</th><th>状态</th>
                 <th>同步时间</th><th>说明</th></tr>
             </thead>
-            <tbody id="tmRows"><tr><td colspan="6" style="color:#8a9099">加载中…</td></tr></tbody>
+            <tbody id="tmRows"><tr><td colspan="7" style="color:#8a9099">加载中…</td></tr></tbody>
           </table>
         </div>
         <div class="pager">
