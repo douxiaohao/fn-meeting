@@ -569,6 +569,22 @@ function cfgProviders() {
     wb: llm === 'workbuddy' || wbRt || wbOff };
 }
 
+/* 普通用户查看「参数配置」：整页只读——模型卡与输入框全部锁定，检测/保存/重新读取按钮隐藏 */
+function cfgLockReadonly() {
+  if (st.admin) return;
+  const tab = $('tab-config');
+  if (!tab) return;
+  tab.querySelectorAll('.cfg-panel input, .cfg-panel select, .cfg-panel textarea').forEach((el) => {
+    el.disabled = true;
+  });
+  tab.querySelectorAll('.cfg-panel .prov-grid .prov').forEach((b) => { b.disabled = true; });
+  ['checkVpLocal', 'checkLocal', 'checkQwen', 'checkWbLlm', 'checkWbCredits',
+    'reloadCfg', 'saveCfg'].forEach((id) => {
+    const el = $(id);
+    if (el) el.classList.add('hidden');
+  });
+}
+
 function cfgRefresh() {
   const p = cfgProviders();
   const tc = p.tcRt || p.tcOff;
@@ -670,6 +686,7 @@ function cfgRefresh() {
       + (p.qw ? '（Qwen 按 token 粗估）' : '')
       + (cost ? '' : '（全本地）');
   }
+  cfgLockReadonly();
 }
 
 function cfgSwitchSec(sec) {
@@ -728,12 +745,8 @@ async function loadCfg() {
     if ($('cfgChips')) $('cfgChips').innerHTML = '<div class="cfg-chain-row off"><span class="k">—</span><b>读取失败</b></div>';
     return;
   }
-  if (!c.admin) {
-    location.href = BASE;
-    return;
-  }
   $('hdVersion').textContent = 'v' + (c.version || '');
-  $('ovPath').textContent = c.override_path || '';
+  $('ovPath').textContent = c.admin ? (c.override_path || '') : '仅管理员可见';
 
   $('cSdkappid').value = c.sdkappid || '';
   setHint('hSdk', c.sdk_configured ? '已配置完整' : '缺少 SecretKey，整段识别不可用',
@@ -821,8 +834,10 @@ async function loadCfg() {
   CFG_SAVED = c;
   cfgDirty = false;
   $('cfgMsg').classList.remove('dirty');
-  $('cfgMsg').textContent = c.override_keys && c.override_keys.length
-    ? `已在页面覆盖：${c.override_keys.join('、')}` : '当前使用安装向导的配置';
+  $('cfgMsg').textContent = c.admin
+    ? (c.override_keys && c.override_keys.length
+      ? `已在页面覆盖：${c.override_keys.join('、')}` : '当前使用安装向导的配置')
+    : '只读视图：参数配置由管理员维护';
   cfgRenderChain();
   cfgRefresh();
 }
@@ -2019,18 +2034,17 @@ async function loadTmeetItems() {
   try {
     d = await api('api/tmeet/items?page=' + tmd.page);
   } catch (e) {
-    tb.innerHTML = `<tr><td colspan="7" style="color:#e34d59">加载失败：${esc(e.message)}</td></tr>`;
+    tb.innerHTML = `<tr><td colspan="6" style="color:#e34d59">加载失败：${esc(e.message)}</td></tr>`;
     return;
   }
   tmd.pages = d.pages;
   if (!d.items.length) {
-    tb.innerHTML = '<tr><td colspan="7" style="color:#8a9099">还没有同步记录</td></tr>';
+    tb.innerHTML = '<tr><td colspan="6" style="color:#8a9099">还没有同步记录</td></tr>';
   } else {
     tb.innerHTML = d.items.map((it) => `
       <tr>
         <td>${esc(it.start_date || '—')}</td>
         <td class="title" title="${esc(it.subject)}">${esc(it.subject || '—')}</td>
-        <td>${esc(it.owner_name || '—')}</td>
         <td>${esc(it.meeting_code)}</td>
         <td><span class="badge ${it.status === 'ok' ? 'done' : 'failed'}">${it.status === 'ok' ? '已同步' : '失败'}</span></td>
         <td>${fmtTime(it.synced_at)}</td>
@@ -2124,7 +2138,7 @@ $('logDownload').onclick = () => {
 /* ---------- Tab ---------- */
 
 const ALL_TABS = ['history', 'ai', 'config', 'speakers', 'tmeet', 'logs'];
-const USER_TABS = ['history', 'ai', 'speakers', 'tmeet'];
+const USER_TABS = ['history', 'ai', 'config', 'speakers', 'tmeet'];
 
 function switchTab(tab) {
   const allowed = st.admin ? ALL_TABS : USER_TABS;
@@ -2193,7 +2207,10 @@ function applyUserRole() {
   // 普通用户只能使用 历史记录 / AI 调用 / 声纹库 / 腾讯会议 四个模块；
   // 数据范围由后端按 owner_uid 收敛（这里的隐藏只是界面简化）。
   const hide = (el) => { if (el) el.classList.add('hidden'); };
-  hide(document.querySelector('.tab[data-tab="config"]'));
+  // 参数配置对普通用户开放只读视图：能看到当前链路/模型/单价，但不能切换模型或保存
+  const cfgNote = $('cfgReadonlyNote');
+  if (cfgNote) cfgNote.classList.remove('hidden');
+  hide($('cfgHeroNote'));        // 只读时不再提示「保存后生效 / 写入路径」
   hide(document.querySelector('.tab[data-tab="logs"]'));
   hide($('fOwner'));            // 历史记录：不能按其他用户筛选
   hide($('ownerBarsBox'));      // 概览：用户分布对个人无意义
@@ -2219,7 +2236,7 @@ function applyUserRole() {
   loadList();
   const hash = (location.hash || '').replace('#', '');
   const early = st.admin ? ['history', 'config', 'speakers', 'ai', 'tmeet', 'logs']
-    : ['history', 'ai', 'speakers', 'tmeet'];
+    : ['history', 'config', 'ai', 'speakers', 'tmeet'];
   if (early.includes(hash)) switchTab(hash);
 })();
 

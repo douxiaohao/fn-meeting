@@ -2142,7 +2142,8 @@ $('rtToggle').addEventListener('change', async (e) => {
     if (el && me && me.name) el.textContent = (me.admin ? '管理员 · ' : '') + me.name;
   } catch (e) { /* 忽略 */ }
   st.me = me || { admin: false };
-  if (me && me.admin) showAdminLink();
+  // 登录用户都能进工作台（普通用户可用历史/AI/声纹/腾讯会议与只读参数配置）
+  if (me && (me.uid || me.name || me.admin)) showAdminLink();
   try {
     const c = await api('api/caps');
     if (c) st.caps = c;

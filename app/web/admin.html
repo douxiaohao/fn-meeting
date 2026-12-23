@@ -678,8 +678,12 @@
     <section id="tab-config" class="hidden">
       <div class="cfg-hero">
         <h2>参数配置</h2>
-        <p class="note">保存后即时生效，不用重启或重装。密钥留空表示不修改，页面上永远不会回显明文。
+        <p class="note" id="cfgHeroNote">保存后即时生效，不用重启或重装。密钥留空表示不修改，页面上永远不会回显明文。
           配置会写入 <code id="ovPath" style="font-size:11px">…</code>（权限 0600）。</p>
+        <div id="cfgReadonlyNote" class="note hidden" style="margin-top:8px">
+          当前为只读视图：可以查看识别/纪要模型、声纹来源与费用单价，但不能切换模型或修改配置，
+          如需调整请联系管理员。
+        </div>
       </div>
 
       <div class="cfg-shell">
@@ -1251,10 +1255,10 @@
         <div class="tablewrap">
           <table class="grid">
             <thead>
-              <tr><th>会议时间</th><th>主题</th><th>用户</th><th>会议号</th><th>状态</th>
+              <tr><th>会议时间</th><th>主题</th><th>会议号</th><th>状态</th>
                 <th>同步时间</th><th>说明</th></tr>
             </thead>
-            <tbody id="tmRows"><tr><td colspan="7" style="color:#8a9099">加载中…</td></tr></tbody>
+            <tbody id="tmRows"><tr><td colspan="6" style="color:#8a9099">加载中…</td></tr></tbody>
           </table>
         </div>
         <div class="pager">

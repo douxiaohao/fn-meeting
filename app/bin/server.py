@@ -5511,13 +5511,13 @@ class Handler(BaseHTTPRequestHandler):
     # ---- 业务 ----
 
     def _list_meetings(self, query: dict):
-        uid, _, admin = self._identity()
+        uid, _, _ = self._identity()
         sql = ("SELECT id, title, project, level, created_at, status, owner_name, duration,"
                " source, source_ref FROM meetings")
         conds, args = [], []
-        if not admin:
-            conds.append("(owner_uid=? OR owner_uid='')")
-            args.append(uid)
+        # 应用首页一律只列本人记录（含早期无归属记录），管理员看全部请走工作台「历史记录」
+        conds.append("(owner_uid=? OR owner_uid='')")
+        args.append(uid)
         if query.get("project"):
             conds.append("project=?")
             args.append(query["project"][0])
@@ -6096,19 +6096,13 @@ class Handler(BaseHTTPRequestHandler):
             page = 1
         size = 20
         with db_connect() as conn:
-            if admin:
-                total = conn.execute("SELECT COUNT(*) c FROM tmeet_sync").fetchone()["c"]
-                rows = conn.execute(
-                    "SELECT * FROM tmeet_sync ORDER BY synced_at DESC LIMIT ? OFFSET ?",
-                    (size, (page - 1) * size)).fetchall()
-            else:
-                # 普通用户只看自己账号的同步记录（含失败记录，方便排查授权/额度问题）
-                w = (" FROM tmeet_sync t LEFT JOIN meetings m ON m.id=t.local_id"
-                     " WHERE t.owner_uid=? OR (t.owner_uid='' AND m.owner_uid=?)")
-                total = conn.execute("SELECT COUNT(*) c" + w, (uid, uid)).fetchone()["c"]
-                rows = conn.execute(
-                    "SELECT t.*" + w + " ORDER BY t.synced_at DESC LIMIT ? OFFSET ?",
-                    (uid, uid, size, (page - 1) * size)).fetchall()
+            # 腾讯会议页只展示当前登录用户自己账号的同步记录（含失败记录，方便排查授权/额度问题）
+            w = (" FROM tmeet_sync t LEFT JOIN meetings m ON m.id=t.local_id"
+                 " WHERE t.owner_uid=? OR (t.owner_uid='' AND m.owner_uid=?)")
+            total = conn.execute("SELECT COUNT(*) c" + w, (uid, uid)).fetchone()["c"]
+            rows = conn.execute(
+                "SELECT t.*" + w + " ORDER BY t.synced_at DESC LIMIT ? OFFSET ?",
+                (uid, uid, size, (page - 1) * size)).fetchall()
         items = []
         names = _tmeet_users()
         for r in rows:
@@ -6530,16 +6524,8 @@ class Handler(BaseHTTPRequestHandler):
         sdk = (CFG.get("TC_SDKAPPID") or "").strip()
         sdk_key = (CFG.get("TC_SECRETKEY") or "").strip()
         llm = (CFG.get("LLM_API_KEY") or "").strip()
-        if not admin:
-            # 普通用户不需要、也不应该看到服务端凭证信息
-            vp_ok = (bool(local_sv_health().get("ok")) if vp_provider() == "local"
-                     else bool(sid and skey))
-            return self._send_json({
-                "admin": False,
-                "voiceprint": vp_ok,
-                "vp_provider": vp_provider(),
-                "threshold": vp_threshold(),
-            })
+        # 普通用户也可以打开「参数配置」页，但只读：下面返回完整配置视图时，
+        # 不会下发任何明文凭据（密钥只有尾号与是否已配置），前端也会锁定所有控件。
         override_keys: list[str] = []
         if OVERRIDE_FILE.exists():
             try:
@@ -6547,7 +6533,7 @@ class Handler(BaseHTTPRequestHandler):
                     OVERRIDE_FILE.read_text(encoding="utf-8")) or {}).keys())
             except Exception:
                 override_keys = []
-        return self._send_json({
+        data = {
             "admin": admin,
             # 实时识别总开关
             "rt_enabled": rt_enabled(),
@@ -6619,7 +6605,16 @@ class Handler(BaseHTTPRequestHandler):
             "override_keys": override_keys,
             "override_path": str(OVERRIDE_FILE),
             "version": VERSION,
-        })
+        }
+        data["voiceprint"] = (bool(local_sv_health().get("ok")) if vp_provider() == "local"
+                              else bool(sid and skey))
+        data["threshold"] = vp_threshold()
+        if not admin:
+            # 普通用户只读视图：去掉明文凭据与服务器路径，只保留模型/链路等展示用信息
+            data["secretid"] = ""
+            data["override_path"] = ""
+            data["override_keys"] = []
+        return self._send_json(data)
 
     # 管理页允许在线修改的键
     CONFIG_KEYS = ("TC_SDKAPPID", "TC_SECRETKEY", "TC_API_SECRETID", "TC_API_SECRETKEY",
