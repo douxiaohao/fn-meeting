@@ -305,10 +305,11 @@ $('audioInput').addEventListener('change', async () => {
   fd.append('source', 'audio');
 
   const btn = $('importAudioBtn');
-  const old = btn.textContent;
+  const lbl = $('importAudioLabel') || btn;
+  const old = lbl.textContent;
   const mb = Math.round((f.size / 1024 / 1024) * 10) / 10;
   btn.disabled = true;
-  btn.textContent = '上传中…';
+  lbl.textContent = '上传中…';
   $('status').textContent = `正在上传 ${name}（${mb} MB）…`;
 
   try {
@@ -322,7 +323,7 @@ $('audioInput').addEventListener('change', async () => {
     $('status').textContent = '导入失败：' + e.message;
   } finally {
     btn.disabled = false;
-    btn.textContent = old;
+    lbl.textContent = old;
   }
 });
 
@@ -402,7 +403,7 @@ async function startRecording() {
   st.silentTip = false;
 
   st.recording = true;
-  $('recBtn').textContent = '结束录音并生成纪要';
+  $('recLabel').textContent = '结束并生成纪要';
   $('recBtn').classList.add('recording');
   $('liveBox').classList.remove('hidden');
   $('liveBox').innerHTML = '<span class="live-dot"></span><span class="ph">正在连接实时转写…</span>';
@@ -857,7 +858,7 @@ async function stopRecording() {
     $('status').textContent = '提交失败：' + e.message;
   } finally {
     $('recBtn').disabled = false;
-    $('recBtn').textContent = '开始录音';
+    $('recLabel').textContent = '开始录音';
     $('recBtn').classList.remove('recording');
     $('liveBox').classList.add('hidden');
   }
@@ -887,6 +888,62 @@ function toast(msg, ms = 6500) {
 
 /* ---------- 列表 ---------- */
 
+/* 历史会议默认只展示最近 3 条，点「更多」展开全部；筛选条件变化时收回 */
+const HISTORY_PREVIEW = 3;
+let historyItems = [];
+let historyOpen = false;
+
+function listTime(ts) {
+  const d = new Date(ts * 1000);
+  const p = (n) => String(n).padStart(2, '0');
+  const hm = `${p(d.getHours())}:${p(d.getMinutes())}`;
+  const now = new Date();
+  const day0 = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const t = d.getTime();
+  if (t >= day0) return `今天 ${hm}`;
+  if (t >= day0 - 86400000) return `昨天 ${hm}`;
+  return `${d.getMonth() + 1}/${d.getDate()} ${hm}`;
+}
+
+function listDur(sec) {
+  if (!sec) return '';
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec % 60);
+  return m ? ` · ${m} 分钟` : ` · ${s} 秒`;
+}
+
+function renderList() {
+  const box = $('list');
+  if (!historyItems.length) {
+    box.innerHTML = '<div class="list-empty">暂无记录</div>';
+    return;
+  }
+
+  const map = { done: '已完成', failed: '失败', pending: '排队', transcribing: '转写中', summarizing: '生成中', recording: '未完成' };
+  const shown = historyOpen ? historyItems : historyItems.slice(0, HISTORY_PREVIEW);
+  let html = shown.map((m) => {
+    const cls = m.status === 'done' ? 'done' : (m.status === 'failed' ? 'failed' : (m.status === 'recording' ? 'recording' : ''));
+    const tags = [m.project, m.level].filter(Boolean).map(esc).join(' · ');
+    const owner = m.owner_name && m.owner_name !== '未识别用户' ? ` · ${esc(m.owner_name)}` : '';
+    return `<div class="list-item" data-id="${m.id}">
+      <span class="dot ${cls}"></span>
+      <div class="mid">
+        <div class="ttl"><span class="t">${esc(m.title)}</span>${srcBadge(m)}</div>
+        <div class="meta">${listTime(m.created_at)}${listDur(m.duration)}${tags ? ' · ' + tags : ''}${owner}</div>
+      </div>
+      <span class="badge ${cls}">${map[m.status] || esc(m.status)}</span>
+    </div>`;
+  }).join('');
+
+  if (historyItems.length > HISTORY_PREVIEW) {
+    html += `<button type="button" class="more-btn" data-more="1" data-open="${historyOpen ? '1' : '0'}">
+      <span>${historyOpen ? '收起' : `更多（共 ${historyItems.length} 条）`}</span>
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
+    </button>`;
+  }
+  box.innerHTML = html;
+}
+
 async function loadList() {
   const qs = new URLSearchParams();
   const p = $('filterProject').value.trim();
@@ -898,32 +955,16 @@ async function loadList() {
 
   let items = [];
   try { items = await api('api/meetings?' + qs.toString()); } catch (e) { items = []; }
-
-  const box = $('list');
-  if (!items.length) {
-    box.innerHTML = '<div style="color:var(--muted);font-size:13px">暂无记录</div>';
-    return;
-  }
-
-  const map = { done: '已完成', failed: '失败', pending: '排队', transcribing: '转写中', summarizing: '生成中', recording: '未完成' };
-  box.innerHTML = items.map((m) => {
-    const d = new Date(m.created_at * 1000);
-    const time = `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-    const cls = m.status === 'done' ? 'done' : (m.status === 'failed' ? 'failed' : (m.status === 'recording' ? 'recording' : ''));
-    const tags = [m.project, m.level].filter(Boolean).map((t) => `<span class="badge">${esc(t)}</span>`).join(' ');
-    const dur = m.duration ? ` · ${Math.floor(m.duration / 60)}分${m.duration % 60}秒` : '';
-    const owner = m.owner_name && m.owner_name !== '未识别用户' ? ` · ${esc(m.owner_name)}` : '';
-    return `<div class="list-item" data-id="${m.id}">
-      <div class="top">
-        <div class="ttl"><span class="t">${esc(m.title)}</span>${srcBadge(m)}</div>
-        <span class="badge ${cls}">${map[m.status] || m.status}</span>
-      </div>
-      <div class="meta">${time}${dur} · ${tags || '未分类'}${owner}</div>
-    </div>`;
-  }).join('');
+  historyItems = items;
+  renderList();
 }
 
 $('list').addEventListener('click', (e) => {
+  if (e.target.closest('[data-more]')) {
+    historyOpen = !historyOpen;
+    renderList();
+    return;
+  }
   const el = e.target.closest('.list-item');
   if (el) openDetail(el.dataset.id);
 });
@@ -2112,9 +2153,13 @@ function showAdminLink() {
 
 /* ---------- 初始化 ---------- */
 
-$('filterProject').addEventListener('change', loadList);
-$('filterLevel').addEventListener('change', loadList);
-$('filterSource').addEventListener('change', loadList);
+function reloadListFromFilter() {
+  historyOpen = false;
+  loadList();
+}
+$('filterProject').addEventListener('change', reloadListFromFilter);
+$('filterLevel').addEventListener('change', reloadListFromFilter);
+$('filterSource').addEventListener('change', reloadListFromFilter);
 $('closeDetail').addEventListener('click', closeDetail);
 
 $('rtToggle').addEventListener('change', async (e) => {
