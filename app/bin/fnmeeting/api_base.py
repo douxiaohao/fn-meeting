@@ -45,7 +45,9 @@ class BaseHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt, *args):
-        if "/api/health" in (args[0] if args else ""):
+        # 标准库在协议级错误（如 501/414/505）会以 HTTPStatus 作为 args[0] 调用这里，
+        # 不能直接对它做 `in` 判断，统一转字符串即可（%d 对 IntEnum 仍可用）。
+        if args and "/api/health" in str(args[0]):
             return
         print("%s - %s" % (self.address_string(), fmt % args), flush=True)
 

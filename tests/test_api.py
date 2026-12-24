@@ -584,6 +584,48 @@ class HeaderAndStaticTests(ServerCase):
         self.assertEqual(code, 404)
 
 
+class MalformedRequestTests(ServerCase):
+    """协议级错误（由标准库 send_error 发出）必须正常返回状态码，不能因日志格式化异常而断连。"""
+
+    def _raw(self, payload: bytes) -> bytes:
+        s = socket.create_connection(("127.0.0.1", self.srv.port), timeout=5)
+        try:
+            s.sendall(payload)
+            chunks = []
+            while True:
+                b = s.recv(4096)
+                if not b:
+                    break
+                chunks.append(b)
+            return b"".join(chunks)
+        finally:
+            s.close()
+
+    def test_unsupported_method_gets_501(self):
+        resp = self._raw(b"FOO / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+        self.assertTrue(resp.startswith(b"HTTP/1.1 501"), resp[:80])
+
+    def test_unsupported_http_version_gets_505(self):
+        # 版本号解析失败时标准库按 HTTP/0.9 处理，只回错误页不写状态行，故检查正文里的错误码
+        resp = self._raw(b"GET / HTTP/2.0\r\nHost: x\r\n\r\n")
+        self.assertIn(b"Error code: 505", resp)
+
+    def test_overlong_uri_gets_414(self):
+        resp = self._raw(b"GET /" + b"a" * 70000 + b" HTTP/1.1\r\nHost: x\r\n\r\n")
+        self.assertTrue(resp.startswith(b"HTTP/1.1 414"), resp[:80])
+
+    def test_bad_request_line_gets_400(self):
+        resp = self._raw(b"GET / extra words HTTP/1.1\r\nHost: x\r\n\r\n")
+        self.assertTrue(resp.startswith(b"HTTP/1.1 400"), resp[:80])
+
+    def test_malformed_requests_leave_no_traceback(self):
+        self._raw(b"FOO / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+        self._raw(b"GET / HTTP/2.0\r\nHost: x\r\n\r\n")
+        log = (self.srv.workdir / "server.log").read_text(encoding="utf-8", errors="replace")
+        self.assertNotIn("TypeError", log)
+        self.assertNotIn("Traceback", log)
+
+
 # ============================ 路由表 ============================
 
 class RouteTableTests(unittest.TestCase):
