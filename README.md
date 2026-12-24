@@ -63,7 +63,7 @@ fn-meeting 是一个运行在 **飞牛 fnOS** 上的原生 FPK 应用：通过�
 - **识别、声纹、纪要都可以选云端或本地**：腾讯云、通义千问 Qwen-Audio、NAS 本地的 `speech-lab`
   （sherpa-onnx 流式 / 离线模型 + 声纹 + 说话人分离）、以及 WorkBuddy 桌面客户端中继；
 - **数据落在自己的 NAS**：SQLite + 本地录音文件，按 NAS 用户隔离，录音与声纹不出内网即可完成全流程；
-- **后端零第三方依赖**：`app/bin/server.py` 只用 Python 标准库（HTTP、SQLite、HMAC、多线程、ffmpeg 子进程），
+- **后端零第三方依赖**：`app/bin/server.py`（入口）与 `app/bin/fnmeeting/` 包只用 Python 标准库（HTTP、SQLite、HMAC、多线程、ffmpeg 子进程），
   前端是原生 HTML/CSS/JS，没有构建步骤，方便在 NAS 上直接热修；
 - **可观测**：每一次 ASR / 声纹 / 大模型调用都写入 `ai_calls` 流水，能看调用量、耗时、估算费用与失败原因。
 
@@ -572,6 +572,9 @@ flowchart LR
 5. 桌面端被登出或会话失效时，管理员可在「参数配置 → WorkBuddy」点「登录 WorkBuddy」重新登录
    （1.16.7）：中继走官方的浏览器登录流程取回令牌，识别与积分任务立即恢复；再点「重启容器内客户端」
    让桌面端带上新会话，AI 纪要随之恢复。令牌文件 `/opt/wb/state/asr-token.json` 同时作为兜底。
+   **注意**：网页链接登录与浏览器里已登录的 workbuddy.cn 网页端共用同一会话，网页端静默刷新会把桌面端
+   手里的 refreshToken 挤掉导致再次登出；1.16.8 起参数配置页暂时隐藏这两个入口，后端接口保留，
+   目前请在容器远程桌面里直接登录 WorkBuddy 客户端。
 
 ### 接口
 
@@ -748,7 +751,8 @@ fn-meeting/
 ├── build_icons.py           # 图标生成脚本
 ├── app/
 │   ├── bin/
-│   │   ├── server.py        # 后端全部逻辑（Python 标准库）
+│   │   ├── server.py        # 后端入口（薄启动器，业务在 fnmeeting/ 包）
+│   │   ├── fnmeeting/       # 后端模块：配置/数据库/识别/声纹/腾讯会议/HTTP 路由（api_*）
 │   │   ├── ffmpeg           # 静态 ffmpeg（x86_64，音频解码/合并/切片）
 │   │   ├── FFMPEG-GPLv3.txt # ffmpeg 许可证
 │   │   └── tmeet            # 腾讯会议官方 Linux CLI

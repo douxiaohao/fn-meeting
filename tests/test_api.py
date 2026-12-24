@@ -590,11 +590,12 @@ class RouteTableTests(unittest.TestCase):
     """不启服务，直接检查路由表自身的完整性。"""
 
     def _handler_cls(self):
-        import importlib.util
-        spec = importlib.util.spec_from_file_location("fnm_server", SERVER)
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        return mod.Handler
+        # 后端已拆成 app/bin/fnmeeting 包，HTTP 路由类在 fnmeeting.api 里
+        bin_dir = str(ROOT / "app" / "bin")
+        if bin_dir not in sys.path:
+            sys.path.insert(0, bin_dir)
+        import fnmeeting.api as api
+        return api.Handler
 
     def test_every_route_targets_an_existing_method(self):
         H = self._handler_cls()

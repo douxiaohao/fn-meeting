@@ -1031,7 +1031,8 @@ async function wbLoginPoll(state) {
   }, 2000);
 }
 
-$('wbLogin').onclick = async () => {
+// 入口按钮当前在 admin.html 中隐藏（与浏览器会话冲突待改进）；保留绑定，元素不存在时跳过
+if ($('wbLogin')) $('wbLogin').onclick = async () => {
   const btn = $('wbLogin');
   const box = $('wbAuth');
   if ($('cWbLlmToken').value.trim()) {
@@ -1058,7 +1059,7 @@ $('wbLogin').onclick = async () => {
   }
 };
 
-$('wbCopy').onclick = async () => {
+if ($('wbCopy')) $('wbCopy').onclick = async () => {
   const url = $('wbAuthLink').textContent || '';
   if (!url) return;
   try {
@@ -1069,7 +1070,7 @@ $('wbCopy').onclick = async () => {
   }
 };
 
-$('wbDesktopRestart').onclick = async () => {
+if ($('wbDesktopRestart')) $('wbDesktopRestart').onclick = async () => {
   const btn = $('wbDesktopRestart');
   if (!window.confirm('将重启 NAS 容器内的 WorkBuddy 客户端（约 1~2 分钟），期间 WorkBuddy 通道不可用。继续？')) return;
   btn.disabled = true;

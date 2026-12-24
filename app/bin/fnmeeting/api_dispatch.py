@@ -1,0 +1,296 @@
+"""路由表与分发：do_GET/POST/DELETE、健康检查、能力探测与 WorkBuddy 登录接口。"""
+
+from __future__ import annotations
+
+import inspect
+import re
+import traceback
+from urllib.error import HTTPError
+from urllib.parse import urlsplit
+
+from .cloud import wb_llm_check
+from .config import CFG, GATEWAY_PREFIX, VERSION, rt_enabled
+from .local_ai import asr_provider, local_asr_health, local_asr_model, local_sv_health, vp_provider, vp_threshold
+from .processing import rt_ready
+from .qwen import qwen_check, qwen_model, remember_qwen_sid
+from .rt import gen_rt_ticket, remember_rt_provider
+from .voiceprint import vp_health_async
+from .wb import WB_ASR_MODEL, wb_asr_check, wb_credits_query, wb_login_desktop_restart, wb_login_poll, wb_login_start
+
+MEETING_RE = re.compile(r"/api/meetings/([0-9a-f\-]{36})")
+MEETING_ACTION_RE = re.compile(r"/api/meetings/([0-9a-f\-]{36})/(update|resummarize|chunk|finish|live|vp-retry|merge-speakers|ai-edit)")
+
+class DispatchMixin:
+    """路由表与分发：do_GET/POST/DELETE、健康检查、能力探测与 WorkBuddy 登录接口。"""
+
+    def _health(self):
+        return self._send_json({"ok": True, "service": "fn-meeting", "version": VERSION})
+
+    def _me(self):
+        uid, name, admin = self._identity()
+        hkeys = [k for k in self.headers.keys() if k.lower().startswith("x-trim")]
+        return self._send_json({"uid": uid, "name": name, "admin": admin, "headers": hkeys})
+
+    def _caps(self):
+        """各能力当前是否可用。不含凭据，未登录也可访问（首页据此决定是否显示录音开关）。"""
+        provider = vp_provider()
+        rt_ok, rt_why = rt_ready()
+        vp_ready = None
+        vp_err = ""
+        if provider == "local":
+            h = local_sv_health()
+            vp_ok = bool(h.get("ok"))
+            vp_ready = vp_ok
+            vp_err = h.get("error") or ""
+        else:
+            vp_ok = bool((CFG.get("TC_API_SECRETID") or "").strip()
+                         and (CFG.get("TC_API_SECRETKEY") or "").strip())
+            if vp_ok:
+                st = vp_health_async()
+                if st.get("checked"):
+                    vp_ready = bool(st.get("ok"))
+                    vp_err = st.get("error") or ""
+        return self._send_json({
+            "realtime": rt_ok,
+            "rt_enabled": rt_enabled(),
+            "rt_why": rt_why,
+            "rt_provider": asr_provider("rt"),
+            "off_provider": asr_provider("off"),
+            "voiceprint": vp_ok,
+            "voiceprint_ready": vp_ready,
+            "voiceprint_error": vp_err,
+            "vp_provider": provider,
+            "threshold": vp_threshold(),
+            "rt_engine": (local_asr_model() if asr_provider("rt") == "local"
+                          else (qwen_model("rt") if asr_provider("rt") == "qwen"
+                                else (WB_ASR_MODEL if asr_provider("rt") == "workbuddy"
+                                      else CFG.get("TC_RT_ENGINE", "bigmodel")))),
+        })
+
+    def _asr_ticket(self):
+        """签发实时识别票据。需登录；经本应用转发的通道会把 sid 绑定到当前用户。"""
+        ident = self._require_login()
+        if not ident:
+            return None
+        uid = ident[0]
+        _, tq = self._current_path()
+        try:
+            t = gen_rt_ticket(uid)
+            # 记下这场会实际用的通道，结束记账时按它落账（本地/Qwen 不该记腾讯的钱）
+            meeting = (tq.get("meeting") or [""])[0].strip()
+            remember_rt_provider(meeting, t.get("mode") or "tencent")
+            if t.get("mode") == "qwen" and t.get("sid"):
+                remember_qwen_sid(t["sid"], meeting)
+            return self._send_json(t)
+        except Exception as e:  # noqa: BLE001
+            return self._send_json({"detail": str(e)}, 503)
+
+    def _asr_local_check(self):
+        if not self._require_admin():
+            return None
+        h = local_asr_health(force=True)
+        h.pop("at", None)
+        h["model_setting"] = local_asr_model()
+        h["rt_provider"] = asr_provider("rt")
+        h["off_provider"] = asr_provider("off")
+        return self._send_json(h)
+
+    def _asr_qwen_check(self):
+        if not self._require_admin():
+            return None
+        return self._send_json(qwen_check())
+
+    def _llm_wb_check(self):
+        if not self._require_admin():
+            return None
+        return self._send_json(wb_llm_check())
+
+    def _asr_wb_check(self):
+        if not self._require_admin():
+            return None
+        return self._send_json(wb_asr_check())
+
+    def _wb_credits(self):
+        if not self._require_admin():
+            return None
+        return self._send_json(wb_credits_query())
+
+    def _wb_login_start(self):
+        """发起 WorkBuddy 登录（仅管理员）：返回网页登录地址。"""
+        if not self._require_admin():
+            return None
+        try:
+            return self._send_json(wb_login_start())
+        except Exception as e:  # noqa: BLE001
+            return self._send_json({"detail": str(e)}, 502)
+
+    def _wb_login_poll(self, query):
+        ident = self._require_admin()
+        if not ident:
+            return None
+        try:
+            return self._send_json(wb_login_poll((query or {}).get("state", [""])[0]))
+        except Exception as e:  # noqa: BLE001
+            return self._send_json({"detail": str(e)}, 502)
+
+    def _wb_login_desktop_restart(self):
+        ident = self._require_admin()
+        if not ident:
+            return None
+        try:
+            return self._send_json(wb_login_desktop_restart())
+        except Exception as e:  # noqa: BLE001
+            # 桌面客户端一退出容器就会重启，应答可能来不及送达；连接中断不代表指令没发出
+            msg = str(e)
+            if "连不上" in msg:
+                return self._send_json({"ok": False, "hint": "重启指令可能已发出（连接在容器重启时断开）；"
+                                                "请稍后点「检测 WorkBuddy 通道」确认"})
+            return self._send_json({"detail": msg}, 502)
+
+    # GET：路径 -> 处理方法名。新增 GET 接口只需在此登记一行。
+    # 标 admin 的仅管理员可用；/api/admin/ 前缀下未标注的接口是「按本人数据」返回的，
+    # 登录用户均可调用，并不要求管理员。
+    GET_ROUTES = {
+        "/api/health": "_health",
+        "/api/me": "_me",
+        "/api/caps": "_caps",
+        "/api/asr/ticket": "_asr_ticket",
+        "/api/asr/local/check": "_asr_local_check",   # admin
+        "/api/asr/qwen/check": "_asr_qwen_check",     # admin
+        "/api/llm/wb/check": "_llm_wb_check",         # admin
+        "/api/asr/wb/check": "_asr_wb_check",         # admin
+        "/api/asr/wb/credits": "_wb_credits",         # admin
+        "/api/wb/login/poll": "_wb_login_poll",      # admin
+        "/api/config": "_get_config",
+        "/admin": "_serve_admin_page",
+        "/admin/": "_serve_admin_page",
+        "/admin.html": "_serve_admin_page",
+        "/api/admin/overview": "_admin_overview",
+        "/api/admin/meetings": "_admin_meetings",
+        "/api/admin/speakers": "_admin_speakers",
+        "/api/admin/speakers/trace": "_admin_speaker_trace",
+        "/api/admin/ai-stats": "_admin_ai_stats",
+        "/api/admin/ai-calls": "_admin_ai_calls",
+        "/api/admin/ai-calls/titles": "_admin_ai_call_titles",
+        "/api/admin/logs": "_admin_logs",
+        "/api/tmeet/status": "_tmeet_status",
+        "/api/tmeet/login-status": "_tmeet_login_status",
+        "/api/tmeet/items": "_tmeet_items",
+        "/api/meetings": "_list_meetings",
+        "/api/speakers": "_list_speakers",
+        "/api/speaker-groups": "_list_speaker_groups",
+    }
+
+    # POST：路径 -> 处理方法名
+    POST_ROUTES = {
+        "/api/meetings": "_create_meeting",
+        "/api/import/text": "_import_text",
+        "/api/import/audio": "_create_meeting",
+        "/api/meetings/init": "_init_meeting",
+        "/api/config": "_save_config",
+        "/api/asr/live": "_asr_live",
+        "/api/asr/live/end": "_asr_live_end",
+        "/api/admin/speakers/delete": "_admin_delete_speaker",
+        "/api/admin/speakers/add": "_admin_add_speaker",
+        "/api/admin/vp-probe": "_admin_vp_probe",
+        "/api/admin/vp-migrate": "_admin_vp_migrate",
+        "/api/tmeet/login": "_tmeet_login",
+        "/api/tmeet/sync": "_tmeet_sync",
+        "/api/tmeet/backfill": "_tmeet_backfill",
+        "/api/tmeet/logout": "_tmeet_logout",
+        "/api/wb/login/start": "_wb_login_start",            # admin
+        "/api/wb/login/desktop-restart": "_wb_login_desktop_restart",  # admin
+    }
+
+    # POST /api/meetings/{id}/{action} -> 处理方法名
+    MEETING_ACTIONS = {
+        "update": "_update_meeting",
+        "resummarize": "_resummarize",
+        "chunk": "_add_chunk",
+        "finish": "_finish_meeting",
+        "vp-retry": "_retry_voiceprint",
+        "merge-speakers": "_merge_speakers",
+        "ai-edit": "_ai_edit_report",
+    }
+
+    def _call_route(self, routes: dict, path: str, query: dict):
+        """按路由表调用处理方法。未命中返回 False，由调用方继续做正则路由与静态文件。
+
+        是否传入 query 由处理方法的签名决定（除 self 外还声明了参数才传），
+        这样新增接口时不需要再维护一份「哪些接口要 query」的名单。
+        """
+        name = routes.get(path)
+        if not name:
+            return False
+        fn = getattr(self, name)
+        if inspect.signature(fn).parameters:
+            fn(query)
+        else:
+            fn()
+        return True
+
+    def do_GET(self):
+        raw_path = urlsplit(self.path).path
+        # 网关入口 /app/fn-meeting 不带结尾斜杠时，相对路径会解析到 /app/ 下，
+        # 这里补一个 302 到带斜杠的地址，保证前端资源与 API 都能正确解析。
+        if (GATEWAY_PREFIX and raw_path.rstrip("/") == GATEWAY_PREFIX.rstrip("/")
+                and not raw_path.endswith("/")):
+            self.send_response(302)
+            self.send_header("Location", GATEWAY_PREFIX + "/")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        path, query = self._current_path()
+        try:
+            if self._call_route(self.GET_ROUTES, path, query):
+                return None
+            m = MEETING_ACTION_RE.fullmatch(path)
+            if m and m.group(2) == "live":
+                return self._live_state(m.group(1))
+            m2 = MEETING_RE.fullmatch(path)
+            if m2:
+                return self._get_meeting(m2.group(1))
+            if path.startswith("/media/"):
+                return self._serve_media(path[len("/media/"):], query)
+            return self._serve_static(path)
+        except HTTPError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            traceback.print_exc()
+            return self._send_json({"detail": str(e)}, 500)
+
+    def do_HEAD(self):
+        path, query = self._current_path()
+        if path.startswith("/media/"):
+            return self._serve_media(path[len("/media/"):], query, head=True)
+        if path in ("/api/health",):
+            return self._send_json({"ok": True})
+        return self._send_text("", 200)
+
+    def do_POST(self):
+        path, query = self._current_path()
+        try:
+            if self._call_route(self.POST_ROUTES, path, query):
+                return None
+            m = MEETING_ACTION_RE.fullmatch(path)
+            if m:
+                name = self.MEETING_ACTIONS.get(m.group(2))
+                if name:
+                    return getattr(self, name)(m.group(1))
+            return self._send_json({"detail": "Not Found"}, 404)
+        except ValueError as e:
+            return self._send_json({"detail": str(e)}, 400)
+        except Exception as e:  # noqa: BLE001
+            traceback.print_exc()
+            return self._send_json({"detail": str(e)}, 500)
+
+    def do_DELETE(self):
+        path, _ = self._current_path()
+        try:
+            m = MEETING_RE.fullmatch(path)
+            if m:
+                return self._delete_meeting(m.group(1))
+            return self._send_json({"detail": "Not Found"}, 404)
+        except Exception as e:  # noqa: BLE001
+            traceback.print_exc()
+            return self._send_json({"detail": str(e)}, 500)

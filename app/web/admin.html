@@ -1087,6 +1087,9 @@
             <div class="hint" id="hWbLlm">还没探测过</div>
             <div class="hint" id="hWbCredits" style="display:none"></div>
           </div>
+          <!-- 暂未启用（2026-12 首次上线后与浏览器会话冲突反复掉线，先隐藏入口；
+               后端 /api/wb/login/* 保留，改进后再启用：把 template 内容挪回 boxWbChecks 即可） -->
+          <template id="tplWbLoginDisabled">
           <div class="cfg-field full" data-need="llm_wb">
             <div style="display:flex;gap:8px;flex-wrap:wrap">
               <button class="btn" id="wbLogin" style="padding:6px 12px;font-size:12px">登录 WorkBuddy</button>
@@ -1107,6 +1110,7 @@
               <div id="wbAuthMsg" style="margin-top:6px;color:var(--muted)"></div>
             </div>
           </div>
+          </template>
         </div>
       </div>
     </section>
