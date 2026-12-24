@@ -18,6 +18,7 @@ import tempfile
 import time
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -336,6 +337,44 @@ class AdminOnlyTests(ServerCase):
     def test_admin_can_save_config(self):
         code, d, _ = self.srv.post("/api/config", ADMIN, {"RT_ENABLED": "1"}, via="socket")
         self.assertEqual(code, 200)
+
+
+# ============================ WorkBuddy 登录 ============================
+
+class WbLoginTests(ServerCase):
+    """参数配置页的 WorkBuddy 登录接口：仅管理员可用，登录状态参数先校验再转发。"""
+    POST_PATHS = ["/api/wb/login/start", "/api/wb/login/desktop-restart"]
+
+    def test_normal_user_gets_403(self):
+        for p in self.POST_PATHS:
+            with self.subTest(path=p):
+                code, d, _ = self.srv.post(p, ALICE, {}, via="socket")
+                self.assertEqual(code, 403)
+        code, d, _ = self.srv.get("/api/wb/login/poll?state=0123456789abcdef0123456789abcdef", ALICE, via="socket")
+        self.assertEqual(code, 403)
+
+    def test_unauthenticated_gets_401(self):
+        for p in self.POST_PATHS:
+            with self.subTest(path=p):
+                code, d, _ = self.srv.post(p, via="socket")
+                self.assertEqual(code, 401)
+        code, d, _ = self.srv.get("/api/wb/login/poll?state=0123456789abcdef0123456789abcdef", via="socket")
+        self.assertEqual(code, 401)
+
+    def test_malformed_state_is_rejected_before_reaching_relay(self):
+        for state in ("", "abc", "0123456789abcdef/../x", "0123456789abcdef?x=1"):
+            with self.subTest(state=state):
+                code, d, _ = self.srv.get("/api/wb/login/poll?state=" + urllib.parse.quote(state), ADMIN, via="socket")
+                self.assertEqual(code, 502)
+                self.assertIn("登录状态参数无效", d["detail"])
+
+    def test_admin_without_relay_token_gets_readable_error(self):
+        code, d, _ = self.srv.post("/api/wb/login/start", ADMIN, {}, via="socket")
+        self.assertEqual(code, 502)
+        self.assertIn("中继令牌", d["detail"])
+        code, d, _ = self.srv.get("/api/wb/login/poll?state=0123456789abcdef0123456789abcdef", ADMIN, via="socket")
+        self.assertEqual(code, 502)
+        self.assertIn("中继令牌", d["detail"])
 
 
 # ============================ 凭据不外泄 ============================

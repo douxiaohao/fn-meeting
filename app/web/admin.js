@@ -992,6 +992,100 @@ $('checkWbCredits').onclick = async () => {
   }
 };
 
+/* 容器内 WorkBuddy 登录：官方浏览器登录 → 中继取回令牌（识别/积分任务即时恢复），
+   并写入桌面端会话文件；AI 纪要用的本地网关要等桌面客户端重启后才带上新会话 */
+let wbAuthTimer = null;
+
+function wbAuthStopPolling() {
+  clearInterval(wbAuthTimer);
+  wbAuthTimer = null;
+}
+
+function wbAuthSetMsg(text, color) {
+  const el = $('wbAuthMsg');
+  el.textContent = text;
+  el.style.color = color || '';
+}
+
+async function wbLoginPoll(state) {
+  clearInterval(wbAuthTimer);
+  wbAuthTimer = setInterval(async () => {
+    let r;
+    try { r = await api('api/wb/login/poll?state=' + encodeURIComponent(state)); } catch (e) { return; }
+    if (r && r.done === false) return;
+    wbAuthStopPolling();
+    if (r && r.ok) {
+      const who = (r.account && (r.account.nickname || '')) || 'WorkBuddy';
+      wbAuthSetMsg(`登录成功：${who}。识别与积分任务已恢复。`, 'var(--ok, #1d9b6c)');
+      $('wbAuth').classList.add('hidden');
+      toast('WorkBuddy 登录成功');
+      $('hWbLogin').textContent = `已登录 ${who}` + (r.expires_at ? ` · 令牌至 ${r.expires_at.slice(0, 10)}` : '');
+      if (r.desktop_restart_needed) {
+        $('hWbLogin').textContent += '。AI 纪要还需点「重启容器内客户端」后恢复';
+      } else if (r.desktop_error) {
+        $('hWbLogin').textContent += `。桌面端会话未写入：${r.desktop_error}`;
+      }
+    } else {
+      wbAuthSetMsg((r && r.error) || '登录未完成，请重新发起', 'var(--danger, #c33)');
+    }
+  }, 2000);
+}
+
+$('wbLogin').onclick = async () => {
+  const btn = $('wbLogin');
+  const box = $('wbAuth');
+  if ($('cWbLlmToken').value.trim()) {
+    $('hWbLogin').textContent = '中继令牌还没保存：请先点下方「保存配置」，再登录';
+    return;
+  }
+  btn.disabled = true;
+  box.classList.remove('hidden');
+  $('wbAuthLink').href = '#';
+  $('wbAuthLink').textContent = '';
+  wbAuthSetMsg('正在生成登录链接…');
+  wbAuthStopPolling();
+  try {
+    const r = await api('api/wb/login/start', { method: 'POST' });
+    if (!r || !r.url) throw new Error((r && r.error) || '未取得登录链接');
+    $('wbAuthLink').href = r.url;
+    $('wbAuthLink').textContent = r.url;
+    wbAuthSetMsg('等待你在浏览器里完成登录…（完成后这里会自动提示）');
+    wbLoginPoll(r.state);
+  } catch (e) {
+    wbAuthSetMsg('发起失败：' + e.message, 'var(--danger, #c33)');
+  } finally {
+    btn.disabled = false;
+  }
+};
+
+$('wbCopy').onclick = async () => {
+  const url = $('wbAuthLink').textContent || '';
+  if (!url) return;
+  try {
+    await navigator.clipboard.writeText(url);
+    toast('链接已复制');
+  } catch (e) {
+    window.prompt('复制下面的链接', url);
+  }
+};
+
+$('wbDesktopRestart').onclick = async () => {
+  const btn = $('wbDesktopRestart');
+  if (!window.confirm('将重启 NAS 容器内的 WorkBuddy 客户端（约 1~2 分钟），期间 WorkBuddy 通道不可用。继续？')) return;
+  btn.disabled = true;
+  const el = $('hWbLogin');
+  el.textContent = '正在重启容器内客户端…';
+  try {
+    const r = await api('api/wb/login/desktop-restart', { method: 'POST' });
+    el.textContent = (r && r.hint) || '重启指令已发出';
+  } catch (e) {
+    // 容器随即重启时连接会被断开，请求报错不代表重启失败
+    el.textContent = '重启指令已发出（连接在重启中断开属正常）：' + e.message;
+  } finally {
+    btn.disabled = false;
+  }
+};
+
 $('saveCfg').onclick = async () => {
   const body = {};
   const put = (k, v) => { if (v) body[k] = v; };

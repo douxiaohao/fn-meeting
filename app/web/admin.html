@@ -1087,6 +1087,26 @@
             <div class="hint" id="hWbLlm">还没探测过</div>
             <div class="hint" id="hWbCredits" style="display:none"></div>
           </div>
+          <div class="cfg-field full" data-need="llm_wb">
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <button class="btn" id="wbLogin" style="padding:6px 12px;font-size:12px">登录 WorkBuddy</button>
+              <button class="btn" id="wbDesktopRestart" style="padding:6px 12px;font-size:12px">重启容器内客户端</button>
+            </div>
+            <div class="hint" id="hWbLogin">容器内 WorkBuddy 登录失效时，在这里重新登录，不用进远程桌面</div>
+            <div id="wbAuth" class="hidden"
+                 style="margin-top:8px;padding:12px;border-radius:8px;font-size:12px;line-height:1.8;background:var(--soft)">
+              <div style="margin-bottom:6px">
+                在浏览器打开下面的链接完成登录（30 分钟内有效）。登录成功后会自动恢复识别与积分任务；
+                AI 纪要还需要再点一次「重启容器内客户端」才会恢复。
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+                <a id="wbAuthLink" href="#" target="_blank" rel="noopener"
+                   style="color:var(--primary);word-break:break-all;flex:1;min-width:200px"></a>
+                <button class="btn" id="wbCopy">复制链接</button>
+              </div>
+              <div id="wbAuthMsg" style="margin-top:6px;color:var(--muted)"></div>
+            </div>
+          </div>
         </div>
       </div>
     </section>

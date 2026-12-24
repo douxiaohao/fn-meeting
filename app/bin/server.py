@@ -46,7 +46,7 @@ from urllib.request import Request, urlopen
 
 # ---------------- 路径与配置 ----------------
 
-VERSION = "1.16.6"
+VERSION = "1.16.7"
 
 APP_PORT = int(os.environ.get("APP_PORT", "12770"))
 WEBROOT = Path(os.environ.get("WEBROOT", "./web")).resolve()
@@ -4586,6 +4586,51 @@ def wb_asr_check() -> dict:
     return out
 
 
+# ---------------- WorkBuddy 登录（1.16.7）----------------
+# 容器内 WorkBuddy 登录失效后，在参数配置页重新登录：本应用只把请求转给中继，
+# 由中继走官方「浏览器登录」流程（创建登录状态 → 用户浏览器登录 → 轮询取令牌）。
+# 令牌只保存在容器中继一侧，本应用不接触、不保存令牌本身。
+WB_LOGIN_STATE_RE = re.compile(r"^[0-9A-Za-z-]{16,64}$")
+
+
+def wb_login_start() -> dict:
+    """让中继创建登录状态，返回网页登录地址。"""
+    d = wb_llm_http("POST", "/api/v1/auth/start", payload={}, timeout=20)
+    if not isinstance(d, dict) or not d.get("authUrl"):
+        raise RuntimeError(str((d or {}).get("error") or "中继未返回登录地址") if isinstance(d, dict)
+                           else "中继返回格式异常")
+    return {"state": str(d.get("state") or ""), "url": str(d["authUrl"]),
+            "expires_in": int(d.get("expiresIn") or 1800)}
+
+
+def wb_login_poll(state: str) -> dict:
+    """查询登录结果；成功时中继已写好令牌文件与桌面端会话文件。"""
+    state = str(state or "").strip()
+    if not WB_LOGIN_STATE_RE.match(state):
+        raise RuntimeError("登录状态参数无效")
+    d = wb_llm_http("GET", f"/api/v1/auth/poll?state={state}", timeout=20)
+    if not isinstance(d, dict):
+        raise RuntimeError("中继返回格式异常")
+    out = {"ok": bool(d.get("ok")), "done": bool(d.get("done")), "error": str(d.get("error") or "")}
+    if d.get("done"):
+        acc = d.get("account") if isinstance(d.get("account"), dict) else {}
+        out.update({
+            "account": {"nickname": str(acc.get("nickname") or ""), "uid_tail": str(acc.get("uid_tail") or "")},
+            "expires_at": str(d.get("expires_at") or ""),
+            "desktop_restart_needed": bool(d.get("desktop_restart_needed")),
+            "desktop_error": str(d.get("desktop_error") or ""),
+        })
+    return out
+
+
+def wb_login_desktop_restart() -> dict:
+    """让中继重启容器内的 WorkBuddy 桌面客户端（新会话在重启后生效）。"""
+    d = wb_llm_http("POST", "/api/v1/auth/desktop-restart", payload={}, timeout=15)
+    if not isinstance(d, dict):
+        raise RuntimeError("中继返回格式异常")
+    return {"ok": bool(d.get("ok")), "hint": str(d.get("hint") or "重启指令已发出")}
+
+
 WB_CREDITS_HISTORY_KEY = "wb_credits_history"
 WB_CREDITS_HISTORY_MAX = 30
 
@@ -5564,6 +5609,38 @@ class Handler(BaseHTTPRequestHandler):
             return None
         return self._send_json(wb_credits_query())
 
+    def _wb_login_start(self):
+        """发起 WorkBuddy 登录（仅管理员）：返回网页登录地址。"""
+        if not self._require_admin():
+            return None
+        try:
+            return self._send_json(wb_login_start())
+        except Exception as e:  # noqa: BLE001
+            return self._send_json({"detail": str(e)}, 502)
+
+    def _wb_login_poll(self, query):
+        ident = self._require_admin()
+        if not ident:
+            return None
+        try:
+            return self._send_json(wb_login_poll((query or {}).get("state", [""])[0]))
+        except Exception as e:  # noqa: BLE001
+            return self._send_json({"detail": str(e)}, 502)
+
+    def _wb_login_desktop_restart(self):
+        ident = self._require_admin()
+        if not ident:
+            return None
+        try:
+            return self._send_json(wb_login_desktop_restart())
+        except Exception as e:  # noqa: BLE001
+            # 桌面客户端一退出容器就会重启，应答可能来不及送达；连接中断不代表指令没发出
+            msg = str(e)
+            if "连不上" in msg:
+                return self._send_json({"ok": False, "hint": "重启指令可能已发出（连接在容器重启时断开）；"
+                                                "请稍后点「检测 WorkBuddy 通道」确认"})
+            return self._send_json({"detail": msg}, 502)
+
     # ---- 路由表 ----
     # GET：路径 -> 处理方法名。新增 GET 接口只需在此登记一行。
     # 标 admin 的仅管理员可用；/api/admin/ 前缀下未标注的接口是「按本人数据」返回的，
@@ -5578,6 +5655,7 @@ class Handler(BaseHTTPRequestHandler):
         "/api/llm/wb/check": "_llm_wb_check",         # admin
         "/api/asr/wb/check": "_asr_wb_check",         # admin
         "/api/asr/wb/credits": "_wb_credits",         # admin
+        "/api/wb/login/poll": "_wb_login_poll",      # admin
         "/api/config": "_get_config",
         "/admin": "_serve_admin_page",
         "/admin/": "_serve_admin_page",
@@ -5615,6 +5693,8 @@ class Handler(BaseHTTPRequestHandler):
         "/api/tmeet/sync": "_tmeet_sync",
         "/api/tmeet/backfill": "_tmeet_backfill",
         "/api/tmeet/logout": "_tmeet_logout",
+        "/api/wb/login/start": "_wb_login_start",            # admin
+        "/api/wb/login/desktop-restart": "_wb_login_desktop_restart",  # admin
     }
     # POST /api/meetings/{id}/{action} -> 处理方法名
     MEETING_ACTIONS = {
