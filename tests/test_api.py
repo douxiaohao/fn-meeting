@@ -1,0 +1,579 @@
+#!/usr/bin/env python3
+"""fn-meeting 接口测试（仅用标准库 unittest，无需安装任何依赖）。
+
+运行方式：
+    python3 -m unittest discover -s tests -v
+
+测试会在临时目录里以子进程方式启动真实的服务进程（同时监听 TCP 与 Unix Socket），
+每个用例使用独立端口与独立数据目录，互不影响，结束后自动清理。
+"""
+from __future__ import annotations
+
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SERVER = ROOT / "app" / "bin" / "server.py"
+WEBROOT = ROOT / "app" / "web"
+BASE_PORT = 21400          # 测试端口区间 21400~21499，避开正式的 12770
+ALICE = {"X-Trim-Userid": "1002", "X-Trim-Username": "alice", "X-Trim-Isadmin": "0"}
+BOB = {"X-Trim-Userid": "1003", "X-Trim-Username": "bob", "X-Trim-Isadmin": "0"}
+ADMIN = {"X-Trim-Userid": "1000", "X-Trim-Username": "admin", "X-Trim-Isadmin": "1"}
+SECRET_ID = "AKIDtestSecretId0001"
+SECRET_KEY = "sk-test-secretkey-0001"
+LLM_KEY = "llm-test-0001"
+
+
+class UnixSocketConnection(__import__("http.client", fromlist=["HTTPConnection"]).HTTPConnection):
+    """经 Unix Socket 发 HTTP，等价于飞牛网关转发到本应用的请求。"""
+
+    def __init__(self, sock_path: str, timeout: float = 15):
+        super().__init__("localhost", timeout=timeout)
+        self._sock_path = sock_path
+
+    def connect(self):
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(self.timeout)
+        s.connect(self._sock_path)
+        self.sock = s
+
+
+class ServerFixture:
+    """一个真实运行的服务实例（子进程），用完即停。"""
+
+    def __init__(self, port: int, workdir: Path, cfg: dict | None = None):
+        self.port = port
+        self.workdir = workdir
+        self.data_dir = workdir / "data"
+        self.sock = str(workdir / "app.sock")
+        self.config = workdir / "config.json"
+        base = {
+            "TC_SDKAPPID": "1400000000", "TC_SECRETKEY": SECRET_KEY,
+            "TC_API_SECRETID": SECRET_ID, "TC_API_SECRETKEY": "tk-test-0001",
+            "LLM_API_KEY": LLM_KEY, "RT_ENABLED": "1",
+            # 让导入后的后台处理指向本机一个不监听的端口：立刻被拒，测试期间不向外部接口发请求
+            "LLM_BASE_URL": "http://127.0.0.1:1", "LLM_MODEL": "test-model",
+            "ASR_OFF_PROVIDER": "local", "ASR_LOCAL_URL": "http://127.0.0.1:1",
+        }
+        base.update(cfg or {})
+        self.config.write_text(json.dumps(base), encoding="utf-8")
+        env = dict(os.environ)
+        env.update({
+            "APP_PORT": str(port), "WEBROOT": str(WEBROOT),
+            "DATA_DIR": str(self.data_dir), "CONFIG_FILE": str(self.config),
+            "GATEWAY_SOCKET": self.sock,
+            "TRIM_APPDEST": "",           # 固定使用上面的临时 socket，不读 shell 里的同名变量
+        })
+        self.log = open(workdir / "server.log", "wb")
+        self.proc = subprocess.Popen(
+            [sys.executable, str(SERVER)], cwd=str(ROOT), env=env,
+            stdout=self.log, stderr=subprocess.STDOUT)
+        self._wait_ready()
+
+    def _wait_ready(self, timeout: float = 15):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if self.proc.poll() is not None:
+                raise RuntimeError("服务启动即退出，见 " + str(self.workdir / "server.log"))
+            try:
+                self.get("/api/health")
+                return
+            except (OSError, urllib.error.URLError):
+                time.sleep(0.1)
+        raise RuntimeError("服务在 %.0f 秒内未就绪" % timeout)
+
+    # ---- 请求辅助 ----
+    def _do(self, method: str, path: str, headers: dict | None, body: bytes | None,
+            via: str, want: str):
+        hdrs = dict(headers or {})
+        data = None
+        if body is not None:
+            data = body
+            hdrs.setdefault("Content-Type", "application/json")
+        raw = None
+        if via == "socket":
+            c = UnixSocketConnection(self.sock)
+            c.request(method, path, body=data, headers=hdrs)
+            r = c.getresponse()
+            raw = r.read()
+            code, rhdrs = r.status, {k.lower(): v for k, v in r.getheaders()}
+            c.close()
+        else:
+            req = urllib.request.Request(
+                "http://127.0.0.1:%d%s" % (self.port, path), data=data, method=method, headers=hdrs)
+            try:
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    code, rhdrs, raw = resp.status, {k.lower(): v for k, v in resp.getheaders()}, resp.read()
+            except urllib.error.HTTPError as e:
+                code, rhdrs, raw = e.code, {k.lower(): v for k, v in e.headers.items()}, e.read()
+        if want == "json":
+            try:
+                return code, json.loads(raw or b"null"), rhdrs
+            except ValueError:
+                return code, raw.decode("utf-8", "replace"), rhdrs
+        return code, raw.decode("utf-8", "replace"), rhdrs
+
+    def get(self, path, headers=None, via="tcp", want="json"):
+        return self._do("GET", path, headers, None, via, want)
+
+    def post(self, path, headers=None, body=None, via="tcp", want="json"):
+        if isinstance(body, (dict, list)):
+            body = json.dumps(body).encode()
+        return self._do("POST", path, headers, body, via, want)
+
+    def delete(self, path, headers=None, via="tcp"):
+        return self._do("DELETE", path, headers, None, via, "json")
+
+    def stop(self):
+        if self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(timeout=8)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait(timeout=5)
+        self.log.close()
+
+
+_servers: list[ServerFixture] = []
+_ports = iter(range(BASE_PORT, BASE_PORT + 100))
+
+
+def make_server(cfg: dict | None = None) -> ServerFixture:
+    """创建一个服务实例；整个测试进程结束时统一关闭。"""
+    workdir = Path(tempfile.mkdtemp(prefix="fnmeet-test-"))
+    srv = ServerFixture(next(_ports), workdir, cfg)
+    _servers.append(srv)
+    return srv
+
+
+def make_meeting(srv: ServerFixture, headers: dict, title: str) -> str:
+    """用文本导入建一场会议，返回会议 id。"""
+    text = ("张三：这次周会我们对一下上线计划，接口联调周三前完成。"
+            "李四：测试用例还差支付部分，周四可以提测。"
+            "张三：那周五做回归，下周一上线。李四：好，风险点我再补一份清单。")
+    code, d, _ = srv.post("/api/import/text", headers, {"title": title, "text": text})
+    assert code == 200, (code, d)
+    return d["id"] if isinstance(d, dict) and "id" in d else d["meeting"]["id"]
+
+
+class ServerCase(unittest.TestCase):
+    """公共基类：每个测试类共用一个独立的服务实例（各自独立的数据目录与端口）。"""
+    CFG = None
+
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = make_server(cls.CFG)
+
+    @classmethod
+    def tearDownClass(cls):
+        pass   # 进程结束时由 atexit 统一清理，避免反复启停拖慢测试
+
+
+def _cleanup():
+    for s in _servers:
+        try:
+            s.stop()
+        except Exception:
+            pass
+    import shutil
+    for s in _servers:
+        shutil.rmtree(s.workdir, ignore_errors=True)
+
+
+import atexit  # noqa: E402
+
+atexit.register(_cleanup)
+
+
+# ============================ 身份识别 ============================
+
+class IdentityTests(ServerCase):
+    def test_health_is_public(self):
+        code, d, _ = self.srv.get("/api/health")
+        self.assertEqual(code, 200)
+        self.assertTrue(d["ok"])
+
+    def test_caps_is_public_and_has_no_secrets(self):
+        code, d, _ = self.srv.get("/api/caps")
+        self.assertEqual(code, 200)
+        raw = json.dumps(d)
+        self.assertNotIn(SECRET_ID, raw)
+        self.assertNotIn(SECRET_KEY, raw)
+
+    def test_gateway_without_login_is_not_admin(self):
+        """经网关且没有身份头：必须是未识别用户，不能是管理员。"""
+        code, d, _ = self.srv.get("/api/me", via="socket")
+        self.assertEqual(code, 200)
+        self.assertEqual(d["uid"], "unknown")
+        self.assertFalse(d["admin"])
+
+    def test_gateway_faked_localhost_host_is_not_admin(self):
+        """伪造 Host: localhost 不能再骗到管理员身份。"""
+        code, d, _ = self.srv.get("/api/me", {"Host": "localhost"}, via="socket")
+        self.assertFalse(d["admin"])
+
+    def test_loopback_direct_access_is_local_admin(self):
+        """本机直接访问（排障用）仍然免登录，这是保留下来的调试便利。"""
+        code, d, _ = self.srv.get("/api/me", via="tcp")
+        self.assertEqual(d["uid"], "local")
+        self.assertTrue(d["admin"])
+
+    def test_gateway_honours_identity_headers(self):
+        code, d, _ = self.srv.get("/api/me", ALICE, via="socket")
+        self.assertEqual((d["uid"], d["name"], d["admin"]), ("1002", "alice", False))
+
+
+# ============================ 未登录必须拒绝 ============================
+
+class RequireLoginTests(ServerCase):
+    def test_ticket_requires_login(self):
+        code, d, _ = self.srv.get("/api/asr/ticket", via="socket")
+        self.assertEqual(code, 401)
+
+    def test_live_push_requires_login(self):
+        code, d, _ = self.srv.post("/api/asr/live?sid=abc", via="socket")
+        self.assertEqual(code, 401)
+
+    def test_live_end_requires_login(self):
+        code, d, _ = self.srv.post("/api/asr/live/end?sid=abc", via="socket")
+        self.assertEqual(code, 401)
+
+    def test_meetings_require_login(self):
+        code, d, _ = self.srv.get("/api/meetings", via="socket")
+        self.assertEqual(code, 401)
+
+    def test_create_meeting_requires_login(self):
+        code, d, _ = self.srv.post("/api/import/text", {"title": "x", "text": "y"}, via="socket")
+        self.assertEqual(code, 401)
+
+    def test_audio_upload_is_rejected_before_body_is_parsed(self):
+        """未登录的上传请求应在读取、解析请求体之前被拒绝。"""
+        headers = {"Content-Type": "multipart/form-data; boundary=zzz"}
+        code, d, _ = self.srv.post("/api/meetings", headers, b"not-a-real-multipart-body", via="socket")
+        self.assertEqual(code, 401, "未登录时应返回 401 而不是 400（请求体格式错误）")
+
+    VALID_ID = "0123abcd-4567-ef01-89ab-0123456789ab"
+
+    def test_meeting_existence_is_not_revealed(self):
+        """未登录时不能靠状态码探测某个会议 id 是否存在：一律 401，而不是 404/403。"""
+        mid = self.VALID_ID
+        for method, path in (("GET", "/api/meetings/%s" % mid), ("GET", "/api/meetings/%s/live" % mid),
+                             ("POST", "/api/meetings/%s/update" % mid), ("DELETE", "/api/meetings/%s" % mid)):
+            with self.subTest(path=path):
+                code, d, _ = self.srv._do(method, path, None, b"{}", "socket", "json")
+                self.assertEqual(code, 401)
+        # 对照：登录后才会得到真实的「不存在」
+        code, d, _ = self.srv.get("/api/meetings/%s" % mid, ALICE, via="socket")
+        self.assertEqual(code, 404)
+
+    def test_read_config_requires_login(self):
+        code, d, _ = self.srv.get("/api/config", via="socket")
+        self.assertEqual(code, 401)
+
+    def test_every_business_endpoint_rejects_unauthenticated(self):
+        """经网关、无身份头：除 health / caps / me 以外，所有接口都必须被拒绝。"""
+        mid = self.VALID_ID
+        cases = [("GET", "/api/meetings"), ("GET", "/api/speakers"), ("GET", "/api/speaker-groups"),
+                 ("GET", "/api/admin/overview"), ("GET", "/api/admin/meetings"), ("GET", "/api/admin/speakers"),
+                 ("GET", "/api/admin/ai-stats"), ("GET", "/api/admin/ai-calls"), ("GET", "/api/admin/ai-calls/titles"),
+                 ("GET", "/api/admin/logs"), ("GET", "/api/config"), ("GET", "/api/tmeet/status"),
+                 ("GET", "/api/tmeet/items"), ("GET", "/api/asr/ticket"), ("GET", "/api/caps"),
+                 ("POST", "/api/import/text"), ("POST", "/api/meetings/init"), ("POST", "/api/config"),
+                 ("POST", "/api/tmeet/sync"), ("POST", "/api/meetings/%s/finish" % mid),
+                 ("DELETE", "/api/meetings/%s" % mid), ("POST", "/api/asr/live?sid=abc")]
+        for method, path in cases:
+            with self.subTest(path=path):
+                code, d, _ = self.srv._do(method, path, None, b"{}", "socket", "json")
+                expected = 200 if path == "/api/caps" else (401, 403)
+                if isinstance(expected, tuple):
+                    self.assertIn(code, expected)
+                else:
+                    self.assertEqual(code, expected)
+
+    def test_ticket_ttl_is_bounded(self):
+        """腾讯云直连票据的有效期从 24 小时缩短为 4 小时。"""
+        code, t, _ = self.srv.get("/api/asr/ticket?meeting=m1", ALICE, via="socket")
+        self.assertEqual(code, 200, t)
+        self.assertEqual(t["expires_in"], 4 * 3600)
+
+
+# ============================ 仅管理员 ============================
+
+class AdminOnlyTests(ServerCase):
+    CHECK_PATHS = ["/api/asr/local/check", "/api/asr/qwen/check",
+                   "/api/llm/wb/check", "/api/asr/wb/check", "/api/asr/wb/credits",
+                   "/api/admin/logs", "/api/admin/vp-probe", "/api/admin/vp-migrate"]
+
+    def test_normal_user_gets_403(self):
+        for p in self.CHECK_PATHS:
+            with self.subTest(path=p):
+                code, d, _ = self.srv.get(p, ALICE, via="socket") if p.endswith(
+                    ("check", "credits", "logs")) else self.srv.post(p, ALICE, {}, via="socket")
+                self.assertEqual(code, 403, p)
+
+    def test_unauthenticated_gets_401(self):
+        """未登录是 401（需要登录），已登录但非管理员才是 403。"""
+        for p in self.CHECK_PATHS:
+            with self.subTest(path=p):
+                is_get = p.endswith(("check", "credits", "logs"))
+                code, d, _ = self.srv.get(p, via="socket") if is_get else self.srv.post(p, {}, via="socket")
+                self.assertEqual(code, 401, p)
+
+    def test_normal_user_cannot_save_config(self):
+        code, d, _ = self.srv.post("/api/config", ALICE, {"RT_ENABLED": "0"}, via="socket")
+        self.assertEqual(code, 403)
+
+    def test_admin_can_save_config(self):
+        code, d, _ = self.srv.post("/api/config", ADMIN, {"RT_ENABLED": "1"}, via="socket")
+        self.assertEqual(code, 200)
+
+
+# ============================ 凭据不外泄 ============================
+
+class CredentialLeakTests(ServerCase):
+    def test_config_never_returns_plaintext_secrets(self):
+        for who in (ALICE, ADMIN):
+            with self.subTest(user=who["X-Trim-Username"]):
+                code, c, _ = self.srv.get("/api/config", who, via="socket")
+                self.assertEqual(code, 200)
+                raw = json.dumps(c)
+                self.assertNotIn(SECRET_ID, raw)
+                self.assertNotIn(SECRET_KEY, raw)
+                self.assertNotIn(LLM_KEY, raw)
+                self.assertNotIn("secretid", c, "不应再下发 secretid 字段")
+                self.assertEqual(c["secretid_tail"], SECRET_ID[-4:])
+
+    def test_no_endpoint_leaks_secrets(self):
+        """把登录用户能访问的 GET 接口都扫一遍，确认没有任何一个带出明文凭据。"""
+        paths = ["/api/me", "/api/caps", "/api/config", "/api/meetings", "/api/speakers",
+                 "/api/speaker-groups", "/api/admin/overview", "/api/admin/meetings",
+                 "/api/admin/speakers", "/api/admin/ai-stats", "/api/admin/ai-calls",
+                 "/api/tmeet/status", "/api/tmeet/login-status"]
+        for p in paths:
+            with self.subTest(path=p):
+                code, raw, _ = self.srv.get(p, ALICE, via="socket", want="text")
+                for secret in (SECRET_ID, SECRET_KEY, LLM_KEY):
+                    self.assertNotIn(secret, raw, "%s 泄露了 %s" % (p, secret[:6]))
+
+
+# ============================ 数据隔离 ============================
+
+class IsolationTests(ServerCase):
+    def test_user_only_sees_own_meetings(self):
+        a = make_meeting(self.srv, ALICE, "alice 的会议")
+        b = make_meeting(self.srv, BOB, "bob 的会议")
+        code, items, _ = self.srv.get("/api/meetings", ALICE, via="socket")
+        self.assertEqual(code, 200)
+        ids = {m["id"] for m in items}
+        self.assertIn(a, ids)
+        self.assertNotIn(b, ids)
+        titles = " ".join(m["title"] for m in items)
+        self.assertNotIn("bob", titles)
+
+    def test_user_cannot_read_others_meeting(self):
+        b = make_meeting(self.srv, BOB, "bob 的会议")
+        code, d, _ = self.srv.get("/api/meetings/%s" % b, ALICE, via="socket")
+        self.assertEqual(code, 403)
+
+    def test_user_cannot_update_others_meeting(self):
+        b = make_meeting(self.srv, BOB, "bob 的会议")
+        code, d, _ = self.srv.post("/api/meetings/%s/update" % b, ALICE, {"title": "改名"}, via="socket")
+        self.assertEqual(code, 403)
+
+    def test_user_cannot_delete_others_meeting(self):
+        b = make_meeting(self.srv, BOB, "bob 的会议")
+        code, d, _ = self.srv.delete("/api/meetings/%s" % b, ALICE, via="socket")
+        self.assertEqual(code, 403)
+        code, d, _ = self.srv.get("/api/meetings/%s" % b, BOB, via="socket")
+        self.assertEqual(code, 200, "被他人尝试删除后会议必须仍然存在")
+
+    def test_owner_can_update_and_delete_own_meeting(self):
+        a = make_meeting(self.srv, ALICE, "alice 的会议")
+        code, d, _ = self.srv.post("/api/meetings/%s/update" % a, ALICE, {"title": "改过的标题"}, via="socket")
+        self.assertEqual(code, 200)
+        code, d, _ = self.srv.get("/api/meetings/%s" % a, ALICE, via="socket")
+        self.assertEqual(d["title"], "改过的标题")
+        code, d, _ = self.srv.delete("/api/meetings/%s" % a, ALICE, via="socket")
+        self.assertEqual(code, 200)
+        code, d, _ = self.srv.get("/api/meetings/%s" % a, ALICE, via="socket")
+        self.assertEqual(code, 404)
+
+    def test_admin_can_still_access_others_meeting(self):
+        """管理员跨用户访问是产品既定行为，本次保持不变，这里把它固定下来。"""
+        b = make_meeting(self.srv, BOB, "bob 的会议")
+        code, d, _ = self.srv.get("/api/meetings/%s" % b, ADMIN, via="socket")
+        self.assertEqual(code, 200)
+
+
+# ============================ 实时识别会话归属 ============================
+
+class LiveSidOwnershipTests(ServerCase):
+    """本地识别通道：用一个最小的假识别服务承接推流，不依赖 speech-lab。"""
+    CFG = {"ASR_RT_PROVIDER": "local"}
+
+    @classmethod
+    def setUpClass(cls):
+        import http.server
+        import threading
+
+        cls.hits: list[tuple[str, str]] = []
+
+        class Stub(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def _send(self, obj):
+                b = json.dumps(obj).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(b)))
+                self.end_headers()
+                self.wfile.write(b)
+
+            def do_GET(self):
+                self._send({"ok": True, "model": "stub"})
+
+            def do_POST(self):
+                n = int(self.headers.get("Content-Length") or 0)
+                self.rfile.read(n)
+                sid = self.path.split("sid=")[-1].split("&")[0] if "sid=" in self.path else ""
+                cls.hits.append((self.path.split("?")[0], sid))
+                if self.path.startswith("/api/live/end"):
+                    self._send({"ok": True, "lines": [{"t0": 0, "t1": 1, "text": "尾句"}], "text": "尾句"})
+                else:
+                    self._send({"ok": True, "partial": "", "lines": []})
+
+        cls.stub = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Stub)
+        cls.stub_port = cls.stub.server_address[1]
+        threading.Thread(target=cls.stub.serve_forever, daemon=True).start()
+        cfg = dict(cls.CFG, ASR_LOCAL_URL="http://127.0.0.1:%d" % cls.stub_port)
+        cls.srv = make_server(cfg)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.stub.shutdown()
+
+    def _ticket(self, who):
+        code, t, _ = self.srv.get("/api/asr/ticket", who, via="socket")
+        self.assertEqual(code, 200, t)
+        return t["sid"]
+
+    def test_ticket_binds_sid_to_requester(self):
+        sid = self._ticket(ALICE)
+        self.hits.clear()
+        code, d, _ = self.srv.post("/api/asr/live?sid=%s" % sid, ALICE, b"\x00\x01", via="socket")
+        self.assertEqual(code, 200)
+        self.assertEqual(len(self.hits), 1, "本人的推流应到达识别服务")
+
+    def test_other_user_cannot_push_into_session(self):
+        sid = self._ticket(ALICE)
+        self.hits.clear()
+        code, d, _ = self.srv.post("/api/asr/live?sid=%s" % sid, BOB, b"\x00\x01", via="socket")
+        self.assertEqual(code, 403)
+        self.assertEqual(self.hits, [], "他人的推流不能到达识别服务")
+
+    def test_other_user_cannot_end_session(self):
+        sid = self._ticket(ALICE)
+        self.hits.clear()
+        code, d, _ = self.srv.post("/api/asr/live/end?sid=%s" % sid, BOB, via="socket")
+        self.assertEqual(code, 403)
+        self.assertEqual(self.hits, [], "他人不能结束这场会话")
+
+    def test_owner_can_end_own_session(self):
+        sid = self._ticket(ALICE)
+        code, d, _ = self.srv.post("/api/asr/live/end?sid=%s" % sid, ALICE, via="socket")
+        self.assertEqual(code, 200)
+
+    def test_unregistered_local_sid_is_harmless(self):
+        """本地通道对未登记的 sid 放行（兼容服务重启前开始的录音）。
+
+        sid 是 32 位随机值且不会下发给他人，所以这里只会新建一个属于调用者自己的空会话。
+        """
+        self.srv.post("/api/asr/live?sid=%s" % ("f" * 32), ALICE, b"", via="socket")
+        # 本地通道下未登记的 sid 允许放行（兼容重启前的录音），这里只断言不会 5xx
+        code, d, _ = self.srv.post("/api/asr/live?sid=%s" % ("f" * 32), ALICE, b"", via="socket")
+        self.assertLess(code, 500)
+
+
+# ============================ 安全响应头与静态文件 ============================
+
+class HeaderAndStaticTests(ServerCase):
+    def test_security_headers_on_every_response_kind(self):
+        for path, via in (("/api/health", "tcp"), ("/", "tcp"), ("/api/meetings", "socket")):
+            with self.subTest(path=path):
+                code, d, h = self.srv.get(path, ALICE if via == "socket" else None, via=via)
+                self.assertEqual(h.get("x-content-type-options"), "nosniff")
+                self.assertEqual(h.get("referrer-policy"), "same-origin")
+                self.assertNotIn("x-frame-options", h, "应用由应用中心 iframe 打开，不能设置 X-Frame-Options")
+
+    def test_security_headers_appear_exactly_once(self):
+        c = UnixSocketConnection(self.srv.sock)
+        c.request("GET", "/api/health")
+        r = c.getresponse()
+        r.read()
+        c.close()
+        names = [k.lower() for k, v in r.getheaders()]
+        self.assertEqual(names.count("x-content-type-options"), 1)
+        self.assertEqual(names.count("referrer-policy"), 1)
+
+    def test_static_page_is_served(self):
+        code, body, _ = self.srv.get("/", want="text")
+        self.assertEqual(code, 200)
+        self.assertIn("<html", body.lower())
+
+    def test_directory_traversal_is_blocked(self):
+        for bad in ("/../bin/server.py", "/%2e%2e/bin/server.py", "/..%2fbin%2fserver.py",
+                    "/web/../../bin/server.py"):
+            with self.subTest(path=bad):
+                code, body, _ = self.srv.get(bad, want="text")
+                self.assertIn(code, (403, 404), bad)
+                self.assertNotIn("def main(", body, "不能读到源码")
+
+    def test_missing_media_is_not_found(self):
+        """登录用户请求不存在的媒体文件返回 404，不返回任何文件内容。"""
+        code, d, _ = self.srv.get("/media/does-not-exist.wav", ALICE, via="socket")
+        self.assertEqual(code, 404)
+
+
+# ============================ 路由表 ============================
+
+class RouteTableTests(unittest.TestCase):
+    """不启服务，直接检查路由表自身的完整性。"""
+
+    def _handler_cls(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("fnm_server", SERVER)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod.Handler
+
+    def test_every_route_targets_an_existing_method(self):
+        H = self._handler_cls()
+        for table in (H.GET_ROUTES, H.POST_ROUTES, H.MEETING_ACTIONS):
+            for path, name in table.items():
+                with self.subTest(path=path):
+                    self.assertTrue(callable(getattr(H, name, None)), "%s -> %s 不存在" % (path, name))
+
+    def test_get_and_post_tables_do_not_overlap_unintentionally(self):
+        H = self._handler_cls()
+        overlap = set(H.GET_ROUTES) & set(H.POST_ROUTES)
+        self.assertEqual(overlap, {"/api/config", "/api/meetings"}, "仅这两个路径允许 GET/POST 并存")
+
+    def test_unknown_api_path_is_404_for_post(self):
+        srv = make_server()
+        code, d, _ = srv.post("/api/no/such/endpoint", ALICE, {}, via="socket")
+        self.assertEqual(code, 404)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

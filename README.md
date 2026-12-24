@@ -9,7 +9,7 @@
 
 [![License](https://img.shields.io/badge/License-Non--Commercial-orange.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-fnOS%20FPK-1f6feb.svg)](https://www.fnnas.com/)
-[![Version](https://img.shields.io/badge/Version-1.16.5-2ea043.svg)](manifest)
+[![Version](https://img.shields.io/badge/Version-1.16.6-2ea043.svg)](manifest)
 [![Backend](https://img.shields.io/badge/Backend-Python%20stdlib-3776AB?logo=python&logoColor=white)](app/bin/server.py)
 [![Frontend](https://img.shields.io/badge/Frontend-Vanilla%20JS-F7DF1E?logo=javascript&logoColor=black)](app/web)
 [![PRs](https://img.shields.io/badge/PRs-Welcome-brightgreen.svg)](#贡献与反馈)
@@ -67,8 +67,8 @@ fn-meeting 是一个运行在 **飞牛 fnOS** 上的原生 FPK 应用：通过�
   前端是原生 HTML/CSS/JS，没有构建步骤，方便在 NAS 上直接热修；
 - **可观测**：每一次 ASR / 声纹 / 大模型调用都写入 `ai_calls` 流水，能看调用量、耗时、估算费用与失败原因。
 
-> 项目从 1.0.0 迭代到 1.16.5，经历了「腾讯云单引擎 → 本地模型 → Qwen → WorkBuddy 中继 → 管理后台改版」
-> 多轮演进。这份 README 描述的是 **1.16.5 的完整形态与技术路线**，历史细节见 [更新日志](#更新日志) 与 `manifest`。
+> 项目从 1.0.0 迭代到 1.16.6，经历了「腾讯云单引擎 → 本地模型 → Qwen → WorkBuddy 中继 → 管理后台改版 → 安全加固」
+> 多轮演进。这份 README 描述的是 **1.16.6 的完整形态与技术路线**，历史细节见 [更新日志](#更新日志) 与 `manifest`。
 
 ---
 
@@ -217,7 +217,7 @@ sequenceDiagram
 
 ```bash
 cd fn-meeting
-./pack.sh          # 产出 fn-meeting-<version>.fpk（约 33MB，主要是内置 ffmpeg 与 tmeet）
+./pack.sh          # 产出 dist/fn-meeting-<version>.fpk（约 33MB，主要是内置 ffmpeg 与 tmeet）
 ```
 
 ### 安装
@@ -225,9 +225,9 @@ cd fn-meeting
 在飞牛应用中心上传 fpk 安装；或使用 `fnos-cli`：
 
 ```bash
-fnos-cli file upload '/vol2/1000/04_软件与工具' ./fn-meeting-1.16.5.fpk --overwrite replace --yes
+fnos-cli file upload '/vol2/1000/04_软件与工具' ./dist/fn-meeting-1.16.6.fpk --overwrite replace --yes
 
-fnos-cli app install-fpk --remote-path '/vol2/1000/04_软件与工具/fn-meeting-1.16.5.fpk' \
+fnos-cli app install-fpk --remote-path '/vol2/1000/04_软件与工具/fn-meeting-1.16.6.fpk' \
   --volume-id 2 --data-volume-id 2 \
   --custom-parameters '[{"key":"APP_PORT","value":"12770"}]' --yes
 ```
@@ -248,7 +248,14 @@ fnos-cli app install-fpk --remote-path '/vol2/1000/04_软件与工具/fn-meeting
 ```bash
 DATA_DIR=/tmp/fnm/data APP_VAR=/tmp/fnm CONFIG_FILE=/tmp/fnm/config.json \
 APP_PORT=12770 WEBROOT=./app/web python3 app/bin/server.py
-# 浏览器打开 http://127.0.0.1:12770/  （本地 TCP 入口按 Host 视为本地管理员）
+# 浏览器打开 http://127.0.0.1:12770/  （从本机直接访问即视为本地管理员，免登录）
+```
+
+接口测试与代码检查（均无需在项目里安装依赖）：
+
+```bash
+python3 -m unittest discover -s tests -v    # 在临时目录启动真实服务做接口测试
+uvx ruff check .                             # 代码规范检查（配置见 ruff.toml）
 ```
 
 ---
@@ -297,7 +304,14 @@ APP_PORT=12770 WEBROOT=./app/web python3 app/bin/server.py
 - 进程同时监听 Unix Socket `${TRIM_APPDEST}/app.sock`（网关）与 `127.0.0.1:APP_PORT`（健康检查 / 排障）；
 - 请求路径先剥离 `/app/fn-meeting` 前缀；入口不带结尾斜杠时 302 到带斜杠版本，保证相对资源不 404；
 - 身份只取自网关 Header，不信任请求体或查询参数里的 uid；普通用户按 `owner_uid` 隔离（后台四个模块同样按本人收敛），管理员可看全部；
-- 本地 TCP 调试时（无身份头）按 Host 判断，`127.0.0.1 / localhost` 视为本地管理员。
+- 本地调试：TCP 入口只监听 `127.0.0.1`，因此**从本机直接连接**（无身份头）视为本地管理员；经 Unix Socket
+  到达的请求（网关入口）没有身份头即为未登录，即使伪造 `Host: localhost` 也不会获得管理员身份；
+- 除 `/api/health`、`/api/caps`、`/api/me` 外，所有接口都要求登录；未登录的请求在查询数据之前即被拒绝（401），
+  因而无法探测某个会议是否存在；连接自检、运行日志等接口仅管理员可用；
+- 实时录音推流按会话归属校验：签发票据时记录归属用户，其他用户不能向该会话推入音频或提前结束；
+- 读取参数配置只返回密钥的尾号，任何接口都不下发密钥明文；
+- 所有响应都带 `X-Content-Type-Options: nosniff` 与 `Referrer-Policy: same-origin`；不设置 `X-Frame-Options`，
+  因为应用是由应用中心的页面内嵌（iframe）打开的。
 
 ### 2. 录音与识别链路
 
@@ -775,7 +789,7 @@ workbuddy-relay/             # WorkBuddy 桌面端中继：LLM / ASR / 积分
 
 ## 更新日志
 
-完整逐版本 changelog 已归档到 [`CHANGELOG.md`](CHANGELOG.md)（1.0.0 → 1.16.5）；`manifest` 中只保留最近几个版本用于应用商店展示。主要里程碑：
+完整逐版本 changelog 已归档到 [`CHANGELOG.md`](CHANGELOG.md)（1.0.0 → 1.16.6）；`manifest` 中只保留最近几个版本用于应用商店展示。主要里程碑：
 
 | 版本 | 里程碑 |
 | --- | --- |
@@ -802,6 +816,7 @@ workbuddy-relay/             # WorkBuddy 桌面端中继：LLM / ASR / 积分
 | 1.16.3 | 修复编辑纪要后切换其他记录卡在「加载中…」；AI 编辑示例改为「把“小明”改成“晓明”」 |
 | 1.16.4 | 按应用中心审核要求，`os_min_version` 提高到 1.1.3100（统一网关要求） |
 | 1.16.5 | 普通用户开放后台「历史记录 / AI 调用 / 声纹库 / 腾讯会议」与只读「参数配置」；历史记录、声纹库对所有角色（含管理员）只展示本人记录，声纹匹配只用本人声纹库；历史记录页精简概览并隐藏用户列；AI 调用「费用最高的会议」关联实时标题且不展示已删除会议、移除「最近的失败」，调用明细新增用户列/用户筛选（仅管理员可见）/已删除会议红字标识，时间条件默认本月并显示查询总费用；AI 调用页暂时隐藏「按能力分布 / 按动作分布 / 每日调用趋势 / 费用最高的会议」四个统计区块；后台用户显示改用登录名（修复回退成数字账号的问题）；首页与腾讯会议页只展示本人记录；普通用户首页右上角可进管理后台；腾讯会议支持每个用户各自连接自己的腾讯账号并同步；实时识别开关只读；页签栏固定顶部 |
+| 1.16.6 | 安全加固：未登录访问所有业务接口一律拒绝且不能探测会议是否存在；实时录音推流按会话归属校验；连接自检类接口仅管理员可用；参数配置不再下发明文密钥标识；实时识别票据有效期缩短为 4 小时；经网关伪造 `Host: localhost` 不再获得管理员身份；补充安全响应头。工程规范：接口改为路由表分发，新增接口自动化测试（`tests/`）与 ruff 代码检查（`ruff.toml`），安装包统一输出到 `dist/` |
 
 ---
 

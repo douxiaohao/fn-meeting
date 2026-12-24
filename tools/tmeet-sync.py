@@ -20,7 +20,6 @@ import os
 import shutil
 import subprocess
 import sys
-import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -41,7 +40,7 @@ def tmeet(*args: str, timeout: int = 60) -> dict:
     try:
         obj, _ = json.JSONDecoder().raw_decode(raw[i:])
     except json.JSONDecodeError as e:
-        raise RuntimeError(f"tmeet {args[0]} 输出无法解析：{e}；原文 {raw[i:i + 200]}")
+        raise RuntimeError(f"tmeet {args[0]} 输出无法解析：{e}；原文 {raw[i:i + 200]}") from e
     return obj
 
 
@@ -104,7 +103,6 @@ def main() -> int:
     args = ap.parse_args()
 
     out_dir = Path(args.out)
-    done_dir = out_dir / DONE_SUBDIR
     if not args.dry_run:
         out_dir.mkdir(parents=True, exist_ok=True)
 

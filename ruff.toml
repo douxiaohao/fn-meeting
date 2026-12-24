@@ -1,0 +1,24 @@
+# 代码检查配置（ruff）。本应用只依赖 Python 标准库，并在 NAS 上使用系统自带的 python3 运行，
+# 因此目标版本保守地设为 3.9：只提示 3.9 即兼容的写法，不引导需要更高版本的改动。
+#
+#   uvx ruff check .            # 检查
+#   uvx ruff check . --fix      # 自动修复可安全修复的项
+
+line-length = 120
+target-version = "py39"
+
+exclude = ["dist", "build", ".workbuddy"]
+
+[lint]
+# E/W  pycodestyle 的错误与警告；F 未定义/未使用的名字与导入；
+# I 导入顺序；B 常见缺陷；UP 语法现代化
+select = ["E", "W", "F", "I", "B", "UP"]
+
+ignore = [
+    "E501",  # 行长：现有代码有大量长行，仅为风格问题，不在本次整理范围内
+    "UP031", # printf 风格格式化改为 f-string：纯风格，逐条改写收益低
+]
+
+[lint.per-file-ignores]
+# 测试文件里未使用的导入不影响运行，且允许较长的描述性名称
+"tests/*" = []

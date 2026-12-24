@@ -18,15 +18,15 @@ from __future__ import annotations
 import base64
 import bisect
 import hashlib
-import io
 import hmac
+import inspect
+import io
+import ipaddress
 import json
 import os
-import random
 import re
 import shutil
 import socket
-import socketserver
 import sqlite3
 import ssl
 import subprocess
@@ -40,13 +40,13 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import quote, unquote, urlsplit, parse_qs
-from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
+from urllib.parse import parse_qs, quote, unquote, urlsplit
+from urllib.request import Request, urlopen
 
 # ---------------- 路径与配置 ----------------
 
-VERSION = "1.16.5"
+VERSION = "1.16.6"
 
 APP_PORT = int(os.environ.get("APP_PORT", "12770"))
 WEBROOT = Path(os.environ.get("WEBROOT", "./web")).resolve()
@@ -796,13 +796,13 @@ class WSConn:
             self.sock.settimeout(1.0 if idle_ok else 30.0)
             try:
                 chunk = self.sock.recv(65536)
-            except socket.timeout:
+            except socket.timeout as e:
                 # 只在「帧开头且缓冲区为空」时允许超时返回，避免帧半截被打断
                 if idle_ok and not self._buf:
-                    raise TimeoutError()
+                    raise TimeoutError() from e
                 if idle_ok:
                     continue
-                raise RuntimeError("Qwen 实时连接读取超时")
+                raise RuntimeError("Qwen 实时连接读取超时") from e
             if not chunk:
                 raise EOFError("连接已关闭")
             self._buf += chunk
@@ -910,6 +910,37 @@ def remember_qwen_sid(sid: str, meeting_id: str) -> None:
         if len(_QWEN_SID_MEETING) > 200:
             for k in list(_QWEN_SID_MEETING)[:100]:
                 _QWEN_SID_MEETING.pop(k, None)
+
+
+# 1.16.6：经本应用转发的实时识别会话（本地 / Qwen / WorkBuddy），sid 归属表。
+# 签发票据时记下「这个 sid 是哪个用户申请的」，推流与结束时核对，
+# 避免知道 sid 的其他人往这场录音里灌音频或提前把它结束。
+_LIVE_SID_OWNER: dict[str, str] = {}
+_LIVE_SID_LOCK = threading.Lock()
+_LIVE_SID_MAX = 1000
+
+
+def bind_live_sid(sid: str, uid: str) -> None:
+    """登记 sid 的归属用户；同一 sid 重复签发时以最后一次为准。"""
+    if not sid:
+        return
+    with _LIVE_SID_LOCK:
+        _LIVE_SID_OWNER[sid] = uid or ""
+        if len(_LIVE_SID_OWNER) > _LIVE_SID_MAX:
+            # 超量时清掉最旧的一半，正常情况下一场会议只有一个 sid，不会走到这里
+            for k in list(_LIVE_SID_OWNER)[: _LIVE_SID_MAX // 2]:
+                _LIVE_SID_OWNER.pop(k, None)
+
+
+def live_sid_owner(sid: str) -> str | None:
+    """返回签发该 sid 的用户；未登记过返回 None。"""
+    with _LIVE_SID_LOCK:
+        return _LIVE_SID_OWNER.get(sid)
+
+
+def release_live_sid(sid: str) -> None:
+    with _LIVE_SID_LOCK:
+        _LIVE_SID_OWNER.pop(sid, None)
 
 
 def mark_qwen_rt_logged(meeting_id: str) -> None:
@@ -1224,7 +1255,7 @@ def qwen_get_upload_policy(model: str) -> dict:
 
 def _qwen_mp_field(boundary: bytes, name: str, value) -> bytes:
     return (b"--" + boundary + b"\r\n"
-            + f'Content-Disposition: form-data; name="{name}"\r\n\r\n'.encode("utf-8")
+            + f'Content-Disposition: form-data; name="{name}"\r\n\r\n'.encode()
             + str(value).encode("utf-8") + b"\r\n")
 
 
@@ -1251,7 +1282,7 @@ def qwen_upload_audio(audio_path: Path, model: str) -> str:
         _qwen_mp_field(boundary, "success_action_status", "200"),
         # file 必须放最后
         (b"--" + boundary + b"\r\n"
-         + f'Content-Disposition: form-data; name="file"; filename="{filename}"\r\n'.encode("utf-8")
+         + f'Content-Disposition: form-data; name="file"; filename="{filename}"\r\n'.encode()
          + b"Content-Type: audio/mpeg\r\n\r\n"
          + audio_path.read_bytes() + b"\r\n"),
         b"--" + boundary + b"--\r\n",
@@ -1433,7 +1464,6 @@ def transcribe_qwen(audio_path: Path, meeting_id: str = "") -> str:
     finally:
         if tmp_dir is not None:
             shutil.rmtree(tmp_dir, ignore_errors=True)
-        sec = audio_seconds(audio_path) if not err else 0.0
         in_t = int(usage.get("input_tokens") or 0)
         out_t = int(usage.get("output_tokens") or 0)
         total_t = int(usage.get("total_tokens") or 0) or (in_t + out_t)
@@ -1785,7 +1815,7 @@ def _tmeet_login_worker(uid: str, name: str, token: int) -> None:
         _tmeet_login_set(uid, token, state="failed", msg=f"启动授权失败：{e}")
         return
 
-    q: "queue.Queue" = queue.Queue()
+    q: queue.Queue = queue.Queue()
 
     def _reader() -> None:
         try:
@@ -1881,7 +1911,7 @@ def _tmeet_overview(overview: str) -> str:
     for label in ("发言人", "会议摘要"):
         pat = re.compile(r"(?<![｜|])\s*(" + label + r"[:：])")
 
-        def _rep(m: "re.Match", _label: str = label) -> str:
+        def _rep(m: re.Match, _label: str = label) -> str:
             return (" " if m.start() == 0 else " ｜ ") + m.group(1)
 
         s = pat.sub(_rep, s)
@@ -1955,8 +1985,8 @@ def tmeet_backfill_start(uid: str, to_day: str = "") -> dict:
     to = (to_day or "").strip()[:10] or (time.strftime("%Y") + "-01-01")
     try:
         datetime.strptime(to, "%Y-%m-%d")
-    except ValueError:
-        raise RuntimeError("回溯起点格式应为 YYYY-MM-DD")
+    except ValueError as e:
+        raise RuntimeError("回溯起点格式应为 YYYY-MM-DD") from e
     if to >= time.strftime("%Y-%m-%d"):
         raise RuntimeError("回溯起点必须早于今天")
     _tset(uid, "bf_to", to)
@@ -2182,8 +2212,8 @@ def _tmeet_list(uid: str, start: str, end: str) -> list[dict]:
             raise RuntimeError(_tmeet_tidy_error(err or out))
         try:
             payload = json.loads(out)
-        except json.JSONDecodeError:
-            raise RuntimeError("会议列表返回的不是合法 JSON：" + out[:200])
+        except json.JSONDecodeError as e:
+            raise RuntimeError("会议列表返回的不是合法 JSON：" + out[:200]) from e
         data = payload.get("data") or {}
         batch = data.get("meeting_info_list") or []
         items.extend(batch)
@@ -2228,15 +2258,15 @@ def _tmeet_sync_impl(days: int, trigger: str, uid: str, name: str,
     if start_day:
         try:
             d0 = datetime.strptime(str(start_day)[:10], "%Y-%m-%d").date()
-        except ValueError:
-            raise RuntimeError("起始日期格式应为 YYYY-MM-DD")
+        except ValueError as err:
+            raise RuntimeError("起始日期格式应为 YYYY-MM-DD") from err
     else:
         d0 = datetime.fromtimestamp(now - days * 86400).date()
     if end_day:
         try:
             d1 = datetime.strptime(str(end_day)[:10], "%Y-%m-%d").date()
-        except ValueError:
-            raise RuntimeError("结束日期格式应为 YYYY-MM-DD")
+        except ValueError as err:
+            raise RuntimeError("结束日期格式应为 YYYY-MM-DD") from err
     else:
         d1 = today
     d1 = min(d1, today)
@@ -2807,7 +2837,7 @@ class _AIBind:
         _AI_CTX.meeting_id, _AI_CTX.owner_uid, _AI_CTX.title = self.old
         return False
 
-    def push(self) -> "_AIBind":
+    def push(self) -> _AIBind:
         self.__enter__()
         return self
 
@@ -3155,12 +3185,15 @@ def had_rt_session(meeting_id: str) -> bool:
         return meeting_id in _RT_PROVIDER_BY_MEETING
 
 
-def gen_rt_ticket() -> dict:
+def gen_rt_ticket(uid: str = "") -> dict:
     """签发实时识别的连接参数。
 
     1.11.0 起有两种来源：
       - tencent：浏览器直连腾讯云 v3（URL + 首帧鉴权）
       - local：浏览器把 PCM 分片 POST 回本应用，后端转发给 asr-lab 容器
+
+    uid 为申请该票据的用户；经本应用转发的通道（local / qwen / workbuddy）
+    会把 sid 与这个用户绑定，后续推流只接受同一用户。
     """
     if not rt_enabled():
         raise RuntimeError("实时识别已在「设置」里关闭")
@@ -3168,13 +3201,15 @@ def gen_rt_ticket() -> dict:
         h = local_asr_health()
         if not h.get("ok"):
             raise RuntimeError(f"连不上本地识别服务（{local_asr_base()}）：{h.get('error') or '未响应'}")
+        sid = uuid.uuid4().hex
+        bind_live_sid(sid, uid)
         log_ai_call("asr", "实时识别建连", provider="local",
                     model=local_asr_model(), amount=0, unit="session",
                     cost=0.0, detail="本地分片推流")
         return {
             "mode": "local",
             "url": "api/asr/live",
-            "sid": uuid.uuid4().hex,
+            "sid": sid,
             "model": local_asr_model(),
             "engine": "sherpa-onnx",
         }
@@ -3182,6 +3217,7 @@ def gen_rt_ticket() -> dict:
         if not qwen_api_key():
             raise RuntimeError("未配置 Qwen API Key")
         sid = uuid.uuid4().hex
+        bind_live_sid(sid, uid)
         log_ai_call("asr", "实时识别建连", provider="qwen",
                     model=qwen_model("rt"), amount=0, unit="session",
                     cost=0.0, detail="Qwen 实时识别（服务端代理 WebSocket）")
@@ -3205,6 +3241,7 @@ def gen_rt_ticket() -> dict:
             _WB_LIVE_SIDS.add(sid)
             if len(_WB_LIVE_SIDS) > 500:
                 _WB_LIVE_SIDS.clear()
+        bind_live_sid(sid, uid)
         log_ai_call("asr", "实时识别建连", provider="workbuddy",
                     model=model, amount=0, unit="session",
                     cost=0.0, detail="WorkBuddy 云端实时识别（容器中继代理 WebSocket）")
@@ -3222,6 +3259,8 @@ def gen_rt_ticket() -> dict:
         raise RuntimeError("未配置 SDKAppID / SecretKey")
 
     voice_id = str(uuid.uuid4())
+    # 票据有效期：一场会议足够即可。过期后前端会在下次开录时重新申请。
+    ticket_ttl = int(os.environ.get("RT_TICKET_TTL", str(4 * 3600)))
     params = {
         "engine_model_type": CFG.get("TC_RT_ENGINE", "bigmodel"),
         "language": CFG.get("TC_LANGUAGE", "zh"),
@@ -3241,11 +3280,12 @@ def gen_rt_ticket() -> dict:
         # 前端建连后必须先发这一帧文本，再开始推音频
         "start": {
             "type": "start",
-            "auth": {"sdkappid": appid, "usersig": gen_usersig(appid, secret, voice_id)},
+            "auth": {"sdkappid": appid,
+                     "usersig": gen_usersig(appid, secret, voice_id, expire=ticket_ttl)},
             "params": params,
         },
         "engine": params["engine_model_type"],
-        "expires_in": 86400,
+        "expires_in": ticket_ttl,
     }
 
 
@@ -3335,7 +3375,7 @@ def voiceprint_enroll(group: str, name: str, wav: Path) -> tuple[str, bytes | No
         "VoiceFormat": 1, "SampleRate": 16000, "Data": data,
         "SpeakerNick": name[:32], "GroupId": group,
     })
-    return str(((resp.get("Data") or {}).get("VoicePrintId") or "")), None
+    return str((resp.get("Data") or {}).get("VoicePrintId") or ""), None
 
 
 _VP_STATE = {"ts": 0.0, "checked": False, "running": False, "ok": None, "error": ""}
@@ -5062,7 +5102,6 @@ def process_meeting(meeting_id: str, audio_path: Path) -> None:
         with db_connect() as conn:
             row = conn.execute("SELECT project, owner_uid, speaker_map FROM meetings WHERE id=?",
                                (meeting_id,)).fetchone()
-        project = (row["project"] if row else "") or ""
         owner_uid = (row["owner_uid"] if row else "") or ""
         speaker_map: dict = {}
         try:
@@ -5341,10 +5380,38 @@ class Handler(BaseHTTPRequestHandler):
         ca = self.client_address
         if isinstance(ca, tuple) and ca and ca[0] == "unix":
             return "unknown", "未识别用户", False
-        host = (self.headers.get("Host") or "").split(":")[0]
-        if host in ("127.0.0.1", "localhost"):
+        if self._is_local_debug():
             return "local", "本地调试", True
         return "unknown", "未识别用户", False
+
+    def _is_local_debug(self) -> bool:
+        """本机调试免登录：仅当请求确实来自本机回环地址时才成立。
+
+        1.16.6 之前只看请求头 Host 是否为 localhost，而 Host 是客户端可以随便写的；
+        若本应用的端口被转发到局域网，任何人都能借此拿到管理员身份。
+        现在改为以服务端看到的对端地址为准，Host 头不再参与判断。
+        """
+        try:
+            ip = ipaddress.ip_address(self.client_address[0])
+        except (ValueError, TypeError, IndexError):
+            return False
+        return ip.is_loopback
+
+    def end_headers(self):
+        # 1.16.6 安全响应头，所有响应统一带上。
+        # 说明：本应用由飞牛应用中心以 iframe 方式打开，因此不设置 X-Frame-Options，
+        # 否则会把应用自己挡掉；admin.html 仍有内联脚本，CSP 留待前端改造时再加。
+        self._send_header_once("X-Content-Type-Options", "nosniff")
+        self._send_header_once("Referrer-Policy", "same-origin")
+        super().end_headers()
+
+    def _send_header_once(self, name: str, value: str) -> None:
+        """同一名称的头只发一次（处理方法已自己设置过就不再重复）。"""
+        key = name.lower() + ":"
+        for line in getattr(self, "_headers_buffer", []) or []:
+            if line.decode("latin-1", "replace").lower().startswith(key):
+                return
+        self.send_header(name, value)
 
     def _send_json(self, obj, code: int = 200):
         payload = json.dumps(obj, ensure_ascii=False).encode()
@@ -5405,6 +5472,177 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---- 路由 ----
 
+    def _health(self):
+        return self._send_json({"ok": True, "service": "fn-meeting", "version": VERSION})
+
+    def _me(self):
+        uid, name, admin = self._identity()
+        hkeys = [k for k in self.headers.keys() if k.lower().startswith("x-trim")]
+        return self._send_json({"uid": uid, "name": name, "admin": admin, "headers": hkeys})
+
+    def _caps(self):
+        """各能力当前是否可用。不含凭据，未登录也可访问（首页据此决定是否显示录音开关）。"""
+        provider = vp_provider()
+        rt_ok, rt_why = rt_ready()
+        vp_ready = None
+        vp_err = ""
+        if provider == "local":
+            h = local_sv_health()
+            vp_ok = bool(h.get("ok"))
+            vp_ready = vp_ok
+            vp_err = h.get("error") or ""
+        else:
+            vp_ok = bool((CFG.get("TC_API_SECRETID") or "").strip()
+                         and (CFG.get("TC_API_SECRETKEY") or "").strip())
+            if vp_ok:
+                st = vp_health_async()
+                if st.get("checked"):
+                    vp_ready = bool(st.get("ok"))
+                    vp_err = st.get("error") or ""
+        return self._send_json({
+            "realtime": rt_ok,
+            "rt_enabled": rt_enabled(),
+            "rt_why": rt_why,
+            "rt_provider": asr_provider("rt"),
+            "off_provider": asr_provider("off"),
+            "voiceprint": vp_ok,
+            "voiceprint_ready": vp_ready,
+            "voiceprint_error": vp_err,
+            "vp_provider": provider,
+            "threshold": vp_threshold(),
+            "rt_engine": (local_asr_model() if asr_provider("rt") == "local"
+                          else (qwen_model("rt") if asr_provider("rt") == "qwen"
+                                else (WB_ASR_MODEL if asr_provider("rt") == "workbuddy"
+                                      else CFG.get("TC_RT_ENGINE", "bigmodel")))),
+        })
+
+    def _asr_ticket(self):
+        """签发实时识别票据。需登录；经本应用转发的通道会把 sid 绑定到当前用户。"""
+        ident = self._require_login()
+        if not ident:
+            return None
+        uid = ident[0]
+        _, tq = self._current_path()
+        try:
+            t = gen_rt_ticket(uid)
+            # 记下这场会实际用的通道，结束记账时按它落账（本地/Qwen 不该记腾讯的钱）
+            meeting = (tq.get("meeting") or [""])[0].strip()
+            remember_rt_provider(meeting, t.get("mode") or "tencent")
+            if t.get("mode") == "qwen" and t.get("sid"):
+                remember_qwen_sid(t["sid"], meeting)
+            return self._send_json(t)
+        except Exception as e:  # noqa: BLE001
+            return self._send_json({"detail": str(e)}, 503)
+
+    def _asr_local_check(self):
+        if not self._require_admin():
+            return None
+        h = local_asr_health(force=True)
+        h.pop("at", None)
+        h["model_setting"] = local_asr_model()
+        h["rt_provider"] = asr_provider("rt")
+        h["off_provider"] = asr_provider("off")
+        return self._send_json(h)
+
+    def _asr_qwen_check(self):
+        if not self._require_admin():
+            return None
+        return self._send_json(qwen_check())
+
+    def _llm_wb_check(self):
+        if not self._require_admin():
+            return None
+        return self._send_json(wb_llm_check())
+
+    def _asr_wb_check(self):
+        if not self._require_admin():
+            return None
+        return self._send_json(wb_asr_check())
+
+    def _wb_credits(self):
+        if not self._require_admin():
+            return None
+        return self._send_json(wb_credits_query())
+
+    # ---- 路由表 ----
+    # GET：路径 -> 处理方法名。新增 GET 接口只需在此登记一行。
+    # 标 admin 的仅管理员可用；/api/admin/ 前缀下未标注的接口是「按本人数据」返回的，
+    # 登录用户均可调用，并不要求管理员。
+    GET_ROUTES = {
+        "/api/health": "_health",
+        "/api/me": "_me",
+        "/api/caps": "_caps",
+        "/api/asr/ticket": "_asr_ticket",
+        "/api/asr/local/check": "_asr_local_check",   # admin
+        "/api/asr/qwen/check": "_asr_qwen_check",     # admin
+        "/api/llm/wb/check": "_llm_wb_check",         # admin
+        "/api/asr/wb/check": "_asr_wb_check",         # admin
+        "/api/asr/wb/credits": "_wb_credits",         # admin
+        "/api/config": "_get_config",
+        "/admin": "_serve_admin_page",
+        "/admin/": "_serve_admin_page",
+        "/admin.html": "_serve_admin_page",
+        "/api/admin/overview": "_admin_overview",
+        "/api/admin/meetings": "_admin_meetings",
+        "/api/admin/speakers": "_admin_speakers",
+        "/api/admin/speakers/trace": "_admin_speaker_trace",
+        "/api/admin/ai-stats": "_admin_ai_stats",
+        "/api/admin/ai-calls": "_admin_ai_calls",
+        "/api/admin/ai-calls/titles": "_admin_ai_call_titles",
+        "/api/admin/logs": "_admin_logs",
+        "/api/tmeet/status": "_tmeet_status",
+        "/api/tmeet/login-status": "_tmeet_login_status",
+        "/api/tmeet/items": "_tmeet_items",
+        "/api/meetings": "_list_meetings",
+        "/api/speakers": "_list_speakers",
+        "/api/speaker-groups": "_list_speaker_groups",
+    }
+
+    # POST：路径 -> 处理方法名
+    POST_ROUTES = {
+        "/api/meetings": "_create_meeting",
+        "/api/import/text": "_import_text",
+        "/api/import/audio": "_create_meeting",
+        "/api/meetings/init": "_init_meeting",
+        "/api/config": "_save_config",
+        "/api/asr/live": "_asr_live",
+        "/api/asr/live/end": "_asr_live_end",
+        "/api/admin/speakers/delete": "_admin_delete_speaker",
+        "/api/admin/speakers/add": "_admin_add_speaker",
+        "/api/admin/vp-probe": "_admin_vp_probe",
+        "/api/admin/vp-migrate": "_admin_vp_migrate",
+        "/api/tmeet/login": "_tmeet_login",
+        "/api/tmeet/sync": "_tmeet_sync",
+        "/api/tmeet/backfill": "_tmeet_backfill",
+        "/api/tmeet/logout": "_tmeet_logout",
+    }
+    # POST /api/meetings/{id}/{action} -> 处理方法名
+    MEETING_ACTIONS = {
+        "update": "_update_meeting",
+        "resummarize": "_resummarize",
+        "chunk": "_add_chunk",
+        "finish": "_finish_meeting",
+        "vp-retry": "_retry_voiceprint",
+        "merge-speakers": "_merge_speakers",
+        "ai-edit": "_ai_edit_report",
+    }
+
+    def _call_route(self, routes: dict, path: str, query: dict):
+        """按路由表调用处理方法。未命中返回 False，由调用方继续做正则路由与静态文件。
+
+        是否传入 query 由处理方法的签名决定（除 self 外还声明了参数才传），
+        这样新增接口时不需要再维护一份「哪些接口要 query」的名单。
+        """
+        name = routes.get(path)
+        if not name:
+            return False
+        fn = getattr(self, name)
+        if inspect.signature(fn).parameters:
+            fn(query)
+        else:
+            fn()
+        return True
+
     def do_GET(self):
         raw_path = urlsplit(self.path).path
         # 网关入口 /app/fn-meeting 不带结尾斜杠时，相对路径会解析到 /app/ 下，
@@ -5418,107 +5656,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         path, query = self._current_path()
         try:
-            if path == "/api/health":
-                return self._send_json({"ok": True, "service": "fn-meeting", "version": VERSION})
-            if path == "/api/me":
-                uid, name, admin = self._identity()
-                hkeys = [k for k in self.headers.keys() if k.lower().startswith("x-trim")]
-                return self._send_json({"uid": uid, "name": name, "admin": admin, "headers": hkeys})
-            if path == "/api/caps":
-                provider = vp_provider()
-                rt_ok, rt_why = rt_ready()
-                vp_ready = None
-                vp_err = ""
-                if provider == "local":
-                    h = local_sv_health()
-                    vp_ok = bool(h.get("ok"))
-                    vp_ready = vp_ok
-                    vp_err = h.get("error") or ""
-                else:
-                    vp_ok = bool((CFG.get("TC_API_SECRETID") or "").strip()
-                                 and (CFG.get("TC_API_SECRETKEY") or "").strip())
-                    if vp_ok:
-                        st = vp_health_async()
-                        if st.get("checked"):
-                            vp_ready = bool(st.get("ok"))
-                            vp_err = st.get("error") or ""
-                return self._send_json({
-                    "realtime": rt_ok,
-                    "rt_enabled": rt_enabled(),
-                    "rt_why": rt_why,
-                    "rt_provider": asr_provider("rt"),
-                    "off_provider": asr_provider("off"),
-                    "voiceprint": vp_ok,
-                    "voiceprint_ready": vp_ready,
-                    "voiceprint_error": vp_err,
-                    "vp_provider": provider,
-                    "threshold": vp_threshold(),
-                    "rt_engine": (local_asr_model() if asr_provider("rt") == "local"
-                                  else (qwen_model("rt") if asr_provider("rt") == "qwen"
-                                        else (WB_ASR_MODEL if asr_provider("rt") == "workbuddy"
-                                              else CFG.get("TC_RT_ENGINE", "bigmodel")))),
-                })
-            if path == "/api/asr/ticket":
-                try:
-                    _, tq = self._current_path()
-                    t = gen_rt_ticket()
-                    # 记下这场会实际用的通道，结束记账时按它落账（本地/Qwen 不该记腾讯的钱）
-                    meeting = (tq.get("meeting") or [""])[0].strip()
-                    remember_rt_provider(meeting, t.get("mode") or "tencent")
-                    if t.get("mode") == "qwen" and t.get("sid"):
-                        remember_qwen_sid(t["sid"], meeting)
-                    return self._send_json(t)
-                except Exception as e:  # noqa: BLE001
-                    return self._send_json({"detail": str(e)}, 503)
-            if path == "/api/asr/local/check":
-                h = local_asr_health(force=True)
-                h.pop("at", None)
-                h["model_setting"] = local_asr_model()
-                h["rt_provider"] = asr_provider("rt")
-                h["off_provider"] = asr_provider("off")
-                return self._send_json(h)
-            if path == "/api/asr/qwen/check":
-                return self._send_json(qwen_check())
-            if path == "/api/llm/wb/check":
-                return self._send_json(wb_llm_check())
-            if path == "/api/asr/wb/check":
-                return self._send_json(wb_asr_check())
-            if path == "/api/asr/wb/credits":
-                if not self._require_admin():
-                    return
-                return self._send_json(wb_credits_query())
-            if path == "/api/config":
-                return self._get_config()
-            if path in ("/admin", "/admin/", "/admin.html"):
-                return self._serve_admin_page()
-            if path == "/api/admin/overview":
-                return self._admin_overview()
-            if path == "/api/admin/meetings":
-                return self._admin_meetings(query)
-            if path == "/api/admin/speakers":
-                return self._admin_speakers(query)
-            if path == "/api/admin/speakers/trace":
-                return self._admin_speaker_trace(query)
-            if path == "/api/admin/ai-stats":
-                return self._admin_ai_stats(query)
-            if path == "/api/admin/ai-calls":
-                return self._admin_ai_calls(query)
-            if path == "/api/admin/ai-calls/titles":
-                return self._admin_ai_call_titles()
-            if path == "/api/admin/logs":
-                return self._admin_logs(query)
-            if path == "/api/tmeet/status":
-                return self._tmeet_status()
-            if path == "/api/tmeet/login-status":
-                return self._tmeet_login_status()
-            if path == "/api/tmeet/items":
-                return self._tmeet_items(query)
-            if path == "/api/meetings":
-                return self._list_meetings(query)
-            if path == "/api/speakers":
-                return self._list_speakers(query)
-            if path == "/api/speaker-groups":
-                return self._list_speaker_groups(query)
+            if self._call_route(self.GET_ROUTES, path, query):
+                return None
             m = MEETING_ACTION_RE.fullmatch(path)
             if m and m.group(2) == "live":
                 return self._live_state(m.group(1))
@@ -5543,55 +5682,15 @@ class Handler(BaseHTTPRequestHandler):
         return self._send_text("", 200)
 
     def do_POST(self):
-        path, _ = self._current_path()
+        path, query = self._current_path()
         try:
-            if path == "/api/meetings":
-                return self._create_meeting()
-            if path == "/api/import/text":
-                return self._import_text()
-            if path == "/api/import/audio":
-                return self._create_meeting()
-            if path == "/api/meetings/init":
-                return self._init_meeting()
-            if path == "/api/config":
-                return self._save_config()
-            if path == "/api/asr/live":
-                return self._asr_live()
-            if path == "/api/asr/live/end":
-                return self._asr_live_end()
-            if path == "/api/admin/speakers/delete":
-                return self._admin_delete_speaker()
-            if path == "/api/admin/speakers/add":
-                return self._admin_add_speaker()
-            if path == "/api/admin/vp-probe":
-                return self._admin_vp_probe()
-            if path == "/api/admin/vp-migrate":
-                return self._admin_vp_migrate()
-            if path == "/api/tmeet/login":
-                return self._tmeet_login()
-            if path == "/api/tmeet/sync":
-                return self._tmeet_sync()
-            if path == "/api/tmeet/backfill":
-                return self._tmeet_backfill()
-            if path == "/api/tmeet/logout":
-                return self._tmeet_logout()
+            if self._call_route(self.POST_ROUTES, path, query):
+                return None
             m = MEETING_ACTION_RE.fullmatch(path)
             if m:
-                action = m.group(2)
-                if action == "update":
-                    return self._update_meeting(m.group(1))
-                if action == "resummarize":
-                    return self._resummarize(m.group(1))
-                if action == "chunk":
-                    return self._add_chunk(m.group(1))
-                if action == "finish":
-                    return self._finish_meeting(m.group(1))
-                if action == "vp-retry":
-                    return self._retry_voiceprint(m.group(1))
-                if action == "merge-speakers":
-                    return self._merge_speakers(m.group(1))
-                if action == "ai-edit":
-                    return self._ai_edit_report(m.group(1))
+                name = self.MEETING_ACTIONS.get(m.group(2))
+                if name:
+                    return getattr(self, name)(m.group(1))
             return self._send_json({"detail": "Not Found"}, 404)
         except ValueError as e:
             return self._send_json({"detail": str(e)}, 400)
@@ -5613,7 +5712,10 @@ class Handler(BaseHTTPRequestHandler):
     # ---- 业务 ----
 
     def _list_meetings(self, query: dict):
-        uid, _, _ = self._identity()
+        ident = self._require_login()
+        if not ident:
+            return None
+        uid = ident[0]
         sql = ("SELECT id, title, project, level, created_at, status, owner_name, duration,"
                " source, source_ref FROM meetings")
         conds, args = [], []
@@ -5652,7 +5754,10 @@ class Handler(BaseHTTPRequestHandler):
         只列当前声纹来源（腾讯/本地）的库：切到本地后，腾讯库里的名字在本地库
         并不存在，列出来选了会注册失败。
         """
-        uid, _, _ = self._identity()
+        ident = self._require_login()
+        if not ident:
+            return None
+        uid, _, _ = ident
         with db_connect() as conn:
             rows = conn.execute(
                 "SELECT name, MAX(updated_at) AS upd, COUNT(*) AS n FROM voiceprints"
@@ -5666,7 +5771,10 @@ class Handler(BaseHTTPRequestHandler):
         templates 只数真正有 voiceprint_id 的模版行：只有姓名的预设行（preset=1）
         和自动占位行不算模版，否则预设姓名会被误标成「1 个模版」。
         """
-        uid, _, _ = self._identity()
+        ident = self._require_login()
+        if not ident:
+            return None
+        uid, _, _ = ident
         with db_connect() as conn:
             rows = conn.execute(
                 "SELECT name, SUM(CASE WHEN voiceprint_id<>'' THEN 1 ELSE 0 END) AS templates,"
@@ -5680,7 +5788,11 @@ class Handler(BaseHTTPRequestHandler):
     # ---- 管理后台（仅管理员）----
 
     def _require_admin(self) -> bool:
-        _, _, admin = self._identity()
+        """仅管理员可用。未登录回 401，已登录但非管理员回 403。"""
+        uid, _, admin = self._identity()
+        if not uid or uid == "unknown":
+            self._send_json({"detail": "请先登录"}, 401)
+            return False
         if not admin:
             self._send_json({"detail": "仅管理员可访问"}, 403)
         return admin
@@ -5700,7 +5812,10 @@ class Handler(BaseHTTPRequestHandler):
         self._file_response(target, MIME[".html"])
 
     def _admin_overview(self):
-        uid, _, admin = self._identity()
+        ident = self._require_login()
+        if not ident:
+            return None
+        uid, _, admin = ident
         now = int(time.time())
         # 历史记录页与首页口径一致：所有角色（含管理员）都只统计本人的记录
         mw = " WHERE (owner_uid=? OR owner_uid='')"
@@ -5766,7 +5881,10 @@ class Handler(BaseHTTPRequestHandler):
         })
 
     def _admin_meetings(self, query: dict):
-        uid, _, admin = self._identity()
+        ident = self._require_login()
+        if not ident:
+            return None
+        uid, _, admin = ident
 
         def one(key: str, default: str = "") -> str:
             return str((query.get(key) or [default])[0] or "").strip()
@@ -5844,7 +5962,10 @@ class Handler(BaseHTTPRequestHandler):
         和模版明细；前端按 provider 分成「腾讯云声纹库 / 本地声纹库」两块展示。
         「引用次数」按会议说话人里出现过这个名字统计（自动命中与人工命名都算）。
         """
-        uid, _, admin = self._identity()
+        ident = self._require_login()
+        if not ident:
+            return None
+        uid, _, admin = ident
         # 所有角色（含管理员）只看自己名下的声纹库
         scope_sql, scope_args = " WHERE owner_uid=?", [uid]
         with db_connect() as conn:
@@ -5926,7 +6047,10 @@ class Handler(BaseHTTPRequestHandler):
         - 按模版（vp_id）：直接查 vp_matches 的 voiceprint_id，精确到「这一份模版」用过哪些会议。
         普通用户只能追溯自己声纹库里的姓名/模版，且只返回自己的会议。
         """
-        uid, _, admin = self._identity()
+        ident = self._require_login()
+        if not ident:
+            return None
+        uid, _, admin = ident
         owner = str((query.get("owner_uid") or [""])[0] or "").strip()
         name = str((query.get("name") or [""])[0] or "").strip()
         vp_id = str((query.get("vp_id") or [""])[0] or "").strip()
@@ -6200,7 +6324,10 @@ class Handler(BaseHTTPRequestHandler):
 
         普通用户只统计自己发起的调用（owner_uid=本人）。
         """
-        uid, _, admin = self._identity()
+        ident = self._require_login()
+        if not ident:
+            return None
+        uid, _, admin = ident
         try:
             days = int(str((query.get("days") or ["14"])[0]))
         except ValueError:
@@ -6276,7 +6403,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def _admin_ai_calls(self, query: dict):
         """调用明细（分页 + 筛选）。普通用户只看自己发起的调用；管理员可按用户筛选。"""
-        uid, me_name, admin = self._identity()
+        ident = self._require_login()
+        if not ident:
+            return None
+        uid, me_name, admin = ident
 
         def one(key: str, default: str = "") -> str:
             return str((query.get(key) or [default])[0] or "").strip()
@@ -6409,7 +6539,10 @@ class Handler(BaseHTTPRequestHandler):
         顺带带上 id 与该会议已产生的调用条数，前端用它区分同名会议、也可显示条数。
         普通用户只返回自己的会议（只统计自己的调用条数）。
         """
-        uid, _, admin = self._identity()
+        ident = self._require_login()
+        if not ident:
+            return None
+        uid, _, admin = ident
         with db_connect() as conn:
             if admin:
                 rows = conn.execute(
@@ -6623,6 +6756,10 @@ class Handler(BaseHTTPRequestHandler):
                                 "presets_kept": sorted(kept_preset)})
 
     def _get_config(self):
+        # 1.16.6：配置视图含模型名、服务地址等信息，只有登录后才会用到（参数配置页），
+        # 首页不读取它，所以这里统一要求登录。
+        if not self._require_login():
+            return None
         _, _, admin = self._identity()
         sid = (CFG.get("TC_API_SECRETID") or "").strip()
         skey = (CFG.get("TC_API_SECRETKEY") or "").strip()
@@ -6648,7 +6785,8 @@ class Handler(BaseHTTPRequestHandler):
             "sdk_secret_tail": sdk_key[-4:] if sdk_key else "",
             # 声纹（账号级 API 密钥）
             "api_configured": bool(sid and skey),
-            "secretid": sid,
+            # 1.16.6：SecretId 与 SecretKey 一样不再明文下发，只给尾号用于显示「已配置」。
+            # 保存时输入框留空即表示不修改（见 _save_config），所以不需要回填原值。
             "secretid_tail": sid[-4:] if sid else "",
             "secretkey_tail": skey[-4:] if skey else "",
             # 当前声纹来源（1.11.5）：tencent / local
@@ -6715,8 +6853,8 @@ class Handler(BaseHTTPRequestHandler):
                               else bool(sid and skey))
         data["threshold"] = vp_threshold()
         if not admin:
-            # 普通用户只读视图：去掉明文凭据与服务器路径，只保留模型/链路等展示用信息
-            data["secretid"] = ""
+            # 普通用户只读视图：去掉服务器路径，只保留模型/链路等展示用信息。
+            # （凭据对所有角色都只下发尾号，无需在这里另行清空。）
             data["override_path"] = ""
             data["override_keys"] = []
         return self._send_json(data)
@@ -6923,12 +7061,53 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---- 本地实时识别：浏览器推 PCM 分片，这里转给 asr-lab ----
 
+    def _check_live_sid(self, sid: str) -> str | None:
+        """核对推流 sid 的归属；通过返回当前 uid，否则返回 None（已回错误响应）。
+
+        - 已登记的 sid：必须是签发它的用户本人（或管理员），否则 403；
+        - 未登记的 sid：只有本地识别通道放行。本地通道的会话保存在 speech-lab 容器里，
+          本应用重启后登记表会清空，而重启前开始的录音仍在正常推流，不能把它们打断；
+          且本地通道的 sid 是 32 位随机值，speech-lab 对未知 sid 只会新建一个空会话，
+          无法借此影响别人的录音。其余通道（Qwen / WorkBuddy）的会话只存在于本进程，
+          未登记即不存在，一律拒绝。
+        """
+        ident = self._require_login()
+        if not ident:
+            return None
+        uid, _, admin = ident
+        owner = live_sid_owner(sid)
+        if owner is not None:
+            if admin or owner == uid:
+                return uid
+            self._log_denied("asr/live", uid, f"sid 归属不符（owner={owner}）")
+            self._send_json({"detail": "无权操作该识别会话"}, 403)
+            return None
+        local_channel = (asr_provider("rt") == "local" and not self._is_forwarded_sid(sid))
+        if local_channel:
+            return uid
+        self._log_denied("asr/live", uid, "未登记的 sid")
+        self._send_json({"detail": "识别会话已失效，请重新开始录音"}, 403)
+        return None
+
+    def _is_forwarded_sid(self, sid: str) -> bool:
+        """该 sid 是否属于经本应用转发、且本进程持有状态的通道。"""
+        with _QWEN_LIVE_LOCK:
+            if sid in _QWEN_LIVE:
+                return True
+        with _WB_LIVE_LOCK:
+            return sid in _WB_LIVE_SIDS
+
+    def _log_denied(self, what: str, uid: str, why: str) -> None:
+        print(f"[denied] {what} uid={uid} {why}", flush=True)
+
     def _asr_live(self):
         """POST /api/asr/live?sid=…  body=裸 PCM(s16le/16k/单声道)"""
         _, query = self._current_path()
         sid = (query.get("sid") or [""])[0].strip()
         if not sid:
             return self._send_json({"detail": "缺少 sid"}, 400)
+        if not self._check_live_sid(sid):
+            return None
         try:
             body = self._read_body()
         except ValueError as e:
@@ -6978,6 +7157,10 @@ class Handler(BaseHTTPRequestHandler):
         sid = (query.get("sid") or [""])[0].strip()
         if not sid:
             return self._send_json({"detail": "缺少 sid"}, 400)
+        if not self._check_live_sid(sid):
+            return None
+        # 会话收尾后登记表里这条归属不再需要
+        release_live_sid(sid)
         with _QWEN_LIVE_LOCK:
             is_qwen = sid in _QWEN_LIVE
         with _WB_LIVE_LOCK:
@@ -7003,10 +7186,22 @@ class Handler(BaseHTTPRequestHandler):
             return conn.execute("SELECT * FROM meetings WHERE id=?", (meeting_id,)).fetchone()
 
     def _can_access(self, row, uid: str, admin: bool) -> bool:
+        """能否访问这场会议。
+
+        - 未登录（uid 为空或 unknown）：一律不可访问。归属为空的旧记录也只对已登录用户开放，
+          否则所有未登录请求会共用同一个「匿名所有者」，彼此可见。
+        - 管理员可访问全部；普通用户只能访问自己的会议（含归属为空的旧记录）。
+          管理员跨用户访问是既定行为，本次未改动。
+        """
+        if not uid or uid == "unknown":
+            return False
         return admin or row["owner_uid"] in ("", uid)
 
     def _get_meeting(self, meeting_id: str):
-        uid, _, admin = self._identity()
+        ident = self._require_login()
+        if not ident:
+            return None
+        uid, _, admin = ident
         row = self._fetch(meeting_id)
         if not row:
             return self._send_json({"detail": "会议不存在"}, 404)
@@ -7019,7 +7214,10 @@ class Handler(BaseHTTPRequestHandler):
         return self._send_json(data)
 
     def _live_state(self, meeting_id: str):
-        uid, _, admin = self._identity()
+        ident = self._require_login()
+        if not ident:
+            return None
+        uid, _, admin = ident
         row = self._fetch(meeting_id)
         if not row:
             return self._send_json({"detail": "会议不存在"}, 404)
@@ -7034,7 +7232,10 @@ class Handler(BaseHTTPRequestHandler):
         })
 
     def _delete_meeting(self, meeting_id: str):
-        uid, _, admin = self._identity()
+        ident = self._require_login()
+        if not ident:
+            return None
+        uid, _, admin = ident
         row = self._fetch(meeting_id)
         if not row:
             return self._send_json({"detail": "会议不存在"}, 404)
@@ -7056,7 +7257,10 @@ class Handler(BaseHTTPRequestHandler):
 
         前端拿到结果先展示红删绿增 diff，用户点「应用到文本」再点「保存纪要」才走现有 update 落盘。
         """
-        uid, _, admin = self._identity()
+        ident = self._require_login()
+        if not ident:
+            return None
+        uid, _, admin = ident
         row = self._fetch(meeting_id)
         if not row:
             return self._send_json({"detail": "会议不存在"}, 404)
@@ -7108,7 +7312,10 @@ class Handler(BaseHTTPRequestHandler):
                                 "cleaned": st["cleaned"], "unchanged": unchanged})
 
     def _update_meeting(self, meeting_id: str):
-        uid, _, admin = self._identity()
+        ident = self._require_login()
+        if not ident:
+            return None
+        uid, _, admin = ident
         row = self._fetch(meeting_id)
         if not row:
             return self._send_json({"detail": "会议不存在"}, 404)
@@ -7289,7 +7496,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def _retry_voiceprint(self, meeting_id: str):
         """对已有会议重跑一次声纹检索，方便排查或补标名字。"""
-        uid, _, admin = self._identity()
+        ident = self._require_login()
+        if not ident:
+            return None
+        uid, _, admin = ident
         row = self._fetch(meeting_id)
         if not row:
             return self._send_json({"detail": "会议不存在"}, 404)
@@ -7337,7 +7547,10 @@ class Handler(BaseHTTPRequestHandler):
 
         sources 为空时只做编号整理（云端编号不一定从 0 开始）。
         """
-        uid, _, admin = self._identity()
+        ident = self._require_login()
+        if not ident:
+            return None
+        uid, _, admin = ident
         row = self._fetch(meeting_id)
         if not row:
             return self._send_json({"detail": "会议不存在"}, 404)
@@ -7426,7 +7639,10 @@ class Handler(BaseHTTPRequestHandler):
         return self._send_json(data)
 
     def _resummarize(self, meeting_id: str):
-        uid, _, admin = self._identity()
+        ident = self._require_login()
+        if not ident:
+            return None
+        uid, _, admin = ident
         row = self._fetch(meeting_id)
         if not row:
             return self._send_json({"detail": "会议不存在"}, 404)
@@ -7480,7 +7696,10 @@ class Handler(BaseHTTPRequestHandler):
         elif body:
             fields = {k: v[0] for k, v in parse_qs(body.decode("utf-8", "replace")).items()}
 
-        uid, name, _ = self._identity()
+        ident = self._require_login()
+        if not ident:
+            return None
+        uid, name, _ = ident
         meeting_id = str(uuid.uuid4())
         title = (str(fields.get("title") or "")).strip() or "未命名会议"
         project = (str(fields.get("project") or "")).strip()
@@ -7504,7 +7723,10 @@ class Handler(BaseHTTPRequestHandler):
           · 分片落盘 —— 这是录音音频的唯一来源，`merge_parts()` 靠它拼整段；
           · 人声检测 —— 纯 ffmpeg 算法（不花钱），麦克风静音/录错设备能当场提示。
         """
-        uid, _, admin = self._identity()
+        ident = self._require_login()
+        if not ident:
+            return None
+        uid, _, admin = ident
         row = self._fetch(meeting_id)
         if not row:
             return self._send_json({"detail": "会议不存在"}, 404)
@@ -7550,7 +7772,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def _finish_meeting(self, meeting_id: str):
         """录音结束：合并分片（或接收完整文件），转入整段识别 + 生成纪要。"""
-        uid, _, admin = self._identity()
+        ident = self._require_login()
+        if not ident:
+            return None
+        uid, _, admin = ident
         row = self._fetch(meeting_id)
         if not row:
             return self._send_json({"detail": "会议不存在"}, 404)
@@ -7639,6 +7864,10 @@ class Handler(BaseHTTPRequestHandler):
         return self._send_json({"id": meeting_id, "status": "pending"})
 
     def _create_meeting(self):
+        # 先验身份再读请求体：未登录的请求不应占用上传内容的内存与解析开销
+        ident = self._require_login()
+        if not ident:
+            return None
         ctype = self.headers.get("Content-Type", "")
         if "multipart/form-data" not in ctype:
             return self._send_text("需要 multipart/form-data", 400)
@@ -7654,7 +7883,7 @@ class Handler(BaseHTTPRequestHandler):
         if not content:
             return self._send_json({"detail": "音频内容为空"}, 400)
 
-        uid, name, _ = self._identity()
+        uid, name, _ = ident
         meeting_id = str(uuid.uuid4())
         audio_path = UPLOAD_DIR / f"{meeting_id}{ext}"
         audio_path.write_bytes(content)
@@ -7685,7 +7914,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def _import_text(self):
         """文本导入：别处来的会议原文，跳过识别，直接让 AI 整理成纪要。"""
-        uid, name, _ = self._identity()
+        ident = self._require_login()
+        if not ident:
+            return None
+        uid, name, _ = ident
         ctype = self.headers.get("Content-Type", "")
         body = self._read_body()
         payload: dict = {}
@@ -7744,7 +7976,10 @@ class Handler(BaseHTTPRequestHandler):
                                  (str(e), meeting_id))
 
     def _serve_media(self, filename: str, query: dict, head: bool = False):
-        uid, _, admin = self._identity()
+        ident = self._require_login()
+        if not ident:
+            return None
+        uid, _, admin = ident
         name = os.path.basename(filename)
         path = (UPLOAD_DIR / name).resolve()
         if path.parent != UPLOAD_DIR or not path.is_file():

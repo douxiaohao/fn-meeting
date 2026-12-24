@@ -32,7 +32,10 @@ cd "$STAGE"
 "$FNPACK" build
 
 VER="$(grep '^version' "$ROOT/manifest" | awk -F= '{print $2}' | xargs)"
-OUT="$ROOT/${APPNAME}-${VER}.fpk"
+# 安装包统一输出到 dist/，避免历史版本堆在仓库根目录
+DIST="$ROOT/dist"
+mkdir -p "$DIST"
+OUT="$DIST/${APPNAME}-${VER}.fpk"
 mv -f "${APPNAME}.fpk" "$OUT"
 ls -lh "$OUT"
 echo "[pack] done: $OUT"
