@@ -521,6 +521,7 @@ class MeetingMixin:
                                str(row["owner_uid"] or "")), daemon=True).start()
         return self._send_json({"ok": True, "status": "summarizing"})
 
+    @staticmethod
     def _do_resummarize(meeting_id: str, text: str, source: str = "record",
                         owner_uid: str = ""):
         with ai_bind(meeting_id):
@@ -812,6 +813,7 @@ class MeetingMixin:
                          daemon=True).start()
         return self._send_json({"id": meeting_id, "status": "summarizing"})
 
+    @staticmethod
     def _do_import_text(meeting_id: str, text: str, source: str, owner_uid: str = ""):
         with ai_bind(meeting_id):
             try:

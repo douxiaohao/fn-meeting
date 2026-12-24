@@ -626,6 +626,48 @@ class MalformedRequestTests(ServerCase):
         self.assertNotIn("Traceback", log)
 
 
+class AsyncWorkflowTests(ServerCase):
+    """后台线程任务（文本导入、重新生成纪要）必须真正执行并把状态推进到终态。"""
+
+    def _wait_settled(self, meeting_id: str, headers: dict, timeout: float = 10) -> dict:
+        deadline = time.time() + timeout
+        last = {}
+        while time.time() < deadline:
+            code, d, _ = self.srv.get(f"/api/meetings/{meeting_id}", headers)
+            if code == 200 and isinstance(d, dict):
+                last = d
+                if d.get("status") in ("done", "failed"):
+                    return d
+            time.sleep(0.1)
+        self.fail("后台任务未在 %.0f 秒内结束，最后状态: %r" % (timeout, last.get("status")))
+
+    def _import_text(self, title: str) -> str:
+        code, d, _ = self.srv.post("/api/import/text", ALICE,
+                                   {"title": title, "text": "张三：测试文本导入异步生成纪要。\n李四：收到。"})
+        self.assertEqual(code, 200)
+        return d["id"] if isinstance(d, dict) and "id" in d else d["meeting"]["id"]
+
+    def test_import_text_worker_runs_and_settles(self):
+        mid = self._import_text("异步导入测试")
+        m = self._wait_settled(mid, ALICE)
+        # 测试环境 LLM 地址指向不可用端口，应快速失败并带上原因，而不是卡在 summarizing
+        self.assertEqual(m["status"], "failed")
+        self.assertTrue(m.get("error"))
+
+    def test_resummarize_worker_runs_and_settles(self):
+        mid = self._import_text("重新生成纪要测试")
+        self._wait_settled(mid, ALICE)
+        code, d, _ = self.srv.post(f"/api/meetings/{mid}/resummarize", ALICE, {})
+        self.assertEqual(code, 200)
+        self.assertTrue(d.get("ok"))
+        m = self._wait_settled(mid, ALICE)
+        self.assertEqual(m["status"], "failed")
+        self.assertTrue(m.get("error"))
+        log = (self.srv.workdir / "server.log").read_text(encoding="utf-8", errors="replace")
+        self.assertNotIn("Exception in thread", log)
+        self.assertNotIn("TypeError", log)
+
+
 # ============================ 路由表 ============================
 
 class RouteTableTests(unittest.TestCase):
