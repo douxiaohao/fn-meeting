@@ -47,6 +47,27 @@ class AdminMixin:
             conds.append("(title LIKE ? OR transcript LIKE ?)")
             kw = f"%{query['q'][0]}%"
             args.extend([kw, kw])
+        # 时间段（精确到分钟）：前端按浏览器本地时区换算成时间戳传上来，服务端只做数值比较
+        def ts_arg(key: str):
+            raw = str((query.get(key) or [""])[0] or "").strip()
+            if not raw:
+                return None
+            try:
+                v = int(float(raw))
+            except ValueError:
+                return None
+            return v if v > 0 else None
+
+        ts_from = ts_arg("ts_from")
+        ts_to = ts_arg("ts_to")
+        if ts_from is not None and ts_to is not None and ts_from > ts_to:
+            ts_from, ts_to = ts_to, ts_from
+        if ts_from is not None:
+            conds.append("created_at>=?")
+            args.append(ts_from)
+        if ts_to is not None:
+            conds.append("created_at<=?")
+            args.append(ts_to)
         if conds:
             sql += " WHERE " + " AND ".join(conds)
         sql += " ORDER BY created_at DESC LIMIT 500"

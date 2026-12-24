@@ -113,6 +113,24 @@
     .filters > * { min-width: 0; }
     .filters label { margin-top: 0; }
 
+    /* 历史会议筛选：去掉标签、收紧高度，三个筛选项并排一行 + 时间条件 */
+    .hist-filter .hf-row { display: grid; gap: 6px; align-items: center; margin-top: 8px; }
+    .hist-filter .hf-row:first-child { margin-top: 10px; }
+    .hist-filter .hf-row.hi-three { grid-template-columns: 1.2fr 1fr 1fr; }
+    .hist-filter .hf-row.hi-time { grid-template-columns: 1fr auto; }
+    .hist-filter .hf-row.hi-range { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); }
+    .hist-filter input, .hist-filter select {
+      height: 34px; border-radius: 10px; font-size: 12px; padding: 0 9px; background-color: #f6f8fc;
+    }
+    .hist-filter select { padding-right: 25px; background-position: right 7px center; background-size: 12px; }
+    .hist-filter .hi-range input { padding: 0 7px; font-size: 11.5px; width: 100%; min-width: 0; }
+    .hist-filter .tilde { color: #9aa7ba; font-size: 12px; }
+    .hist-filter .hf-clear {
+      height: 34px; padding: 0 12px; border-radius: 10px; border: 1px solid var(--line);
+      background: #fff; color: var(--muted); font-size: 12px; font-family: inherit; cursor: pointer;
+    }
+    .hist-filter .hf-clear:active { background: #f4f8ff; color: var(--primary); }
+
     /* 实时识别开关 */
     .rt-switch { margin-top: 13px; }
     .sw-row {
@@ -618,28 +636,42 @@
     <!-- 历史列表 -->
     <section class="card" id="historyCard">
       <h2>历史会议</h2>
-      <div class="filters" style="margin-bottom:10px">
-        <div>
-          <label for="filterProject">项目筛选</label>
-          <input id="filterProject" placeholder="按项目筛选" list="projectList">
-        </div>
-        <div>
-          <label for="filterLevel">级别筛选</label>
-          <select id="filterLevel">
+      <div class="hist-filter">
+        <div class="hf-row hi-three">
+          <input id="filterProject" placeholder="项目筛选" list="projectList" aria-label="项目筛选">
+          <select id="filterLevel" aria-label="级别筛选">
             <option value="">全部级别</option>
             <option value="重要">重要</option>
             <option value="一般">一般</option>
             <option value="参考">参考</option>
           </select>
+          <select id="filterSource" aria-label="来源筛选">
+            <option value="">全部来源</option>
+            <option value="record">本系统</option>
+            <option value="tmeet">腾讯会议</option>
+            <option value="audio">语音导入</option>
+            <option value="text">文本导入</option>
+          </select>
+        </div>
+        <div class="hf-row hi-time">
+          <select id="filterRange" title="快捷选择时间段" aria-label="快捷选择时间段">
+            <option value="all" selected>全部时间</option>
+            <option value="custom">自定义时间</option>
+            <option value="today">今天</option>
+            <option value="yesterday">昨天</option>
+            <option value="24h">近 24 小时</option>
+            <option value="7d">近 7 天</option>
+            <option value="30d">近 30 天</option>
+            <option value="month">本月</option>
+          </select>
+          <button type="button" class="hf-clear" id="filterTimeClear">清空</button>
+        </div>
+        <div class="hf-row hi-range">
+          <input id="filterFrom" type="datetime-local" step="60" title="开始时间（精确到分钟）" aria-label="开始时间">
+          <span class="tilde">~</span>
+          <input id="filterTo" type="datetime-local" step="60" title="结束时间（精确到分钟，含该分钟）" aria-label="结束时间">
         </div>
       </div>
-      <select id="filterSource">
-        <option value="">全部来源</option>
-        <option value="record">本系统</option>
-        <option value="tmeet">腾讯会议</option>
-        <option value="audio">语音导入</option>
-        <option value="text">文本导入</option>
-      </select>
       <div id="list" style="margin-top:10px"></div>
     </section>
   </main>

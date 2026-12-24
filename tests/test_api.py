@@ -419,6 +419,24 @@ class IsolationTests(ServerCase):
         titles = " ".join(m["title"] for m in items)
         self.assertNotIn("bob", titles)
 
+    def test_meeting_list_time_range_filter(self):
+        a = make_meeting(self.srv, ALICE, "时间筛选会议")
+        now = int(time.time())
+        code, items, _ = self.srv.get(
+            "/api/meetings?ts_from=%d&ts_to=%d" % (now - 3600, now + 60), ALICE, via="socket")
+        self.assertEqual(code, 200)
+        self.assertIn(a, {m["id"] for m in items})
+        code, items, _ = self.srv.get("/api/meetings?ts_from=%d" % (now + 3600), ALICE, via="socket")
+        self.assertEqual(code, 200)
+        self.assertNotIn(a, {m["id"] for m in items})
+        code, items, _ = self.srv.get("/api/meetings?ts_to=%d" % (now - 3600), ALICE, via="socket")
+        self.assertEqual(code, 200)
+        self.assertNotIn(a, {m["id"] for m in items})
+        # 非法/负数时间参数忽略，不影响其余结果
+        code, items, _ = self.srv.get("/api/meetings?ts_from=bogus&ts_to=-5", ALICE, via="socket")
+        self.assertEqual(code, 200)
+        self.assertIn(a, {m["id"] for m in items})
+
     def test_user_cannot_read_others_meeting(self):
         b = make_meeting(self.srv, BOB, "bob 的会议")
         code, d, _ = self.srv.get("/api/meetings/%s" % b, ALICE, via="socket")

@@ -952,11 +952,36 @@ async function loadList() {
   if (p) qs.set('project', p);
   if (l) qs.set('level', l);
   if (s) qs.set('source', s);
+  const rg = histRangeParams();
+  if (rg.from !== null) qs.set('ts_from', String(rg.from));
+  if (rg.to !== null) qs.set('ts_to', String(rg.to));
 
   let items = [];
   try { items = await api('api/meetings?' + qs.toString()); } catch (e) { items = []; }
   historyItems = items;
   renderList();
+}
+
+/* 时间段（精确到分钟）：按浏览器本地时区换算成时间戳传给后端，免得 NAS 与手机/电脑时区不同差出几个小时 */
+function histPad2(n) { return String(n).padStart(2, '0'); }
+
+function histInputOf(ts) {
+  const d = new Date(ts * 1000);
+  return `${d.getFullYear()}-${histPad2(d.getMonth() + 1)}-${histPad2(d.getDate())}`
+    + `T${histPad2(d.getHours())}:${histPad2(d.getMinutes())}`;
+}
+
+function histRangeParams() {
+  const f = $('filterFrom') ? $('filterFrom').value : '';
+  const t = $('filterTo') ? $('filterTo').value : '';
+  let from = f ? Math.floor(new Date(f).getTime() / 1000) : null;
+  let to = t ? Math.floor(new Date(t).getTime() / 1000) : null;
+  if (from !== null && isNaN(from)) from = null;
+  if (to !== null && isNaN(to)) to = null;
+  // 结束时间选到某一分钟就把整分钟算进去（20:15 ~ 20:15 也能查到 20:15:30 的记录）
+  if (to !== null) to += 59;
+  if (from !== null && to !== null && from > to) { const x = from; from = to; to = x; }
+  return { from, to };
 }
 
 $('list').addEventListener('click', (e) => {
@@ -2160,6 +2185,48 @@ function reloadListFromFilter() {
 $('filterProject').addEventListener('change', reloadListFromFilter);
 $('filterLevel').addEventListener('change', reloadListFromFilter);
 $('filterSource').addEventListener('change', reloadListFromFilter);
+
+/* 快捷时间段（同管理后台调用明细）：选中后填进两个输入框，用户仍可再改 */
+$('filterRange').addEventListener('change', () => {
+  const v = $('filterRange').value;
+  if (v === 'custom') return;   // 手工编辑时间，保持输入框原样
+  if (v === 'all') {
+    $('filterFrom').value = '';
+    $('filterTo').value = '';
+    reloadListFromFilter();
+    return;
+  }
+  const now = Math.floor(Date.now() / 1000);
+  const d0 = new Date(); d0.setHours(0, 0, 0, 0);
+  const mid0 = Math.floor(d0.getTime() / 1000);
+  let from = mid0;
+  let to = now;
+  if (v === 'yesterday') { from = mid0 - 86400; to = mid0 - 1; }
+  else if (v === '24h') { from = now - 86400; }
+  else if (v === '7d') { from = now - 7 * 86400; }
+  else if (v === '30d') { from = now - 30 * 86400; }
+  else if (v === 'month') {
+    from = Math.floor(new Date(d0.getFullYear(), d0.getMonth(), 1).getTime() / 1000);
+  }
+  $('filterFrom').value = histInputOf(from);
+  $('filterTo').value = histInputOf(to);
+  reloadListFromFilter();
+});
+
+$('filterFrom').addEventListener('change', () => {
+  $('filterRange').value = 'custom';   // 手工改过就不再是快捷区间了
+  reloadListFromFilter();
+});
+$('filterTo').addEventListener('change', () => {
+  $('filterRange').value = 'custom';
+  reloadListFromFilter();
+});
+$('filterTimeClear').addEventListener('click', () => {
+  $('filterFrom').value = '';
+  $('filterTo').value = '';
+  $('filterRange').value = 'all';
+  reloadListFromFilter();
+});
 $('closeDetail').addEventListener('click', closeDetail);
 
 $('rtToggle').addEventListener('change', async (e) => {
