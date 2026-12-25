@@ -1023,11 +1023,14 @@ async function openDetail(id) {
   st.currentId = id;
   st.current = null;
   $('detailCard').classList.remove('hidden');
-  $('detailBody').innerHTML = '<div style="color:var(--muted);font-size:13px">加载中…</div>';
+  $('detailBody').innerHTML = IS_WEB
+    ? '<div class="dload">加载中…</div>'
+    : '<div style="color:var(--muted);font-size:13px">加载中…</div>';
   await refreshDetail();
   if (st.currentId !== id) return;
   try { history.replaceState(null, '', '#/detail/' + id); } catch (e) { /* ignore */ }
-  $('detailCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  // 桌面版详情是居中弹层，不需要滚动定位；H5 仍是页内卡片，滚动到可见位置
+  if (!IS_WEB) $('detailCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
   st.poll = setInterval(pollDetail, 4000);
 }
 
@@ -1352,7 +1355,382 @@ async function aiClick(aiEl) {
   if (act === 'undo') { aiUndo(); }
 }
 
+/* 桌面版详情弹层（方案 E）：顶部会议信息，下方左纪要 / 右说话人 + 逐字稿，底部删除。
+   DOM 全部写在 #detailBody 里，因此现有的事件委托（click/input/change/keydown）照常生效。 */
+function renderDetailWeb(m) {
+  const sm = parseMap(m);
+  const segs = groupSegments(m.segments || []);
+  const spks = [...new Set((m.segments || []).filter((s) => s.spk != null).map((s) => s.spk))].sort((a, b) => a - b);
+  const editable = m.status === 'done' || m.status === 'failed';
+  const src = srcOf(m);
+  const isText = src === 'text';
+  const isFailed = m.status === 'failed';
+  const statusText = {
+    recording: '这段录音还没结束（可能中途关掉了页面）。可以点下方「结束并生成纪要」继续处理。',
+    pending: '已提交，排队中…',
+    transcribing: '正在转写（云端识别中）…',
+    summarizing: '正在生成结构化纪要…',
+  }[m.status] || '';
+  const badgeText = {
+    done: '已完成', failed: '失败', pending: '排队中',
+    transcribing: '转写中', summarizing: '生成中', recording: '未完成',
+  }[m.status] || (m.status || '');
+  const badgeCls = m.status === 'done' ? 'done'
+    : (m.status === 'failed' ? 'failed' : (m.status === 'recording' ? 'recording' : ''));
+
+  /* 来源补充说明 */
+  let srcExtra = '';
+  if (src === 'tmeet') {
+    srcExtra = '元宝纪要' + (m.source_ref ? `（会议号 ${esc(m.source_ref)}）` : '')
+      + (m.parties ? ` · 参会：${esc(m.parties)}` : '');
+  } else if (m.source_ref) {
+    srcExtra = `来自 ${esc(m.source_ref)}`;
+  }
+  const notes = [];
+  if (srcExtra) notes.push(srcExtra);
+  if (src === 'tmeet') notes.push('该记录由腾讯会议 AI 生成，不含逐字稿，也不能用本地模型重新生成。');
+  if (src === 'text') notes.push('该记录由导入文本整理而成，没有录音；可随时按原文重新生成纪要。');
+
+  /* 记录时间与时长 */
+  let when = '';
+  if (m.created_at) {
+    const d = new Date(Number(m.created_at) * 1000);
+    if (!isNaN(d.getTime())) {
+      const p = (n) => String(n).padStart(2, '0');
+      when = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+    }
+  }
+  let durTxt = '';
+  if (m.duration) {
+    const sec = Math.max(0, Math.round(Number(m.duration) || 0));
+    const mm = Math.floor(sec / 60);
+    durTxt = mm ? `${mm} 分 ${sec % 60} 秒` : `${sec} 秒`;
+  }
+  const minfo = [when, durTxt].filter(Boolean).join(' · ');
+
+  /* 状态提示（失败 / 处理中 / 未完成的录音） */
+  let stateHtml = '';
+  if (statusText || isFailed) {
+    stateHtml = `<div class="dh-state${isFailed ? ' is-failed' : ''}">
+      <span>${isFailed ? '处理失败' + (m.error ? '：' + esc(m.error) : '') : esc(statusText)}</span>
+      ${(m.status === 'recording' || isFailed) && src !== 'text'
+        ? `<button class="btn-sm" type="button" data-act="finish">${m.audio_file ? '重新处理音频' : '结束并生成纪要'}</button>` : ''}
+      ${isFailed && src === 'text' ? '<button class="btn-sm primary" type="button" data-act="resummarize">重新生成纪要</button>' : ''}
+    </div>`;
+  }
+
+  /* 录音回放与下载 */
+  const audioSrc = m.audio_file ? `${BASE}media/${encodeURIComponent(m.audio_file)}` : '';
+  const dlIco = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="M7 11l5 5 5-5"/><path d="M4 20h16"/></svg>';
+  let links = '';
+  if (audioSrc) links += `<a class="link-btn" href="${audioSrc}?download=1" download>${dlIco}下载录音</a>`;
+  if (m.report) links += `<button class="link-btn" type="button" data-act="dl-report">${dlIco}下载会议纪要</button>`;
+  if (m.transcript) links += `<button class="link-btn" type="button" data-act="dl-transcript">${dlIco}下载${isText ? '原文' : '逐字稿'}</button>`;
+  let audioHtml = '';
+  if (audioSrc) {
+    audioHtml = `<div class="dh-audio">
+      <button class="play-btn" id="audioPlay" type="button" aria-label="播放录音">
+        <svg id="playIco" width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5z"/></svg>
+      </button>
+      <span class="atime" id="audioTime">00:00 / ${durTxt ? mmss(m.duration) : '--:--'}</span>
+      <div class="atrack" id="audioTrack"><span id="audioBar" style="width:4%"></span></div>
+      <audio id="detailAudio" preload="metadata" src="${audioSrc}" hidden></audio>
+      <div class="ahaul">${links}</div>
+    </div>`;
+  } else if (links) {
+    audioHtml = `<div class="dh-audio empty"><div class="ahaul">${links}</div></div>`;
+  }
+
+  const headHtml = `<header class="dh">
+    <div class="dh-top">
+      <div class="dh-title">
+        <div class="eyebrow">会议详情</div>
+        <input class="title-input" id="editTitle" value="${esc(m.title)}" autocomplete="off" aria-label="会议标题">
+      </div>
+      <div class="dh-right">
+        <span class="badge ${badgeCls}">${esc(badgeText)}</span>
+        <button class="icon-btn" type="button" id="closeDetail" data-act="close-detail" title="关闭" aria-label="关闭">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+      </div>
+    </div>
+    <div class="dh-meta">
+      <div class="mfield"><label for="editProject">项目</label>
+        <input id="editProject" value="${esc(m.project || '')}" list="projectList" autocomplete="off" aria-label="项目分类"></div>
+      <div class="mfield"><label for="editLevel">级别</label>
+        <select id="editLevel" aria-label="级别分类">
+          ${['', '重要', '一般', '参考'].map((v) => `<option value="${v}"${(m.level || '') === v ? ' selected' : ''}>${v || '未分类'}</option>`).join('')}
+        </select>
+      </div>
+      <button class="btn-sm primary" type="button" data-act="save-meta">保存修改</button>
+      <span id="metaHint" class="saved"></span>
+      <span class="vsep"></span>
+      ${srcBadge(m)}
+      ${minfo ? `<span class="minfo">${esc(minfo)}</span>` : ''}
+      ${m.report_edited_at ? `<span class="edited-tag" title="AI 生成后又被人工修改过">纪要已人工修改 · ${esc(fmtWhen(m.report_edited_at))}</span>` : ''}
+      ${m.transcript_edited_at ? `<span class="edited-tag" title="这份逐字稿被人工修改过">逐字稿已人工修改 · ${esc(fmtWhen(m.transcript_edited_at))}</span>` : ''}
+    </div>
+    ${notes.length ? `<div class="dh-note">${notes.join(' · ')}</div>` : ''}
+    ${stateHtml}
+    ${audioHtml}
+  </header>`;
+
+  /* 左栏：会议纪要 */
+  let reportPane = '';
+  if (m.report) {
+    reportPane = `<section class="pane report-pane">
+      <div class="phead">
+        <h2>会议纪要</h2>
+        ${m.report_edited_at ? '<span class="edited-tag">已人工修改</span>' : ''}
+        <span class="spacer"></span>
+        ${isText ? '<button class="btn-sm" type="button" data-act="resummarize">重新生成纪要</button>' : ''}
+        ${editable ? '<button class="btn-sm" type="button" data-act="edit-report" id="editReportBtn">编辑纪要</button>' : ''}
+      </div>
+      <div class="pbody report-body">
+        <div class="report" id="reportView">${mdRender(m.report)}</div>
+      </div>
+      <div class="pbody editor hidden" id="reportEdit">
+        <textarea id="reportText" rows="18" spellcheck="false" placeholder="按 Markdown 写，# 是标题，- 是列表"></textarea>
+        <div class="ai-bar" id="aiBar">
+          <span class="ai-lock" title="AI 只接收并返回上方文本框里的纪要内容，不改其他字段，也不会自动保存">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+            仅改写当前纪要文本
+          </span>
+          <input id="aiInput" class="ai-input" placeholder="例如：把“小明”改成“晓明”" autocomplete="off">
+          <button class="btn-sm primary" id="aiGo" data-ai="go" type="button">AI 修改</button>
+        </div>
+        <div class="ai-chips">
+          <button type="button" class="chip" data-ai="chip" data-ins="精简一下，去掉口语化的词">精简一下</button>
+          <button type="button" class="chip" data-ai="chip" data-ins="改为更正式的书面语气">改为正式书面语气</button>
+          <button type="button" class="chip" data-ai="chip" data-ins="修正错别字和同音字">修正错别字和同音字</button>
+        </div>
+        <div class="ai-alert block hidden" id="aiBlock"><span class="ic">⛔</span><div id="aiBlockMsg"></div></div>
+        <div class="ai-alert warn hidden" id="aiWarn"><span class="ic">⚠️</span><div id="aiWarnMsg"></div></div>
+        <div class="ai-pv hidden" id="aiPv">
+          <div class="pv-head">
+            <b>AI 建议</b>
+            <span class="stat" id="pvStat"></span>
+            <span class="right">
+              <button class="btn-sm" data-ai="drop" type="button">放弃</button>
+              <button class="btn-sm primary" data-ai="apply" type="button">应用到文本</button>
+            </span>
+          </div>
+          <div class="diff" id="pvDiff"></div>
+          <div class="ai-foot"><span id="pvNote">只改当前纪要的文字；应用后仍需点「保存纪要」才会保存。</span></div>
+        </div>
+        <div class="ai-alert ok hidden" id="aiDone"><span class="ic">✓</span><div id="aiDoneMsg"></div></div>
+        <div class="editor-foot">
+          <button class="btn-sm primary" type="button" data-act="save-report">保存纪要</button>
+          <button class="btn-sm" type="button" data-act="cancel-edit">取消</button>
+          <span>支持 Markdown：# 标题、- 列表、**粗体**、| 表格 |；清空一行再删掉就是删除该段。</span>
+        </div>
+      </div>
+    </section>`;
+  } else {
+    reportPane = `<section class="pane report-pane">
+      <div class="phead"><h2>会议纪要</h2><span class="spacer"></span></div>
+      <div class="pbody"><div class="report-empty">${isFailed ? '纪要生成失败，暂无内容' : (statusText ? '纪要生成中，稍候自动刷新…' : '这次会议没有生成纪要')}</div></div>
+    </section>`;
+  }
+
+  /* 右上：说话人 */
+  let spkPane = '';
+  if (spks.length) {
+    let auto = {};
+    try { auto = JSON.parse(m.spk_auto || '{}') || {}; } catch (e) { auto = {}; }
+    let vpDebug = {};
+    try { vpDebug = JSON.parse(m.vp_debug || '{}') || {}; } catch (e) { vpDebug = {}; }
+    const vpOn = st.caps && st.caps.voiceprint;
+    const vpProv = (st.caps && st.caps.vp_provider) || 'tencent';
+    const vpProbeErr = (st.caps && st.caps.voiceprint_error) || '';
+    const vpProbeBlocked = !!(st.caps && st.caps.voiceprint_ready === false);
+    const vpErr = vpDebug.error || vpProbeErr;
+    const vpBlocked = vpOn && (vpProbeBlocked || !!vpDebug.error);
+    const vpQuota = /HasNoFreeAmount|no free amount/i.test(vpErr);
+    const vpClosed = !vpQuota && /UserNotRegistered|unopened/i.test(vpErr);
+    const tipText = vpOn
+      ? (vpBlocked
+        ? `云端按声音区分说话人；${vpProv === 'local' ? '本地声纹' : '声纹'}比对暂时不可用，无法跨会议自动认人（原因见下）。`
+        : `云端按声音区分说话人；${vpProv === 'local' ? '声纹在本地比对（speech-lab）' : '声纹走腾讯云'}，命名一次就会记住这个人的声音，之后的会议会自动标上名字。`)
+      : (vpProv === 'local'
+        ? '云端按声音区分说话人。本地声纹服务未连接，声音记忆不可用，名字只按项目记住供下次选。'
+        : '云端按声音区分说话人。未配置腾讯云 API 密钥，声音记忆不可用，名字只按项目记住供下次选。');
+    let warn = '';
+    if (vpBlocked && vpQuota) {
+      warn = `<div class="spk-hint warn" style="margin-bottom:10px">
+        <b>自动认人未生效：声纹比对没有可用额度。</b><br>
+        报错 <code>${esc(vpErr)}</code>。注册接口不受限，声纹已经存进云端，
+        但每次比对要扣额度，额度用尽后接口直接拒绝，所以只能手动填名字。<br>
+        开通办法：腾讯云控制台 → 语音识别 → 声纹识别 → 购买资源包或开通后付费。
+        办好后回到这里点「重新识别声纹」，历史会议会自动补上名字，无需重新注册。
+      </div>`;
+    } else if (vpBlocked && vpClosed) {
+      warn = `<div class="spk-hint warn" style="margin-bottom:10px">
+        <b>自动认人未生效：腾讯云声纹比对服务未开通。</b><br>
+        报错 <code>${esc(vpErr)}</code>。声音能存进去（注册接口可用），但比对接口返回「服务未开通」。<br>
+        开通办法：腾讯云 → 语音识别 → 声纹识别（说话人识别）→ 提交开通/工单申请，
+        通过后回到这里点「重新识别声纹」，历史会议会自动补上名字，无需重新注册。
+      </div>`;
+    } else if (vpBlocked) {
+      warn = `<div class="spk-hint warn" style="margin-bottom:10px">
+        声纹比对调用失败：${esc(vpErr || '未知错误')}
+      </div>`;
+    }
+    const rows = spks.map((k) => {
+      const a = auto[String(k)];
+      const near = (vpDebug.scores || {})[String(k)];
+      let hint = '';
+      if (a) {
+        hint = `<div class="spk-hint">声纹自动匹配：${esc(a.name)} · 相似度 ${a.score}</div>`;
+      } else if (vpDebug.skip) {
+        hint = `<div class="spk-hint warn">${esc(vpDebug.skip)}，可点下方「重新识别声纹」再试</div>`;
+      } else if (near && near.name) {
+        hint = `<div class="spk-hint warn">最接近「${esc(near.name)}」· ${near.score} 分，低于阈值未自动命名</div>`;
+      } else if (vpOn && !vpBlocked) {
+        hint = '<div class="spk-hint warn">新面孔：起个名字建新分组，或从右侧选一个已有的人 / 预设姓名（保存后正式注册声纹模版）</div>';
+      }
+      const cur = sm[String(k)] || '';
+      const row = (a || cur)
+        ? `<input data-spk="${k}" list="speakerList" value="${esc(cur)}" placeholder="填名字，如：李主任">`
+        : `<input data-spk="${k}" list="speakerList" value="${esc(cur)}" placeholder="新名字，如：李主任">
+           <span class="or">或</span>
+           <select data-spkpick="${k}" title="从声纹库选一个人（可以是只有姓名的预设），保存时会把这段声音加成他的声纹模版">
+             <option value="">从声纹库选择…</option>
+           </select>`;
+      return `<div class="spk-row">
+        <input type="checkbox" class="pick" data-pick="${k}" title="勾选多个可合并为同一人">
+        <span class="n">说话人${k + 1}</span>
+        ${row}
+      </div>${hint}`;
+    }).join('');
+    const needRenumber = spks.some((k, i) => k !== i);
+    spkPane = `<section class="pane spk-pane">
+      <div class="phead">
+        <h2>说话人</h2>
+        <span class="count">${spks.length} 位</span>
+        <span class="spacer"></span>
+        <span class="phint" title="同一个人被拆成两个时，勾选这两行再点「合并选中」，编号会自动重排并从「说话人1」开始。">${spks.length > 1 ? '勾选两位以上可合并为同一人' : ''}</span>
+      </div>
+      <div class="pbody">
+        <p class="ptip">${esc(tipText)}</p>
+        ${warn}
+        ${rows}
+        <datalist id="speakerList"></datalist>
+      </div>
+      <div class="pfoot">
+        <button class="btn-sm primary" type="button" data-act="save-spk">保存说话人</button>
+        ${spks.length > 1 ? '<button class="btn-sm" type="button" data-act="merge-spk" disabled>合并选中</button>' : ''}
+        ${needRenumber ? '<button class="btn-sm" type="button" data-act="renumber">整理编号</button>' : ''}
+        ${vpOn && m.audio_file ? '<button class="btn-sm" type="button" data-act="vp-retry">重新识别声纹</button>' : ''}
+        ${m.report ? '<button class="btn-sm" type="button" data-act="resummarize">按说话人重新生成纪要</button>' : ''}
+      </div>
+    </section>`;
+  }
+
+  /* 右下：逐字稿 / 导入原文 */
+  let segPane = '';
+  if (segs.length) {
+    const rows = segs.map((s) => {
+      if (s.kind === 'note') {
+        return `<div class="seg"><div class="who"></div>`
+          + `<div class="txt" style="color:var(--muted)">${esc(s.text)}</div></div>`;
+      }
+      return `<div class="seg">
+        <div class="who">${esc(speakerName(sm, s.spk))}<div class="tm">${mmss(s.start)}</div></div>
+        <div class="txt">${esc(s.text)}</div>
+      </div>`;
+    }).join('');
+    segPane = `<section class="pane seg-pane">
+      <div class="phead">
+        <h2>${isText ? '导入原文' : '逐字稿'}</h2>
+        <span class="count">${segs.length} ${isText ? '行' : '段'}</span>
+        ${m.transcript_edited_at ? `<span class="edited-tag" title="这份内容被人工修改过 ${esc(fmtWhen(m.transcript_edited_at))}">已人工修改</span>` : ''}
+        <span class="spacer"></span>
+        ${editable ? `<button class="btn-sm" type="button" data-act="edit-transcript" id="editSegBtn">编辑${isText ? '原文' : '逐字稿'}</button>` : ''}
+      </div>
+      <div class="pbody" id="segView">${rows}</div>
+      <div class="pbody editor hidden" id="segEdit"></div>
+    </section>`;
+  }
+
+  const right = spkPane + segPane;
+  const bodyHtml = `<div class="dbody${right ? '' : ' single'}">
+    ${reportPane}
+    ${right ? `<div class="rcol">${right}</div>` : ''}
+  </div>`;
+  const footHtml = `<footer class="dfoot">
+    <span class="fnote">删除后无法恢复，录音、纪要与逐字稿会一并删除</span>
+    <span class="spacer"></span>
+    <button class="btn-sm danger" type="button" data-act="delete">删除这条记录</button>
+  </footer>`;
+
+  $('detailBody').innerHTML = headHtml + bodyHtml + footHtml;
+
+  // 勾选两个以上说话人才能合并，按钮上直接显示选中数量
+  const picks = [...document.querySelectorAll('#detailBody input[data-pick]')];
+  const mergeBtn = document.querySelector('#detailBody [data-act="merge-spk"]');
+  if (mergeBtn && picks.length) {
+    const syncPick = () => {
+      const n = picks.filter((el) => el.checked).length;
+      mergeBtn.disabled = n < 2;
+      mergeBtn.textContent = n >= 2 ? `合并选中（${n}）` : '合并选中';
+    };
+    picks.forEach((el) => el.addEventListener('change', syncPick));
+    syncPick();
+  }
+
+  loadSpeakerOptions();
+  bindDetailAudio();
+}
+
+/* 详情弹层顶部的自绘录音回放条：播放/暂停、进度、点击跳转 */
+function bindDetailAudio() {
+  const audio = $('detailAudio');
+  if (!audio) return;
+  const playBtn = $('audioPlay');
+  const track = $('audioTrack');
+  const bar = $('audioBar');
+  const time = $('audioTime');
+  const ico = $('playIco');
+  const fallback = Number(st.current && st.current.duration) || 0;
+  const total = () => (isFinite(audio.duration) && audio.duration > 0 ? audio.duration : fallback);
+  const fmt = (sec) => {
+    const t = Math.max(0, Math.floor(sec || 0));
+    return `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`;
+  };
+  const paint = () => {
+    const tt = total();
+    const cur = audio.currentTime || 0;
+    if (time) time.textContent = `${fmt(cur)} / ${tt ? fmt(tt) : '--:--'}`;
+    if (bar) bar.style.width = `${tt ? Math.max(4, Math.min(100, (cur / tt) * 100)) : 4}%`;
+    if (ico) {
+      ico.innerHTML = audio.paused
+        ? '<path d="M8 5.5v13l11-6.5z"/>'
+        : '<rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/>';
+    }
+  };
+  ['loadedmetadata', 'timeupdate', 'play', 'pause', 'ended'].forEach((ev) => audio.addEventListener(ev, paint));
+  if (playBtn) {
+    playBtn.addEventListener('click', () => {
+      if (audio.paused) audio.play().catch(() => {});
+      else audio.pause();
+    });
+  }
+  if (track) {
+    track.addEventListener('click', (e) => {
+      const tt = total();
+      if (!tt) return;
+      const r = track.getBoundingClientRect();
+      const ratio = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+      try { audio.currentTime = ratio * tt; } catch (err) { /* ignore */ }
+      paint();
+    });
+  }
+  paint();
+}
+
 function renderDetail(m) {
+  if (IS_WEB) { renderDetailWeb(m); return; }
   $('detailHeading').textContent = m.title;
   let sm = {};
   try { sm = JSON.parse(m.speaker_map || '{}') || {}; } catch (e) { sm = {}; }
@@ -1635,8 +2013,9 @@ function renderDetail(m) {
   loadSpeakerOptions();
 }
 
-/* 详情页临时提示（几秒后自己消失） */
+/* 详情页临时提示（几秒后自己消失）；桌面版弹层里直接走底部浮层，避免插进弹窗顶部破坏布局 */
 function flashNote(text, ms) {
+  if (IS_WEB) { toast(text, ms || 6000); return; }
   const body = $('detailBody');
   if (!body) return;
   const tip = document.createElement('div');
@@ -1644,6 +2023,17 @@ function flashNote(text, ms) {
   tip.textContent = text;
   body.prepend(tip);
   setTimeout(() => tip.remove(), ms || 6000);
+}
+
+/* 需要一直留在详情里的说明（重写纪要中等）；桌面版同样用底部浮层提示 */
+function detailStickyNote(text) {
+  if (IS_WEB) { toast(text, 12000); return; }
+  const body = $('detailBody');
+  if (!body) return;
+  const tip = document.createElement('div');
+  tip.className = 'rt-note';
+  tip.textContent = text;
+  body.prepend(tip);
 }
 
 /* 逐字稿编辑：按「识别行」逐段给文本框，可改字、可整段删除。
@@ -1758,6 +2148,8 @@ $('detailBody').addEventListener('click', async (e) => {
   const act = btn.dataset.act;
   const id = st.currentId;
 
+  if (act === 'close-detail') { closeDetail(); return; }
+
   if (act === 'save-meta') {
     btn.disabled = true;
     try {
@@ -1785,6 +2177,11 @@ $('detailBody').addEventListener('click', async (e) => {
   }
 
   if (act === 'edit-report') {
+    if (st.editing === 'report') {   // 再次点击 = 取消编辑
+      st.editing = '';
+      renderDetail(st.current);
+      return;
+    }
     const view = $('reportView');
     const box = $('reportEdit');
     const ta = $('reportText');
@@ -1796,9 +2193,12 @@ $('detailBody').addEventListener('click', async (e) => {
     view.classList.add('hidden');
     box.classList.remove('hidden');
     st.editing = 'report';
+    btn.textContent = '取消编辑';
     // 长纪要给个够用的高度，省得一开始就在小框里滚
     aiAutoSize(ta);
-    ta.focus();
+    ta.setSelectionRange(0, 0);
+    ta.scrollTop = 0;
+    ta.focus({ preventScroll: true });
     return;
   }
 
@@ -1831,7 +2231,13 @@ $('detailBody').addEventListener('click', async (e) => {
   }
 
   if (act === 'edit-transcript') {
+    if (st.editing === 'transcript') {   // 再次点击 = 取消编辑
+      st.editing = '';
+      renderDetail(st.current);
+      return;
+    }
     openSegEditor();
+    btn.textContent = '取消编辑';
     return;
   }
 
@@ -1907,19 +2313,9 @@ $('detailBody').addEventListener('click', async (e) => {
       } else {
         msg = '没有匹配到已登记的声音（相似度未达阈值，已显示最接近的候选）';
       }
-      const tip = document.createElement('div');
-      tip.className = 'rt-note';
-      tip.textContent = msg;
-      const body = $('detailBody');
-      if (body) {
-        body.prepend(tip);
-        setTimeout(() => tip.remove(), 9000);
-      }
+      flashNote(msg, 9000);
       if (m.rewriting) {
-        const t2 = document.createElement('div');
-        t2.className = 'rt-note';
-        t2.textContent = '正在按识别出的名字重写纪要，稍等几秒…';
-        if (body) body.prepend(t2);
+        detailStickyNote('正在按识别出的名字重写纪要，稍等几秒…');
         clearInterval(st.poll);
         st.poll = setInterval(pollDetail, 4000);
       }
@@ -1958,13 +2354,9 @@ $('detailBody').addEventListener('click', async (e) => {
       st.current = m;
       renderDetail(m);
       await loadList();
-      const tip = document.createElement('div');
-      tip.className = 'rt-note';
-      tip.textContent = isMerge
+      detailStickyNote(isMerge
         ? '已合并，正在重排编号并重写纪要，稍等几秒…'
-        : '编号已整理，正在重写纪要，稍等几秒…';
-      const body = $('detailBody');
-      if (body) body.prepend(tip);
+        : '编号已整理，正在重写纪要，稍等几秒…');
       clearInterval(st.poll);
       st.poll = setInterval(pollDetail, 4000);
     } catch (err) {
@@ -2009,16 +2401,11 @@ $('detailBody').addEventListener('click', async (e) => {
       renderDetail(m);
       await loadList();
       if (m.rewriting) {
-        const tip = document.createElement('div');
-        tip.className = 'rt-note';
-        tip.textContent = '说话人已保存，正在按新名字重写纪要，稍等几秒…';
-        const body = $('detailBody');
-        if (body) body.prepend(tip);
+        detailStickyNote('说话人已保存，正在按新名字重写纪要，稍等几秒…');
         clearInterval(st.poll);
         st.poll = setInterval(pollDetail, 4000);
       } else if (st.caps && st.caps.voiceprint) {
-        const tip = document.createElement('div');
-        tip.className = 'rt-note';
+        let tipText = '';
         let dbg = {};
         try { dbg = JSON.parse(m.vp_debug || '{}') || {}; } catch (e) { dbg = {}; }
         const notOpened = /UserNotRegistered|unopened|HasNoFreeAmount|no free amount/i.test(dbg.error || '')
@@ -2026,28 +2413,24 @@ $('detailBody').addEventListener('click', async (e) => {
         const ve = m.vp_enroll;
         if (!ve) {
           // 只改了自动认出的名字，或只改了个没名字的：这次没有任何人需要入库
-          tip.textContent = '已保存。自动认出的人不会重复加模版；要给某个人补一份声音，'
+          tipText = '已保存。自动认出的人不会重复加模版；要给某个人补一份声音，'
             + '清空那一行的名字，再用右侧「从声纹库选择」选他。';
         } else if (ve.full) {
-          tip.textContent = '已保存，但云端声纹分组已满（最多 20 个），这段声音没能入库：'
+          tipText = '已保存，但云端声纹分组已满（最多 20 个），这段声音没能入库：'
             + '请到后台「声纹库」删掉不用的模版后再保存一次。';
         } else if (ve.ok) {
-          tip.textContent = `已保存。这段声音作为新模版进了声纹库（本次新增 ${ve.ok} 份），`
+          tipText = `已保存。这段声音作为新模版进了声纹库（本次新增 ${ve.ok} 份），`
             + '同名的多份模版会一起比对，之后的会议更容易认出他。';
         } else if (ve.last) {
-          tip.textContent = '已保存，但这段声音没入库：' + ve.last;
+          tipText = '已保存，但这段声音没入库：' + ve.last;
         } else if (ve.skip) {
-          tip.textContent = '已保存。这个人本次的声音之前已经入过库，没有重复注册。';
+          tipText = '已保存。这个人本次的声音之前已经入过库，没有重复注册。';
         } else {
-          tip.textContent = notOpened
+          tipText = notOpened
             ? '已保存，声音也注册到云端了。但声纹比对当前不可用（原因见上方提示），恢复后点「重新识别声纹」即可。'
             : '已保存。这段声音已作为模版存进声纹库（同名的多份模版会一起比对），之后的会议更容易认出他。';
         }
-        const body = $('detailBody');
-        if (body) {
-          body.prepend(tip);
-          setTimeout(() => tip.remove(), 8000);
-        }
+        flashNote(tipText, 8000);
         // 同一句话浮在屏幕底部再说一次：详情页滚到说话人区时看不见顶部提示，
         // 「到底有没有入库」正是最容易漏掉的信息
         let brief = '';
@@ -2153,6 +2536,8 @@ function closeDetail() {
   aiEdit.busy = false;
   aiEdit.pending = null;
   aiEdit.undo = [];
+  const audio = $('detailAudio');
+  if (audio) { try { audio.pause(); } catch (e) { /* ignore */ } }
   st.currentId = null;
   st.current = null;
   $('detailCard').classList.add('hidden');
@@ -2243,7 +2628,9 @@ $('filterTimeClear').addEventListener('click', () => {
   $('filterRange').value = 'all';
   reloadListFromFilter();
 });
-$('closeDetail').addEventListener('click', closeDetail);
+// H5 详情卡片顶部有静态「关闭」按钮；桌面版按钮在弹层里动态生成，走 detailBody 的事件委托
+const closeBtnStatic = $('closeDetail');
+if (closeBtnStatic) closeBtnStatic.addEventListener('click', closeDetail);
 
 $('rtToggle').addEventListener('change', async (e) => {
   const on = e.target.checked;
