@@ -2066,9 +2066,15 @@ function openSegEditor() {
     const ta = row.querySelector('textarea');
     const text = String((segs[i] || {}).text || '');
     ta.value = text;
-    // 先按字数给个大致高度，长段落不用每条都拖
-    const lines = Math.min(9, Math.max(2, Math.ceil(text.length / 40)));
-    ta.rows = lines;
+    if (IS_WEB) {
+      // 电脑端按实际内容撑高（右栏较窄，固定 300px 或按字数估算都不准）
+      ta.rows = 1;
+      ta.addEventListener('input', () => segAutoGrow(ta));
+    } else {
+      // 先按字数给个大致高度，长段落不用每条都拖
+      const lines = Math.min(9, Math.max(2, Math.ceil(text.length / 40)));
+      ta.rows = lines;
+    }
     const del = row.querySelector('.se-del');
     del.addEventListener('click', () => {
       const on = row.classList.toggle('del');
@@ -2089,9 +2095,21 @@ function openSegEditor() {
 
   view.classList.add('hidden');
   box.classList.remove('hidden');
+  if (IS_WEB) {
+    // 必须等容器可见后再量高度，否则 scrollHeight 为 0
+    box.querySelectorAll('.seg-edit textarea').forEach(segAutoGrow);
+  }
   const tool = $('segTool');
   if (tool) tool.classList.add('hidden');   // 编辑中不再显示「编辑」按钮，免得点第二次丢掉改动
   st.editing = 'transcript';
+}
+
+/* 电脑端逐字稿编辑框随内容自动撑高，最高 240px 后改为内部滚动 */
+function segAutoGrow(ta) {
+  ta.style.height = 'auto';
+  const h = Math.min(240, Math.max(36, ta.scrollHeight));
+  ta.style.height = h + 'px';
+  ta.style.overflowY = ta.scrollHeight > 240 ? 'auto' : 'hidden';
 }
 
 async function loadSpeakerOptions() {
