@@ -498,6 +498,89 @@
       .cols { grid-template-columns: 1fr; }
       .wsub { display: none; }
     }
+
+    /* ===== 小窗适配（方案 A）：高度 ≤760px 或宽度 ≤1120px 进入紧凑模式 =====
+       右列上方「说话人」折叠成一行摘要，点击展开浮层修改；逐字稿占满整列 */
+    body.web #detailBody .spk-sum,
+    body.web #detailBody .spk-warn { display: none; min-width: 0; white-space: nowrap; font-size: 12px;
+      border-radius: 999px; padding: 2px 9px; line-height: 1.5; }
+    body.web #detailBody .spk-sum { overflow: hidden; text-overflow: ellipsis; color: #4a5d7d;
+      font-weight: 500; background: #f1f6fe; }
+    body.web #detailBody .spk-warn { align-items: center; gap: 4px; font-size: 11.5px; font-weight: 550;
+      color: #a46310; background: #fff4e2; border: 1px solid #f3d19a; }
+    body.web #detailBody .spk-warn svg { flex: none; }
+    body.web #detailBody .spk-warn-txt { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+    body.web #detailBody .spk-pane.has-unnamed .spk-warn { display: inline-flex; }
+    body.web #detailBody .spk-toggle { display: none; }
+    body.web #detailBody .spk-toggle .t-close { display: none; }
+    /* 还没指定姓名的说话人行用暖色标出来 */
+    body.web #detailBody .spk-row.unnamed .n { color: #b46a12; }
+    body.web #detailBody .spk-row.unnamed input[data-spk] { background: #fff8ec;
+      box-shadow: inset 0 0 0 1px #f3d39b; }
+    body.web #detailBody .spk-row.unnamed input[data-spk]::placeholder { color: #c58a3c; }
+    body.web #detailBody .spk-row.unnamed input[data-spk]:focus { background: #fff;
+      border-color: #e9b96a; box-shadow: 0 0 0 3px rgba(233,185,106,.22); }
+
+    /* 小窗通用紧凑规则 */
+    html.compact body.web #detailCard { padding: 8px 10px; }
+    html.compact body.web #detailBody { width: 100%; height: 100%; max-height: 920px; border-radius: 18px; }
+    html.compact body.web #detailBody .dh { padding: 9px 16px 8px; }
+    html.compact body.web #detailBody .eyebrow { display: none; }
+    html.compact body.web #detailBody .title-input { font-size: 17px; padding: 2px 7px; margin-left: -7px;
+      width: calc(100% + 7px); white-space: nowrap; }
+    html.compact body.web #detailBody .dh-right { padding-top: 0; }
+    html.compact body.web #detailBody .dh-right .icon-btn { width: 28px; height: 28px; border-radius: 9px; }
+    html.compact body.web #detailBody .dh-meta { margin-top: 5px; gap: 6px 8px; }
+    html.compact body.web #detailBody .mfield { height: 30px; padding: 0 8px 0 9px; border-radius: 9px; }
+    html.compact body.web #detailBody .mfield input { width: 86px; height: 26px; font-size: 12px; }
+    html.compact body.web #detailBody .mfield select { height: 26px; font-size: 12px; }
+    html.compact body.web #detailBody .dh-meta .btn-sm { height: 30px; padding: 0 12px; font-size: 12px; border-radius: 9px; }
+    html.compact body.web #detailBody .dh-audio { margin-top: 6px; gap: 8px; }
+    html.compact body.web #detailBody .play-btn { width: 26px; height: 26px; }
+    html.compact body.web #detailBody .link-btn { padding: 4px 6px; font-size: 11.5px; }
+    html.compact body.web #detailBody .dbody { padding: 10px 12px; gap: 10px; }
+    html.compact body.web #detailBody .dfoot { padding: 6px 16px; }
+    html.compact body.web #detailBody .dfoot .fnote { font-size: 11px; }
+    html.compact body.web #detailBody .phead { padding: 9px 12px 7px; gap: 7px; }
+    html.compact body.web #detailBody .phead h2 { font-size: 14px; }
+    html.compact body.web #detailBody .pbody { padding: 2px 12px 10px; }
+    html.compact body.web #detailBody .phint { display: none; }
+
+    /* 方案 A：说话人折叠成一行摘要，点击展开浮层编辑，逐字稿占满右列 */
+    html.compact body.web #detailBody .rcol { position: relative; }
+    html.compact body.web #detailBody .spk-pane { max-height: none; flex: 0 0 auto; border-radius: 14px; }
+    html.compact body.web #detailBody .spk-pane .phead { padding: 7px 12px; min-height: 40px;
+      flex-wrap: nowrap; cursor: pointer; user-select: none; }
+    html.compact body.web #detailBody .spk-pane .phead:hover { background: #fbfdff; }
+    html.compact body.web #detailBody .spk-pane:not(.has-unnamed):not(.open) .spk-sum { display: inline-block; }
+    html.compact body.web #detailBody .spk-pane .spk-warn { flex: 0 1 auto; font-size: 11px; padding: 1px 8px; }
+    html.compact body.web #detailBody .spk-pane.has-unnamed:not(.open) { border-color: #f3d19a; }
+    html.compact body.web #detailBody .spk-pane.has-unnamed:not(.open) .phead { background: #fffbf3; }
+    html.compact body.web #detailBody .spk-pane.has-unnamed:not(.open) .phead:hover { background: #fff7ea; }
+    html.compact body.web #detailBody .spk-pane .spk-toggle { display: inline-flex; align-items: center; gap: 3px;
+      flex: none; height: 28px; padding: 0 9px; border-radius: 9px; border: 1px solid #d8e4f6;
+      background: #fff; color: #46628c; font-family: inherit; font-size: 11.5px; cursor: pointer;
+      transition: all .15s; }
+    html.compact body.web #detailBody .spk-pane .spk-toggle:hover { color: var(--primary);
+      border-color: #b9d0fa; background: #f7faff; }
+    html.compact body.web #detailBody .spk-pane .spk-toggle svg { transition: transform .18s; }
+    html.compact body.web #detailBody .spk-pane.has-unnamed .spk-toggle { border-color: #f0c987;
+      background: #fff4e2; color: #a45f0c; }
+    html.compact body.web #detailBody .spk-pane:not(.open) .pbody,
+    html.compact body.web #detailBody .spk-pane:not(.open) .pfoot { display: none; }
+    html.compact body.web #detailBody .spk-pane.open { position: absolute; left: 0; right: 0; top: 0;
+      z-index: 8; max-height: 100%; border-radius: 14px; border-color: #cfe0fb;
+      box-shadow: 0 22px 46px -18px rgba(15,35,80,.42), 0 0 0 1px rgba(207,224,251,.75); }
+    html.compact body.web #detailBody .spk-pane.open .phead { cursor: default; background: #fff; }
+    html.compact body.web #detailBody .spk-pane.open .spk-toggle { background: #f3f7ff;
+      border-color: #c9d8f5; color: var(--primary); }
+    html.compact body.web #detailBody .spk-pane.open .spk-toggle svg { transform: rotate(180deg); }
+    html.compact body.web #detailBody .spk-pane.open .spk-toggle .t-close { display: inline; }
+    html.compact body.web #detailBody .spk-pane.open .spk-toggle .t-open { display: none; }
+    html.compact body.web #detailBody .spk-pane.open .pbody { display: block; flex: 1 1 auto; min-height: 0;
+      overflow-y: auto; padding-top: 2px; }
+    html.compact body.web #detailBody .spk-pane.open .pfoot { display: flex; padding: 7px 12px 8px; }
+    html.compact body.web #detailBody .spk-pane.open .ptip { display: none; }
   </style>
 </head>
 <body class="web" data-layout="web" data-preview="5">

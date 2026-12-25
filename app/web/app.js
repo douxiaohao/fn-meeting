@@ -1589,7 +1589,7 @@ function renderDetailWeb(m) {
       } else if (vpOn && !vpBlocked) {
         hint = '<div class="spk-hint warn">新面孔：起个名字建新分组，或从右侧选一个已有的人 / 预设姓名（保存后正式注册声纹模版）</div>';
       }
-      const cur = sm[String(k)] || '';
+      const cur = String(sm[String(k)] || '').trim();
       const row = (a || cur)
         ? `<input data-spk="${k}" list="speakerList" value="${esc(cur)}" placeholder="填名字，如：李主任">`
         : `<input data-spk="${k}" list="speakerList" value="${esc(cur)}" placeholder="新名字，如：李主任">
@@ -1597,19 +1597,30 @@ function renderDetailWeb(m) {
            <select data-spkpick="${k}" title="从声纹库选一个人（可以是只有姓名的预设），保存时会把这段声音加成他的声纹模版">
              <option value="">从声纹库选择…</option>
            </select>`;
-      return `<div class="spk-row">
+      return `<div class="spk-row${cur ? '' : ' unnamed'}">
         <input type="checkbox" class="pick" data-pick="${k}" title="勾选多个可合并为同一人">
         <span class="n">说话人${k + 1}</span>
         ${row}
       </div>${hint}`;
     }).join('');
+    const unnamed = spks.filter((k) => !String(sm[String(k)] || '').trim()).length;
+    const sumText = spks.map((k) => String(sm[String(k)] || '').trim() || `说话人${k + 1}`).join('、');
     const needRenumber = spks.some((k, i) => k !== i);
-    spkPane = `<section class="pane spk-pane">
-      <div class="phead">
+    spkPane = `<section class="pane spk-pane${unnamed ? ' has-unnamed' : ''}" id="spkPane">
+      <div class="phead" id="spkHead">
         <h2>说话人</h2>
         <span class="count">${spks.length} 位</span>
+        <span class="spk-sum" id="spkSum" title="${esc(sumText)}">${esc(sumText)}</span>
+        <span class="spk-warn" id="spkWarn" role="status" title="有说话人还没指定姓名">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4l9 16H3z"/><path d="M12 10v4"/><circle cx="12" cy="17" r=".7" fill="currentColor" stroke="none"/></svg>
+          <span class="spk-warn-txt" id="spkWarnTxt">${unnamed} 位未指定，请先指定说话人</span>
+        </span>
         <span class="spacer"></span>
         <span class="phint" title="同一个人被拆成两个时，勾选这两行再点「合并选中」，编号会自动重排并从「说话人1」开始。">${spks.length > 1 ? '勾选两位以上可合并为同一人' : ''}</span>
+        <button class="spk-toggle" type="button" id="spkToggle" aria-expanded="false" aria-controls="spkPane">
+          <span class="t-open">${unnamed ? '展开指定' : '展开修改'}</span><span class="t-close">收起</span>
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
+        </button>
       </div>
       <div class="pbody">
         <p class="ptip">${esc(tipText)}</p>
@@ -1681,6 +1692,61 @@ function renderDetailWeb(m) {
 
   loadSpeakerOptions();
   bindDetailAudio();
+  bindSpkCollapse();
+}
+
+/* 电脑端详情：小窗紧凑模式下说话人折叠为一行摘要，点击展开浮层（方案 A） */
+function syncSpkSummary() {
+  const pane = $('spkPane');
+  if (!pane) return;
+  const inputs = [...pane.querySelectorAll('input[data-spk]')];
+  if (!inputs.length) return;
+  const names = inputs.map((inp) => {
+    const row = inp.closest('.spk-row');
+    const sel = row && row.querySelector('select[data-spkpick]');
+    return inp.value.trim() || (sel ? sel.value.trim() : '');
+  });
+  const unnamed = names.filter((n) => !n).length;
+  inputs.forEach((inp, i) => {
+    const row = inp.closest('.spk-row');
+    if (row) row.classList.toggle('unnamed', !names[i]);
+  });
+  pane.classList.toggle('has-unnamed', unnamed > 0);
+  const sum = $('spkSum');
+  if (sum) {
+    const text = inputs.map((inp, i) => names[i] || `说话人${Number(inp.dataset.spk) + 1}`).join('、');
+    sum.textContent = text;
+    sum.title = text;
+  }
+  const warnTxt = $('spkWarnTxt');
+  if (warnTxt) warnTxt.textContent = `${unnamed} 位未指定，请先指定说话人`;
+  const tOpen = pane.querySelector('#spkToggle .t-open');
+  if (tOpen) tOpen.textContent = unnamed > 0 ? '展开指定' : '展开修改';
+}
+
+function setSpkOpen(open) {
+  const pane = $('spkPane');
+  if (!pane) return;
+  pane.classList.toggle('open', open);
+  const tg = $('spkToggle');
+  if (tg) tg.setAttribute('aria-expanded', open ? 'true' : 'false');
+  if (open) {
+    const pb = pane.querySelector('.pbody');
+    if (pb) pb.scrollTop = 0;
+  }
+}
+
+function bindSpkCollapse() {
+  syncSpkSummary();
+  const pane = $('spkPane');
+  const head = $('spkHead');
+  if (!pane || !head) return;
+  head.addEventListener('click', (e) => {
+    if (!document.documentElement.classList.contains('compact')) return;
+    if (e.target.closest('input, select, textarea, a')) return;
+    if (e.target.closest('button') && !e.target.closest('#spkToggle')) return;
+    setSpkOpen(!pane.classList.contains('open'));
+  });
 }
 
 /* 详情弹层顶部的自绘录音回放条：播放/暂停、进度、点击跳转 */
@@ -2142,6 +2208,7 @@ $('detailBody').addEventListener('input', (e) => {
   const row = inp.closest('.spk-row');
   const sel = row && row.querySelector('select[data-spkpick]');
   if (sel && inp.value.trim()) sel.value = '';
+  if (IS_WEB) syncSpkSummary();
 });
 $('detailBody').addEventListener('change', (e) => {
   const sel = e.target.closest('select[data-spkpick]');
@@ -2149,6 +2216,7 @@ $('detailBody').addEventListener('change', (e) => {
   const row = sel.closest('.spk-row');
   const inp = row && row.querySelector('input[data-spk]');
   if (inp && sel.value) inp.value = '';
+  if (IS_WEB) syncSpkSummary();
 });
 $('detailBody').addEventListener('keydown', (e) => {
   if (e.target && e.target.id === 'aiInput' && e.key === 'Enter' && !e.isComposing) {
@@ -2558,6 +2626,7 @@ function closeDetail() {
   if (audio) { try { audio.pause(); } catch (e) { /* ignore */ } }
   st.currentId = null;
   st.current = null;
+  setSpkOpen(false);
   $('detailCard').classList.add('hidden');
   try {
     history.replaceState(null, '', location.pathname + location.search);
@@ -2596,6 +2665,38 @@ function showAdminLink() {
 }
 
 /* ---------- 初始化 ---------- */
+
+/* 电脑端详情的小窗紧凑模式：视口高度 ≤760px 或宽度 ≤1120px 时启用（手机端 H5 不受影响） */
+const COMPACT_MQ = (IS_WEB && window.matchMedia)
+  ? window.matchMedia('(max-height: 760px), (max-width: 1120px)')
+  : null;
+function syncCompact() {
+  const on = !!(IS_WEB && COMPACT_MQ && COMPACT_MQ.matches);
+  document.documentElement.classList.toggle('compact', on);
+  if (!on) setSpkOpen(false);
+}
+syncCompact();
+if (COMPACT_MQ) {
+  if (COMPACT_MQ.addEventListener) COMPACT_MQ.addEventListener('change', syncCompact);
+  else if (COMPACT_MQ.addListener) COMPACT_MQ.addListener(syncCompact);
+}
+
+/* 点击说话人浮层以外的区域或按 Esc：收起浮层（Esc 不再连带关闭整个详情弹层） */
+document.addEventListener('click', (e) => {
+  if (!IS_WEB) return;
+  const pane = $('spkPane');
+  if (!pane || !pane.classList.contains('open')) return;
+  if (pane.contains(e.target)) return;
+  setSpkOpen(false);
+});
+document.addEventListener('keydown', (e) => {
+  if (!IS_WEB || e.key !== 'Escape') return;
+  const pane = $('spkPane');
+  if (pane && pane.classList.contains('open')) {
+    e.stopImmediatePropagation();
+    setSpkOpen(false);
+  }
+});
 
 function reloadListFromFilter() {
   historyOpen = false;
