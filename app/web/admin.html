@@ -444,46 +444,297 @@
     .logbox .ln.error .lv { color: #d23c48; }
     .logbox .ln.error .m { color: #b23a44; }
     .logbox .empty { color: #9aa1ab; }
+
+    /* ================= 1.17.1 视觉改版：对齐电脑端首页（web.html）风格 ================= */
+    :root {
+      --bg: #f5f7fc; --card: #fff; --text: #1a2334; --muted: #75839a;
+      --primary: #2f6ff2; --danger: #dc3b47; --border: #e8edf6; --ok: #0f8a5f;
+      --soft: #f3f7ff; --warn: #c77700; --line: #e8edf6; --field: #f6f8fc;
+    }
+    body { background: var(--bg); color: var(--text); -webkit-font-smoothing: antialiased; }
+
+    /* 顶栏 */
+    header.atop { position: sticky; top: 0; z-index: 30; background: rgba(255,255,255,.94);
+      backdrop-filter: blur(8px); border-bottom: 1px solid var(--line); color: var(--text);
+      padding: 0; display: block; }
+    .atop-in { max-width: 1320px; margin: 0 auto; padding: 0 24px; height: 58px;
+      display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+    .atop-left { display: flex; align-items: center; gap: 12px; min-width: 0; }
+    .alogo { width: 34px; height: 34px; border-radius: 11px; flex: none; color: #fff;
+      background: linear-gradient(135deg, #3b82f6, #2563eb); display: grid; place-items: center;
+      box-shadow: 0 8px 16px -10px rgba(37,99,235,.8); }
+    .atitle { font-size: 15px; font-weight: 650; white-space: nowrap; }
+    .adiv { width: 1px; height: 22px; background: var(--line); flex: none; }
+    header .asub { font-size: 12.5px; color: var(--muted); opacity: 1; white-space: nowrap;
+      overflow: hidden; text-overflow: ellipsis; }
+    header .asub b { color: #45536b; font-weight: 600; }
+    .atop-right { display: flex; align-items: center; gap: 10px; flex: none; }
+    .auser { display: inline-flex; align-items: center; gap: 7px; height: 34px; padding: 0 12px 0 5px;
+      border-radius: 999px; background: #f6f8fc; font-size: 12.5px; font-weight: 550; color: #45536b; }
+    .auser:has(#hdUser:empty) { display: none; }
+    .auser .ava { width: 24px; height: 24px; border-radius: 50%; background: #e8f0fe;
+      color: var(--primary); display: grid; place-items: center; flex: none; }
+    header a.aback { display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 13px;
+      border-radius: 999px; border: 1px solid var(--line); background: #fff; color: var(--primary);
+      font-size: 12.5px; font-weight: 600; text-decoration: none; }
+    header a.aback:hover { background: #f7faff; border-color: #c9d8f5; }
+
+    /* 一级菜单：胶囊分段导航 */
+    .anav { position: sticky; top: 58px; z-index: 25; background: rgba(245,247,252,.92);
+      backdrop-filter: blur(8px); border-bottom: 1px solid rgba(232,237,246,.9); }
+    .anav-in { max-width: 1320px; margin: 0 auto; padding: 12px 24px 11px; overflow-x: auto;
+      scrollbar-width: none; }
+    .anav-in::-webkit-scrollbar { display: none; }
+    .tabs { display: inline-flex; gap: 3px; margin: 0; padding: 4px; flex-wrap: nowrap;
+      position: static; background: #eaeff8; z-index: auto; border: 1px solid #e2e9f4;
+      border-radius: 999px; white-space: nowrap; }
+    .tab { display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 15px;
+      border: 0; border-radius: 999px; background: transparent; color: #55657d;
+      font-size: 13px; font-weight: 550; cursor: pointer; transition: .15s; }
+    .tab svg { width: 15px; height: 15px; opacity: .75; }
+    .tab:hover { color: var(--text); background: rgba(255,255,255,.55); }
+    .tab.on { color: #fff; background: linear-gradient(100deg, #3b82f6 0%, #2563eb 100%);
+      font-weight: 600; box-shadow: 0 6px 14px -8px rgba(37,99,235,.75); }
+    .tab.on svg { opacity: 1; }
+
+    /* 主体与页头 */
+    main.amain { max-width: 1320px; margin: 0 auto; padding: 18px 24px 48px; }
+    .page-head { display: flex; align-items: flex-end; gap: 10px; flex-wrap: wrap; margin: 2px 2px 14px; }
+    .page-head h1 { margin: 0; font-size: 20px; font-weight: 650; letter-spacing: .2px; }
+    .page-head .desc { font-size: 12.5px; color: var(--muted); padding-bottom: 2px; }
+
+    /* 卡片 */
+    .card { background: var(--card); border: 1px solid var(--line); border-radius: 22px;
+      padding: 20px 22px; margin-bottom: 16px; box-shadow: 0 14px 40px -30px rgba(31,61,130,.45); }
+    .card h2 { margin: 0 0 14px; font-size: 16.5px; font-weight: 650; }
+    .card > h3 { margin: 18px 0 12px; padding-top: 16px; border-top: 1px solid #eef2f8;
+      font-size: 14px; font-weight: 650; color: var(--text); }
+    .card-head { display: flex; align-items: center; gap: 11px; margin-bottom: 14px; }
+    .card-head .cico { width: 34px; height: 34px; border-radius: 11px; background: #eef4ff;
+      color: var(--primary); display: grid; place-items: center; flex: none; }
+    .card-head h2 { margin: 0; font-size: 16.5px; font-weight: 650; }
+    .card-head .cdesc { margin-top: 2px; font-size: 12px; color: var(--muted); line-height: 1.5; }
+    .card-head .cright { margin-left: auto; display: flex; align-items: center; gap: 8px; flex: none; }
+    .note { font-size: 12px; color: var(--muted); line-height: 1.75; margin: 0 0 14px; }
+    .note strong { color: #45536b; font-weight: 600; }
+    .note code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px;
+      background: #f2f5fa; border-radius: 5px; padding: 1px 5px; color: #45536b; }
+
+    /* 指标卡 */
+    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; }
+    .stat { background: linear-gradient(155deg, #f8fbff 0%, #f1f6ff 100%); border: 1px solid #e9f0fb;
+      border-radius: 16px; padding: 14px 16px 13px; }
+    .stat .k { font-size: 12px; color: #6b7a90; font-weight: 500; }
+    .stat .v { font-size: 26px; font-weight: 700; margin-top: 6px; letter-spacing: -.3px;
+      font-variant-numeric: tabular-nums; color: #15213a; }
+    .stat .s { font-size: 11.5px; color: var(--muted); margin-top: 4px; }
+
+    /* 筛选与表单控件 */
+    .filters { gap: 8px; margin-bottom: 12px; }
+    input:not([type=checkbox]):not([type=radio]), select, textarea {
+      height: 36px; padding: 0 11px; border: 1px solid transparent; border-radius: 11px;
+      font-size: 12.5px; background-color: var(--field); color: var(--text);
+      font-family: inherit; -webkit-appearance: none; appearance: none;
+      transition: border-color .16s, box-shadow .16s, background-color .16s; }
+    input::placeholder, textarea::placeholder { color: #9aa7ba; }
+    select { padding-right: 27px;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2375839a' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+      background-repeat: no-repeat; background-position: right 9px center; background-size: 12px;
+      cursor: pointer; }
+    input:not([type=checkbox]):not([type=radio]):focus, select:focus, textarea:focus {
+      outline: none; border-color: #8ab2fa; background-color: #fff;
+      box-shadow: 0 0 0 3px rgba(59,125,246,.1); }
+    input[type=date], input[type=datetime-local] { font-size: 12px; padding: 0 8px; }
+    input[type=checkbox], input[type=radio] { accent-color: var(--primary); }
+    input[type=range] { padding: 0; }
+    .filters .tilde, .tilde { color: #9aa7ba; font-size: 12px; align-self: center; }
+
+    /* 按钮 */
+    .btn { display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+      height: 36px; padding: 0 14px; border-radius: 11px; border: 1px solid var(--line);
+      background: #fff; color: var(--text); font-size: 12.5px; font-weight: 550;
+      white-space: nowrap; transition: .15s; }
+    .btn:hover { border-color: #c9d8f5; background: #f8faff; color: var(--primary); }
+    .btn.primary { background: linear-gradient(100deg, #3b82f6 0%, #2563eb 100%);
+      border-color: transparent; color: #fff; box-shadow: 0 8px 16px -10px rgba(37,99,235,.75); }
+    .btn.primary:hover { filter: brightness(1.04); color: #fff; }
+    .btn.danger { color: var(--danger); border-color: #f5c2c7; background: #fff; }
+    .btn.danger:hover { background: #fdecee; color: var(--danger); border-color: #f0aab0; }
+    .btn-xs { padding: 4px 10px; font-size: 11.5px; border-radius: 8px; border: 1px solid var(--line);
+      background: #fff; color: var(--text); display: inline-flex; align-items: center; gap: 4px; }
+    .btn-xs:hover { color: var(--primary); border-color: #c9d8f5; background: #f8faff; }
+    .btn-xs.danger { color: var(--danger); border-color: #f5c2c7; }
+    .btn-xs.danger:hover { background: #fdecee; }
+    a.btn-xs { text-decoration: none; line-height: 1.5; }
+
+    /* 表格 */
+    .tablewrap { overflow-x: auto; border: 1px solid #edf1f8; border-radius: 14px; }
+    table.grid { font-size: 12.5px; }
+    table.grid th, table.grid td { padding: 10px 12px; }
+    table.grid th { font-size: 11.5px; color: #7b8aa0; font-weight: 550; background: #f8fafd;
+      border-bottom: 1px solid #edf1f8; }
+    table.grid td { border-bottom: 1px solid #f2f5fa; }
+    table.grid tbody tr:last-child td { border-bottom: 0; }
+    table.grid tbody tr:hover td { background: #f8faff; }
+    table.grid.grid-ops th:last-child { background: #f8fafd; }
+    table.grid.grid-ops td:last-child { background: #fff; }
+    table.grid.grid-ops tbody tr:hover td:last-child { background: #f8faff; }
+    table.grid td.title { font-weight: 550; }
+
+    .badge { font-size: 11px; font-weight: 550; padding: 2px 8px; border-radius: 999px;
+      background: #eef2f8; color: var(--primary); }
+    .badge.done { background: #e7f7ef; color: var(--ok); }
+    .badge.failed { background: #fdecee; color: var(--danger); }
+    .badge.pending, .badge.transcribing, .badge.summarizing, .badge.recording {
+      background: #fff1e6; color: #c77700; }
+    .pager { gap: 8px; margin-top: 13px; }
+    .pager select { height: 32px; font-size: 12px; }
+    .pager .btn { height: 32px; padding: 0 12px; font-size: 12px; }
+
+    /* 参数配置 */
+    .cfg-hero { margin-bottom: 12px; }
+    .cfg-hero .note { margin: 0; }
+    .cfg-shell { grid-template-columns: 244px minmax(0, 1fr); gap: 16px; }
+    .cfg-sidenav { top: 132px; border: 1px solid var(--line); border-radius: 20px; padding: 16px 12px;
+      box-shadow: 0 14px 40px -30px rgba(31,61,130,.45); }
+    .cfg-nav-title { margin: 0 6px 8px; }
+    .cfg-chain-row { padding: 5px 6px; border-radius: 8px; background: #f8fafd; }
+    .cfg-chain-row + .cfg-chain-row { margin-top: 3px; }
+    .cfg-nav-sep { border-top-color: #eef2f8; margin: 13px 0; }
+    .cfg-nav-item { height: 38px; padding: 0 10px; border-radius: 11px; font-size: 13px; }
+    .cfg-nav-item:hover { background: #f4f8ff; }
+    .cfg-nav-item.on { background: #eaf2ff; color: var(--primary); font-weight: 600; }
+    .cfg-panel-head h3 { font-size: 16px; font-weight: 650; }
+    .prov { border-radius: 14px; padding: 12px 13px 11px; gap: 4px; }
+    .prov .ico { width: 19px; height: 19px; border-radius: 5px; }
+    .prov.on { background: #f5f9ff; box-shadow: 0 0 0 3px rgba(47,111,242,.12); }
+    .prov.on::after { top: 8px; right: 9px; width: 17px; height: 17px; }
+    .cfg-params { margin-top: 13px; background: #f8fafd; border: 1px solid #eef2f8;
+      border-radius: 14px; padding: 14px 16px 15px; }
+    .cfg-params-head { border-bottom: 1px dashed #e3e9f3; padding-bottom: 10px; margin-bottom: 12px; }
+    .cfg-field input:not([type=checkbox]), .cfg-field select { height: 38px; background-color: #fff;
+      border: 1px solid #e6ecf5; border-radius: 11px; font-size: 13px; }
+    .cfg-field input:disabled, .cfg-field select:disabled { background: #f4f5f7; color: #a9b0b9; }
+    .cfg-field .lab { color: #45536b; font-size: 12px; font-weight: 500; }
+    .cfg-field .lab .tagline { background: #eaf2ff; color: #4b7bc9; }
+    .cfg-sw input:checked + .track { background: var(--primary); }
+    .cfg-foot { margin-top: 14px; border-radius: 16px; padding: 12px 16px;
+      border: 1px solid var(--line); box-shadow: 0 10px 30px -24px rgba(31,61,130,.45); }
+
+    /* 声纹库 */
+    .vp-block .vp-blockhead { gap: 10px; margin-bottom: 12px; }
+    .vp-block .vp-blockhead h3 { font-size: 16px; font-weight: 650; }
+    .vp-block .vp-blockhead .tag { padding: 2px 9px; border-radius: 999px; font-weight: 550; }
+    .vp-block.off { background: #fafbfd; }
+    .vp-offnote { border-radius: 11px; background: #f4f6fa; border-color: #dde3ec; color: #8b97a8; }
+
+    /* 腾讯会议 */
+    #tmPlan > h3 { margin: 18px 0 12px; padding-top: 16px; border-top: 1px solid #eef2f8;
+      font-size: 14px; font-weight: 650; color: var(--text); }
+    .form-grid { gap: 14px 18px; }
+    .field label { font-size: 12px; color: #45536b; font-weight: 500; margin-bottom: 6px; }
+    .field input:not([type=checkbox]), .field select { height: 38px; width: 100%;
+      background-color: #fff; border: 1px solid #e6ecf5; }
+    .field .hint { font-size: 11px; color: var(--muted); }
+
+    /* 运行日志 */
+    .log-tools { gap: 8px; margin-bottom: 11px; }
+    .log-seg { background: #eaeff8; border-radius: 999px; padding: 3px; }
+    .log-seg button { font-size: 12px; font-weight: 550; color: #55657d; padding: 5px 13px;
+      border-radius: 999px; }
+    .log-seg button.on { background: #fff; color: var(--primary); font-weight: 600;
+      box-shadow: 0 2px 6px rgba(31,61,130,.12); }
+    .log-auto { color: #55657d; }
+    .logbox { background: #f8fafd; border: 1px solid #edf1f8; border-radius: 14px; padding: 12px 14px; }
+
+    /* 弹窗 */
+    .modal { background: rgba(15,23,42,.38); backdrop-filter: blur(2px); }
+    .modal-box { border-radius: 20px; box-shadow: 0 30px 70px -30px rgba(15,23,42,.6); }
+    .modal-head { border-bottom: 1px solid #eef2f8; }
+    .toast { border-radius: 999px; padding: 9px 18px; }
   </style>
 </head>
 <body>
-  <header>
-    <h1>会议助手 · 管理后台</h1>
-    <span class="sub" id="hdVersion"></span>
-    <span class="spacer"></span>
-    <span class="sub" id="hdUser"></span>
-    <a href="./">返回应用</a>
-  </header>
-
-  <main>
-    <!-- Tab（固定在最上方，切换页签时不会因为概览显隐而上下跳动） -->
-    <div class="tabs">
-      <button class="tab on" data-tab="history">历史记录</button>
-      <button class="tab" data-tab="ai">AI 调用</button>
-      <button class="tab" data-tab="config">参数配置</button>
-      <button class="tab" data-tab="speakers">声纹库</button>
-      <button class="tab" data-tab="tmeet">腾讯会议</button>
-      <button class="tab" data-tab="logs">运行日志</button>
-    </div>
-
-    <!-- 概览 -->
-    <div class="card" id="overviewCard">
-      <h2>概览</h2>
-      <div class="stats">
-        <div class="stat"><div class="k">会议总数</div><div class="v" id="stTotal">–</div>
-          <div class="s" id="stTotalSub"></div></div>
-        <div class="stat"><div class="k">录音总时长</div><div class="v" id="stDur">–</div>
-          <div class="s" id="stDurSub"></div></div>
-        <div class="stat"><div class="k">存储占用</div><div class="v" id="stStore">–</div>
-          <div class="s" id="stStoreSub"></div></div>
-        <div class="stat"><div class="k">已注册声纹模版</div><div class="v" id="stVp">–</div>
-          <div class="s" id="stVpSub"></div></div>
+  <header class="atop">
+    <div class="atop-in">
+      <div class="atop-left">
+        <div class="alogo">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v6c0 4.4-3 7.6-7 9-4-1.4-7-4.6-7-9V6l7-3z"/><path d="M9 12l2 2 4-4"/></svg>
+        </div>
+        <div class="atitle">管理后台</div>
+        <span class="adiv"></span>
+        <div class="asub">AI 会议助手 · <b id="hdVersion"></b></div>
+      </div>
+      <div class="atop-right">
+        <div class="auser">
+          <span class="ava"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0116 0"/></svg></span>
+          <span id="hdUser"></span>
+        </div>
+        <a class="aback" href="./">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M12 19l-7-7 7-7"/></svg>
+          返回应用
+        </a>
       </div>
     </div>
+  </header>
 
+  <!-- 一级菜单：胶囊分段导航（与 WEB 首页风格一致） -->
+  <div class="anav">
+    <div class="anav-in">
+      <div class="tabs" role="tablist">
+        <button class="tab on" data-tab="history">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6h13M8 12h13M8 18h13"/><circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/></svg>
+          历史记录</button>
+        <button class="tab" data-tab="ai">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.8 4.2L18 9l-4.2 1.8L12 15l-1.8-4.2L6 9l4.2-1.8L12 3z"/><path d="M19 15l.7 1.6L21 17l-1.3.7L19 19l-.7-1.3L17 17l1.3-.4L19 15z"/></svg>
+          AI 调用</button>
+        <button class="tab" data-tab="config">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>
+          参数配置</button>
+        <button class="tab" data-tab="speakers">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 013 3v5a3 3 0 01-6 0V5a3 3 0 013-3z"/><path d="M19 10a7 7 0 01-14 0"/><path d="M12 17v4M8 21h8"/></svg>
+          声纹库</button>
+        <button class="tab" data-tab="tmeet">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="12" height="12" rx="2.5"/><path d="M15 10l6-3v10l-6-3z"/></svg>
+          腾讯会议</button>
+        <button class="tab" data-tab="logs">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M7 9l3 3-3 3M13 15h4"/></svg>
+          运行日志</button>
+      </div>
+    </div>
+  </div>
+
+  <main class="amain">
     <!-- 历史记录 -->
     <section id="tab-history">
+      <div class="page-head">
+        <h1>历史记录</h1>
+        <span class="desc">全部会议的录音与纪要，可按项目、来源、状态与时间筛选</span>
+      </div>
+
+      <!-- 概览（JS 控制仅在历史记录页显示） -->
+      <div class="card" id="overviewCard">
+        <div class="card-head">
+          <div class="cico"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19V9M10 19V5M16 19v-7M22 19H2"/></svg></div>
+          <div><h2>概览</h2></div>
+        </div>
+        <div class="stats">
+          <div class="stat"><div class="k">会议总数</div><div class="v" id="stTotal">–</div>
+            <div class="s" id="stTotalSub"></div></div>
+          <div class="stat"><div class="k">录音总时长</div><div class="v" id="stDur">–</div>
+            <div class="s" id="stDurSub"></div></div>
+          <div class="stat"><div class="k">存储占用</div><div class="v" id="stStore">–</div>
+            <div class="s" id="stStoreSub"></div></div>
+          <div class="stat"><div class="k">已注册声纹模版</div><div class="v" id="stVp">–</div>
+            <div class="s" id="stVpSub"></div></div>
+        </div>
+      </div>
+
       <div class="card">
+        <div class="card-head">
+          <div class="cico"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6h13M8 12h13M8 18h13"/><circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/></svg></div>
+          <div><h2>会议列表</h2><div class="cdesc">按时间倒序，支持搜索与多条件筛选</div></div>
+        </div>
         <div class="filters">
           <input id="fq" class="grow" placeholder="搜索标题 / 项目 / 逐字稿">
           <input id="fProject" placeholder="项目分类" list="projList" style="width:130px">
@@ -509,7 +760,7 @@
             <option value="summarizing">生成纪要</option>
             <option value="failed">失败</option>
           </select>
-          <input type="date" id="fFrom"><span style="align-self:center;color:#8a9099">~</span>
+          <input type="date" id="fFrom"><span class="tilde">~</span>
           <input type="date" id="fTo">
           <button class="btn primary" id="fSearch">查询</button>
           <button class="btn" id="fReset">重置</button>
@@ -543,8 +794,15 @@
 
     <!-- AI 调用 -->
     <section id="tab-ai" class="hidden">
+      <div class="page-head">
+        <h1>AI 调用</h1>
+        <span class="desc">识别、声纹与纪要生成的调用流水与费用估算</span>
+      </div>
       <div class="card">
-        <h2>AI 调用统计</h2>
+        <div class="card-head">
+          <div class="cico"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.8 4.2L18 9l-4.2 1.8L12 15l-1.8-4.2L6 9l4.2-1.8L12 3z"/></svg></div>
+          <div><h2>AI 调用统计</h2></div>
+        </div>
         <p class="note">
           统计范围：录音识别（腾讯云）、声纹比对（腾讯云）、纪要生成（大模型）。
           每次真实调用都会留一条流水，含耗时、用量和费用估算。
@@ -598,8 +856,11 @@
       </div>
 
       <div class="card">
-        <h2>调用明细</h2>
-        <div class="filters">
+        <div class="card-head">
+          <div class="cico"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6h13M8 12h13M8 18h13"/><circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/></svg></div>
+          <div><h2>调用明细</h2><div class="cdesc">按时间倒序，可按能力、状态、用户与时间段筛选</div></div>
+        </div>
+        <div class="filters" style="margin-bottom:8px">
           <select id="aiFKind">
             <option value="">全部能力</option>
             <option value="asr">语音识别</option>
@@ -625,7 +886,9 @@
           <span class="tilde">~</span>
           <input id="aiFTo" type="datetime-local" step="60" title="结束时间（精确到分钟，含该分钟）">
           <button class="btn" id="aiFClear" title="清空时间段">清空</button>
-          <select id="aiFTitle" style="max-width:260px">
+        </div>
+        <div class="filters">
+          <select id="aiFTitle" style="width:200px">
             <option value="">全部会议</option>
           </select>
           <input id="aiFq" class="grow" placeholder="搜索会议标题 / 动作 / 模型 / 错误">
@@ -659,8 +922,11 @@
 
     <!-- 参数配置 -->
     <section id="tab-config" class="hidden">
+      <div class="page-head">
+        <h1>参数配置</h1>
+        <span class="desc">保存后即时生效，不用重启或重装；密钥留空表示不修改</span>
+      </div>
       <div class="cfg-hero">
-        <h2>参数配置</h2>
         <p class="note" id="cfgHeroNote">保存后即时生效，不用重启或重装。密钥留空表示不修改，页面上永远不会回显明文。
           配置会写入 <code id="ovPath" style="font-size:11px">…</code>（权限 0600）。</p>
         <div id="cfgReadonlyNote" class="note hidden" style="margin-top:8px">
@@ -1117,8 +1383,15 @@
 
     <!-- 声纹库 -->
     <section id="tab-speakers" class="hidden">
+      <div class="page-head">
+        <h1>声纹库</h1>
+        <span class="desc">管理已登记的声音模版与预设姓名，用于会议里的自动认人</span>
+      </div>
       <div class="card">
-        <h2>声纹库</h2>
+        <div class="card-head">
+          <div class="cico"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 013 3v5a3 3 0 01-6 0V5a3 3 0 013-3z"/><path d="M19 10a7 7 0 01-14 0"/><path d="M12 17v4M8 21h8"/></svg></div>
+          <div><h2>声纹库</h2></div>
+        </div>
         <p class="note">
           按「声纹来源」分成两个库：<strong>腾讯云声纹库</strong> 与 <strong>本地声纹库</strong>，
           当前只使用其中一个（在「参数配置 → 声纹认人」里切换），另一个整块置灰、不参与比对也不产生费用。
@@ -1184,8 +1457,15 @@
 
     <!-- 腾讯会议 -->
     <section id="tab-tmeet" class="hidden">
+      <div class="page-head">
+        <h1>腾讯会议</h1>
+        <span class="desc">把腾讯会议的元宝纪要同步到本应用，按账号隔离</span>
+      </div>
       <div class="card">
-        <h2>腾讯会议</h2>
+        <div class="card-head">
+          <div class="cico"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="12" height="12" rx="2.5"/><path d="M15 10l6-3v10l-6-3z"/></svg></div>
+          <div><h2>连接与同步</h2></div>
+        </div>
         <p class="note">
           应用内直接调用腾讯会议官方 CLI 拉取<strong>元宝纪要</strong>，不经过电脑中转，也不影响你的会议客户端。
           每个用户连接<strong>自己的</strong>腾讯会议账号：点「连接腾讯会议」后用你的腾讯会议账号确认授权即可，
@@ -1256,7 +1536,10 @@
       </div>
 
       <div class="card">
-        <h2>同步记录</h2>
+        <div class="card-head">
+          <div class="cico"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6h13M8 12h13M8 18h13"/><circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/></svg></div>
+          <div><h2>同步记录</h2></div>
+        </div>
         <div class="tablewrap">
           <table class="grid">
             <thead>
@@ -1276,10 +1559,15 @@
 
     <!-- 运行日志 -->
     <section id="tab-logs" class="hidden">
+      <div class="page-head">
+        <h1>运行日志</h1>
+        <span class="desc">服务端最近输出，排查识别 / 纪要 / 网关问题用；只读</span>
+      </div>
       <div class="card">
-        <div class="cfg-ch">
-          <h3>运行日志</h3>
-          <span class="desc">服务端最近输出，排查识别 / 纪要 / 网关问题用；只读</span>
+        <div class="card-head">
+          <div class="cico"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M7 9l3 3-3 3M13 15h4"/></svg></div>
+          <div><h2>日志输出</h2>
+            <div class="cdesc">服务端最近输出，排查识别 / 纪要 / 网关问题用；只读</div></div>
         </div>
         <div class="log-tools">
           <div class="log-seg" id="logFiles">

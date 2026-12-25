@@ -2288,7 +2288,8 @@ function applyUserRole() {
   // 仅「同步计划」（每日自动同步时间与范围）是全局配置，仍由管理员设置
   hide($('tmPlan'));
   $('tmReadonlyNote').classList.remove('hidden');
-  document.querySelector('header h1').textContent = '会议助手 · 工作台';
+  const titleEl = document.querySelector('header .atitle');
+  if (titleEl) titleEl.textContent = '会议助手 · 工作台';
   document.title = '工作台 · AI 会议助手';
 }
 
@@ -2299,6 +2300,10 @@ function applyUserRole() {
     $('hdUser').textContent = (me.admin ? '管理员 · ' : '') + (me.name || '');
   } catch (e) { /* 继续：未登录时各接口会分别拦截 */ }
   if (!st.admin) applyUserRole();
+  // 顶栏版本号：先由健康检查填上，打开参数配置后 loadCfg 会再刷一次
+  api('api/health').then((h) => {
+    if (h && h.version) $('hdVersion').textContent = 'v' + h.version;
+  }).catch(() => {});
   loadOverview();
   loadList();
   const hash = (location.hash || '').replace('#', '');
