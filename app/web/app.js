@@ -4,6 +4,8 @@
  * 过程上屏交给「实时转写」：连得上边录边看，连不上就录完再出字。 */
 
 const $ = (id) => document.getElementById(id);
+/* 桌面版（web.html）在 body 上标了 data-layout="web"，仅用于少量展示层差异，手机端 H5 不受影响 */
+const IS_WEB = document.body && document.body.dataset.layout === 'web';
 const SEG_MS = 15000;
 const RT_FRAME = 3200;   // 200ms @ 16kHz 16bit 单声道 = 6400 字节 / 3200 采样点
 const RT_RATE = 16000;
@@ -407,6 +409,7 @@ async function startRecording() {
   $('recBtn').classList.add('recording');
   $('liveBox').classList.remove('hidden');
   $('liveBox').innerHTML = '<span class="live-dot"></span><span class="ph">正在连接实时转写…</span>';
+  if ($('rtCount')) $('rtCount').textContent = '已识别 0 字';
 
   beginSegment();
 
@@ -727,17 +730,28 @@ function renderRt() {
     .sort((a, b) => a[0] - b[0])
     .map((x) => x[1])
     .filter(Boolean);
+  if ($('rtCount')) {
+    $('rtCount').textContent = '已识别 ' + (lines.join('').length + (rt.partial || '').length) + ' 字';
+  }
   let html = `<span class="live-dot"></span><span class="rt-tag">${rtModeName(rt.mode)}</span>`;
   if (!lines.length && !rt.partial) {
     box.innerHTML = html + '<span class="ph">正在听…</span>';
     return;
   }
-  html += lines.map(esc).join('<br>');
-  if (rt.partial) {
-    html += (lines.length ? '<br>' : '') + `<span class="rt-partial">${esc(rt.partial)}</span>`;
+  if (IS_WEB) {
+    // 桌面端每段做成独立气泡更好读；手机端保持原来的纯文本换行
+    html = `<div class="rt-head">${html}</div>`;
+    html += lines.map((t) => `<div class="rt-line">${esc(t)}</div>`).join('');
+    if (rt.partial) html += `<div class="rt-line rt-partial">${esc(rt.partial)}</div>`;
+  } else {
+    html += lines.map(esc).join('<br>');
+    if (rt.partial) {
+      html += (lines.length ? '<br>' : '') + `<span class="rt-partial">${esc(rt.partial)}</span>`;
+    }
   }
   box.innerHTML = html;
-  box.scrollTop = box.scrollHeight;
+  const auto = $('autoScroll');
+  if (!IS_WEB || !auto || auto.checked) box.scrollTop = box.scrollHeight;
 }
 
 function rtFail(msg) {
@@ -861,6 +875,7 @@ async function stopRecording() {
     $('recLabel').textContent = '开始录音';
     $('recBtn').classList.remove('recording');
     $('liveBox').classList.add('hidden');
+    if ($('rtCount')) $('rtCount').textContent = '已识别 0 字';
   }
 }
 
@@ -889,7 +904,7 @@ function toast(msg, ms = 6500) {
 /* ---------- 列表 ---------- */
 
 /* 历史会议默认只展示最近 3 条，点「更多」展开全部；筛选条件变化时收回 */
-const HISTORY_PREVIEW = 3;
+const HISTORY_PREVIEW = IS_WEB ? Number(document.body.dataset.preview || 5) : 3;
 let historyItems = [];
 let historyOpen = false;
 
@@ -914,6 +929,7 @@ function listDur(sec) {
 
 function renderList() {
   const box = $('list');
+  if ($('histCount')) $('histCount').textContent = '共 ' + historyItems.length + ' 条';
   if (!historyItems.length) {
     box.innerHTML = '<div class="list-empty">暂无记录</div>';
     return;
