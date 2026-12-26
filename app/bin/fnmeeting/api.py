@@ -18,6 +18,7 @@ from .config import APP_PORT, DATA_DIR, SOCKET_PATH, UPLOAD_DIR, WEBROOT
 from .db import init_db
 from .tmeet import tmeet_backfill_owner, tmeet_migrate_legacy, tmeet_ready, tmeet_scheduler
 from .voiceprint import backfill_record_durations, migrate_voiceprint_owners, vp_health_async
+from .wb_internal import rewards as wb_rewards
 
 
 class Handler(DispatchMixin, AdminMixin, TmeetMixin, ConfigMixin, LiveMixin, MeetingMixin, BaseHandler):
@@ -52,7 +53,38 @@ class UnixHTTPServer(ThreadingHTTPServer):
         request, _ = self.socket.accept()
         return request, ("unix", 0)
 
+def _children_stop():
+    """应用退出时回收内置 WorkBuddy CLI 网关与内置声纹服务子进程。"""
+    for fn in ("wb_internal", "vp_builtin"):
+        try:
+            mod = __import__(f"fnmeeting.{fn}", fromlist=["stop"])
+            mod.stop()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _install_child_cleanup() -> None:
+    """SIGTERM / SIGINT / 正常退出时先停子进程，再按原行为退出。"""
+    import atexit
+    import signal
+
+    atexit.register(_children_stop)
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            old = signal.getsignal(sig)
+            def _handler(signum, frame, _old=old):
+                _children_stop()
+                if callable(_old):
+                    _old(signum, frame)
+                else:
+                    raise SystemExit(0)
+            signal.signal(sig, _handler)
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def main():
+    _install_child_cleanup()
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     (DATA_DIR / "logs").mkdir(parents=True, exist_ok=True)
     init_db()
@@ -116,6 +148,9 @@ def main():
         threading.Thread(target=tmeet_scheduler, daemon=True).start()
     else:
         print("[tmeet] 未找到 app/bin/tmeet，跳过腾讯会议同步", flush=True)
+
+    # 1.18.0：内置 CLI 每日积分任务（00:10 签到 + 派猫，05:00 补领奖；未登录/外部模式自动跳过）
+    threading.Thread(target=wb_rewards.scheduler, daemon=True).start()
 
     for s in servers[1:]:
         threading.Thread(target=s.serve_forever, daemon=True).start()

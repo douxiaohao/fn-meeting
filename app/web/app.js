@@ -132,6 +132,33 @@ async function api(path, opts) {
   return data;
 }
 
+
+/* 内置 WorkBuddy 未登录提示（首页顶部）：参数配置选了内置 WorkBuddy 但还没登录时显示 */
+async function wbNoticeRefresh() {
+  const el = $('wbLoginWarn');
+  if (!el) return;
+  let r = null;
+  try { r = await api('api/wb/notice'); } catch (e) { el.classList.add('hidden'); return; }
+  if (!r || !r.show) { el.classList.add('hidden'); return; }
+  const admin = !!(st.me && st.me.admin);
+  const needAction = ['not_logged_in', 'expired'].indexOf(r.reason) >= 0;
+  let msg = r.message || '当前使用内置 WorkBuddy，但内置 CLI 尚未登录。';
+  if (needAction) {
+    msg += admin ? '请前往「参数配置 → WorkBuddy」点「扫码登录」。'
+      : '请联系管理员在「参数配置 → WorkBuddy」扫码登录。';
+  } else {
+    msg += admin ? '请前往「参数配置 → WorkBuddy」查看。' : '请联系管理员处理。';
+  }
+  const txt = $('wbLoginWarnText');
+  if (txt) txt.textContent = msg;
+  const link = $('wbLoginWarnLink');
+  if (link) {
+    link.textContent = admin ? (needAction ? '去扫码登录' : '去参数配置') : '';
+    link.classList.toggle('hidden', !admin);
+  }
+  el.classList.remove('hidden');
+}
+
 /* ---------- 录音 ---------- */
 
 if (!window.isSecureContext) {
@@ -2778,6 +2805,7 @@ $('rtToggle').addEventListener('change', async (e) => {
   st.me = me || { admin: false };
   // 登录用户都能进工作台（普通用户可用历史/AI/声纹/腾讯会议与只读参数配置）
   if (me && (me.uid || me.name || me.admin)) showAdminLink();
+  wbNoticeRefresh();
   try {
     const c = await api('api/caps');
     if (c) st.caps = c;

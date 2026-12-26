@@ -1,0 +1,716 @@
+#!/usr/bin/env python3
+"""1.18.0 内置化相关单元测试（不启服务、不联网，仅标准库 unittest）。
+
+覆盖：
+  · WB_MODE / VP_PROVIDER 的取值归一与派生函数（wb_mode / vp_local_like / vp_db_provider / vp_local_model）
+  · 内置 WorkBuddy 整段识别结果（云端 [m:ss.ss, m:ss.ss, N] 文本）→ 项目逐字稿格式的转换与说话人重排
+  · 内置声纹引擎（vp-engine）与内置 CLI 资源的随包路径
+  · 共用 WebSocket 客户端的错误文案带上调用方 label
+
+运行方式：
+    python3 -m unittest discover -s tests -v
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+BIN_DIR = ROOT / "app" / "bin"
+if str(BIN_DIR) not in sys.path:
+    sys.path.insert(0, str(BIN_DIR))
+
+from fnmeeting import config  # noqa: E402
+
+
+class WbModeTests(unittest.TestCase):
+    """WB_MODE 只认外部中继 / 内置 CLI 两类，默认内置 CLI（1.18.0 起安装即用）。"""
+
+    def _mode(self, value):
+        with mock.patch.dict(config.CFG, {"WB_MODE": value}, clear=False):
+            return config.wb_mode()
+
+    def test_default_is_internal(self):
+        with mock.patch.dict(config.CFG, {}, clear=True):
+            self.assertEqual(config.wb_mode(), "internal")
+
+    def test_internal_aliases(self):
+        for v in ("internal", "builtin", "embedded", "CLI", " local ", "Internal"):
+            with self.subTest(v=v):
+                self.assertEqual(self._mode(v), "internal")
+
+    def test_explicit_external(self):
+        for v in ("external", "relay", "http", " External "):
+            with self.subTest(v=v):
+                self.assertEqual(self._mode(v), "external")
+
+    def test_unknown_falls_back_to_internal(self):
+        for v in ("", "whatever", None):
+            with self.subTest(v=v):
+                self.assertEqual(self._mode(v), "internal")
+
+    def test_install_defaults_are_builtin(self):
+        """缺省（未配置）时：识别与纪要走内置 WorkBuddy，声纹走内置模型。"""
+        from fnmeeting import cloud
+        from fnmeeting import local_ai as la
+        with mock.patch.dict(config.CFG, {}, clear=True):
+            self.assertEqual(la.asr_provider("rt"), "workbuddy")
+            self.assertEqual(la.asr_provider("off"), "workbuddy")
+            self.assertEqual(cloud.llm_provider(), "workbuddy")
+            self.assertEqual(la.vp_provider(), "builtin")
+
+    def test_workbuddy_separates_speakers_follows_mode(self):
+        from fnmeeting import wb
+        with mock.patch.dict(config.CFG, {"WB_MODE": "internal"}, clear=False):
+            self.assertTrue(wb.workbuddy_separates_speakers())
+        with mock.patch.dict(config.CFG, {"WB_MODE": "external"}, clear=False):
+            self.assertFalse(wb.workbuddy_separates_speakers())
+
+
+class VpProviderTests(unittest.TestCase):
+    """声纹来源：tencent / local（speech-lab）/ builtin（随包 wespeaker，共用本地库）。"""
+
+    def _with(self, provider, model="wespeaker"):
+        return mock.patch.dict(config.CFG, {"VP_PROVIDER": provider, "VP_LOCAL_MODEL": model},
+                               clear=False)
+
+    def test_provider_aliases(self):
+        from fnmeeting import local_ai as la
+        for v in ("builtin", "embedded", "internal", "Builtin"):
+            with self.subTest(v=v), self._with(v):
+                self.assertEqual(la.vp_provider(), "builtin")
+        for v in ("local", "sherpa", "ondevice"):
+            with self.subTest(v=v), self._with(v):
+                self.assertEqual(la.vp_provider(), "local")
+        with self._with("nonsense"):
+            self.assertEqual(la.vp_provider(), "builtin")
+        with mock.patch.dict(config.CFG, {}, clear=True):
+            self.assertEqual(la.vp_provider(), "builtin")
+
+    def test_local_like_and_db_provider(self):
+        from fnmeeting import local_ai as la
+        with self._with("builtin"):
+            self.assertTrue(la.vp_local_like())
+            self.assertTrue(la.vp_local_like("builtin"))
+            self.assertEqual(la.vp_db_provider(), "local")   # 内置模型与本地库共用数据
+        with self._with("local"):
+            self.assertTrue(la.vp_local_like())
+            self.assertEqual(la.vp_db_provider(), "local")
+        with self._with("tencent"):
+            self.assertFalse(la.vp_local_like())
+            self.assertEqual(la.vp_db_provider(), "tencent")
+
+    def test_builtin_model_is_forced_to_wespeaker(self):
+        from fnmeeting import local_ai as la
+        with self._with("builtin", model="campplus"):
+            self.assertEqual(la.vp_local_model(), "wespeaker")
+        with self._with("local", model="campplus"):
+            self.assertEqual(la.vp_local_model(), "campplus")
+
+    def test_threshold_shared_with_local(self):
+        from fnmeeting import local_ai as la
+        with self._with("builtin"), mock.patch.dict(config.CFG, {"VP_LOCAL_THRESHOLD": "62"}, clear=False):
+            self.assertAlmostEqual(la.vp_threshold(), 62.0)
+
+
+class BuiltinAsrParseTests(unittest.TestCase):
+    """内置整段识别：云端行格式 → 项目逐字稿（[m:ss.SSS,m:ss.SSS,spk:N] 文本，spk 按首次出现重排）。"""
+
+    SAMPLE = ("[0:01.50, 0:04.20, 2] 大家好，今天的会由我主持。\n"
+              "[0:04.60, 0:08.00, 5] 我先同步一下进度。\n"
+              "[0:08.30, 0:12.00, 2] 好的。\n"
+              "没有时间戳的一行\n")
+
+    def test_parse_segments(self):
+        from fnmeeting.wb_internal.asr_file import _parse_segments
+        segs = _parse_segments(self.SAMPLE)
+        self.assertEqual(len(segs), 4)
+        self.assertEqual((segs[0]["begin"], segs[0]["end"], segs[0]["speaker"]), (1.5, 4.2, 2))
+        self.assertEqual(segs[1]["speaker"], 5)
+        self.assertEqual(segs[2]["text"], "好的。")
+        self.assertIsNone(segs[3]["speaker"])
+        self.assertEqual(segs[3]["text"], "没有时间戳的一行")
+
+    def test_segments_to_transcript(self):
+        from fnmeeting.wb_internal.asr_file import _parse_segments, _segments_to_transcript
+        text, n_lines, n_spk = _segments_to_transcript(_parse_segments(self.SAMPLE))
+        lines = text.splitlines()
+        self.assertEqual(n_lines, 4)
+        self.assertEqual(n_spk, 2)                          # 原始 spk 2 / 5 → 重排为 0 / 1
+        self.assertIn("spk:0] 大家好，今天的会由我主持。", lines[0])
+        self.assertIn("spk:1] 我先同步一下进度。", lines[1])
+        self.assertIn("spk:0] 好的。", lines[2])
+        self.assertEqual(lines[3], "没有时间戳的一行")
+        # 每行时间戳要是 [数字:数字,数字:数字,spk:N] 结构，便于前端与说话人分离解析
+        self.assertRegex(lines[0], r"^\[\d+:\d{2}\.\d{3},\d+:\d{2}\.\d{3},spk:0\] ")
+
+
+class BuiltinAsrCreditTests(unittest.TestCase):
+    """整段识别记账：云端 data.usage.credit 是本次扣除的积分（与 audio_second 用量分开）。"""
+
+    def test_usage_of_extracts_audio_second_and_credit(self):
+        from fnmeeting.wb_internal.asr_file import _usage_of
+        self.assertEqual(
+            _usage_of({"usage": {"meters": {"audio_second": 369.536}, "credit": 4.69}}),
+            (369.536, 4.69))
+        self.assertEqual(_usage_of({"usage": {"meters": {"audio_second": 12.2}}}), (12.2, None))
+        self.assertEqual(_usage_of({}), (None, None))
+        self.assertEqual(_usage_of({"usage": None}), (None, None))
+        # 异常值（负数 / 字符串 / 布尔 / NaN）不应写进记账
+        self.assertEqual(_usage_of({"usage": {"credit": -1, "meters": {"audio_second": "x"}}}),
+                         (None, None))
+        self.assertEqual(_usage_of({"usage": {"credit": True}}), (None, None))
+        self.assertEqual(_usage_of({"usage": {"credit": float("nan")}}), (None, None))
+
+    def test_transcribe_records_credit_separately_from_cost(self):
+        from fnmeeting.wb_internal import asr_file
+        fake = {
+            "segments": asr_file._parse_segments("[0:00.00, 0:01.50, 0] 你好"),
+            "text": "[0:00.00, 0:01.50, 0] 你好",
+            "audio_second": 61.0,
+            "credit": 0.77,
+            "task_id": "t-1",
+            "engine": "16k_zh_en_meeting",
+        }
+        calls = []
+        with mock.patch.object(asr_file, "_transcribe_once", return_value=fake), \
+             mock.patch.object(asr_file, "log_ai_call",
+                               side_effect=lambda *a, **k: calls.append((a, k))):
+            out = asr_file.transcribe(Path("dummy.m4a"), meeting_id="m-1")
+        self.assertIn("你好", out)
+        self.assertEqual(len(calls), 1)
+        kw = calls[0][1]
+        self.assertEqual(kw["amount"], 61.0)       # 音频秒数（用量）
+        self.assertEqual(kw["unit"], "sec")
+        self.assertEqual(kw["cost"], 0.0)          # 不折算成人民币
+        self.assertEqual(kw["credit"], 0.77)       # 云端返回的积分
+        self.assertIn("0.77", kw["detail"])
+
+    def test_transcribe_failure_logs_zero_credit(self):
+        from fnmeeting.wb_internal import asr_file
+        calls = []
+        with mock.patch.object(asr_file, "_transcribe_once",
+                               side_effect=RuntimeError("转写任务失败")), \
+             mock.patch.object(asr_file, "log_ai_call",
+                               side_effect=lambda *a, **k: calls.append(k)):
+            with self.assertRaises(RuntimeError):
+                asr_file.transcribe(Path("dummy.m4a"), meeting_id="m-2")
+        self.assertEqual(len(calls), 1)
+        self.assertFalse(calls[0]["ok"])
+        self.assertEqual(calls[0]["credit"], 0.0)
+
+
+class BuiltinResourceTests(unittest.TestCase):
+    """随包资源：内置 CLI 与内置声纹引擎都在 app/bin 下，路径由环境变量或默认值决定。"""
+
+    def test_builtin_model_constant(self):
+        from fnmeeting import vp_builtin
+        self.assertEqual(vp_builtin.BUILTIN_MODEL, "wespeaker")
+
+    def test_engine_dir_exists(self):
+        from fnmeeting import vp_builtin
+        d = vp_builtin.engine_dir()
+        self.assertTrue(d.is_dir(), d)
+        self.assertTrue((d / "sv_server.py").is_file())
+        self.assertTrue((d / "models" / "sv" / "wespeaker_zh_cnceleb_resnet34_LM.onnx").is_file())
+        self.assertTrue((d / "pylib" / "sherpa_onnx").is_dir())
+
+    def test_cli_dir_exists(self):
+        from fnmeeting.wb_internal import paths
+        d = paths.cli_dir()
+        self.assertTrue((d / "bin" / "codebuddy").is_file())
+        self.assertTrue((d / "package.json").is_file())
+
+    def test_asr_model_names(self):
+        from fnmeeting.wb_internal import paths
+        self.assertEqual(paths.ASR_MODEL, "cloud-asr-3")      # 实时
+        self.assertEqual(paths.FILE_ASR_MODEL, "wb-asr")      # 整段（带说话人分离）
+
+
+class BuiltinEngineSpawnTests(unittest.TestCase):
+    """拉起内置声纹引擎：sys.executable 为空（应用沙箱常见）时不能拿空串当 argv[0]。"""
+
+    def test_python_bin_found_when_sys_executable_empty(self):
+        from fnmeeting import vp_builtin
+        with mock.patch.object(vp_builtin.sys, "executable", ""):
+            py = vp_builtin.python_bin()
+        self.assertTrue(py, "PATH / 常见绝对路径里应能找到 python3")
+        self.assertTrue(os.access(py, os.X_OK), py)
+
+    def test_spawn_uses_resolved_python_when_sys_executable_empty(self):
+        from fnmeeting import vp_builtin
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            eng = root / "vp-engine"
+            (eng / "models" / "sv").mkdir(parents=True)
+            (eng / "sv_server.py").write_text("# stub\n", encoding="utf-8")
+            (eng / "models" / "sv" / "wespeaker.onnx").write_bytes(b"stub")
+            captured = {}
+
+            class FakeProc:
+                pid = 12345
+
+                def poll(self):
+                    return None
+
+            def fake_popen(cmd, **kw):
+                captured["cmd"] = cmd
+                return FakeProc()
+
+            saved = dict(vp_builtin._STATE)
+            try:
+                with mock.patch.object(vp_builtin, "engine_dir", lambda: eng), \
+                     mock.patch.object(vp_builtin, "DATA_DIR", root / "data"), \
+                     mock.patch.object(vp_builtin.sys, "executable", ""), \
+                     mock.patch.object(vp_builtin.subprocess, "Popen", fake_popen):
+                    ok = vp_builtin._spawn_locked()
+                self.assertTrue(ok, vp_builtin._STATE.get("last_error"))
+                cmd = captured.get("cmd") or []
+                self.assertTrue(cmd and cmd[0], "解释器路径不能为空")
+                self.assertNotIn("Permission denied", vp_builtin._STATE.get("last_error") or "")
+                self.assertTrue(os.access(cmd[0], os.X_OK), cmd[0])
+                self.assertEqual(cmd[1], str(eng / "sv_server.py"))
+            finally:
+                vp_builtin._STATE.clear()
+                vp_builtin._STATE.update(saved)
+
+
+class BuiltinLiveAsrTests(unittest.TestCase):
+    """内置实时识别：等 asr.started 之前读线程必须已在收消息（否则必然 8 秒超时、上屏没字）。"""
+
+    def test_session_reads_started_event_without_timeout(self):
+        from fnmeeting.wb_internal import asr_live
+
+        class FakeWS:
+            def __init__(self, *a, **kw):
+                self.sent = []
+                self.closed = False
+                self._queue = [(0x1, b'{"event":"asr.started"}')]
+
+            def send_text(self, text):
+                self.sent.append(text)
+
+            def send_binary(self, data):
+                pass
+
+            def recv(self):
+                if self._queue:
+                    return self._queue.pop(0)
+                time.sleep(0.02)
+                raise TimeoutError()
+
+            def close(self):
+                self.closed = True
+
+        made = []
+
+        def make_ws(*a, **kw):
+            w = FakeWS(*a, **kw)
+            made.append(w)
+            return w
+
+        with mock.patch.object(asr_live, "WSConn", make_ws), \
+             mock.patch.object(asr_live.auth, "access_token",
+                               return_value=("tok", "uid-1")):
+            t0 = time.time()
+            sess = asr_live.CloudAsrSession("sid-live-test")
+            elapsed = time.time() - t0
+            try:
+                self.assertLess(elapsed, 2.0, "asr.started 应立刻被读线程收到，不应等到 8 秒超时")
+                self.assertTrue(sess.started.is_set())
+                self.assertEqual(sess.error, "")
+                self.assertTrue(made and made[0].sent)
+                self.assertIn("asr.start", made[0].sent[0])
+            finally:
+                sess.close()
+        self.assertTrue(made[0].closed)
+
+
+class RewardsTests(unittest.TestCase):
+    """每日积分任务：Buddy 加油站签到 + Buddy 旅行派猫猫（状态机与定时判定）。"""
+
+    def setUp(self):
+        from fnmeeting.wb_internal import rewards
+        self.rw = rewards
+
+    def test_checkin_success_already_and_401(self):
+        with mock.patch.object(self.rw, "_cloud_json",
+                               return_value=(200, {"code": 0, "data": {"credit": 100}}, "")):
+            r = self.rw._checkin("t", "u")
+        self.assertEqual((r["status"], r["credit"]), ("success", 100))
+        with mock.patch.object(self.rw, "_cloud_json",
+                               return_value=(200, {"code": 10001, "msg": "已签到"}, "")):
+            self.assertEqual(self.rw._checkin("t", "u")["status"], "already_checked")
+        with mock.patch.object(self.rw, "_cloud_json", return_value=(401, {"code": 401}, "")):
+            self.assertEqual(self.rw._checkin("t", "u")["status"], "_unauthorized")
+        with mock.patch.object(self.rw, "_cloud_json",
+                               return_value=(200, {"code": 500, "msg": "boom"}, "")):
+            r = self.rw._checkin("t", "u")
+            self.assertEqual(r["status"], "failed")
+            self.assertIn("boom", r["reason"])
+
+    def test_travel_arrived_claims(self):
+        calls = []
+
+        def fake(method, host, path, token, uid="", body=None, timeout=15):
+            calls.append((method, path, body))
+            if path.endswith("/status"):
+                return 200, {"code": 0, "data": {"state": "arrived", "arrive_at": 0}}, ""
+            return 200, {"code": 0, "data": {"reward_credit": 7, "record_id": 12}}, ""
+
+        with mock.patch.object(self.rw, "_cloud_json", side_effect=fake):
+            r = self.rw._travel("t", "u")
+        self.assertEqual((r["status"], r["reward_credit"]), ("claimed", 7))
+        self.assertEqual(calls[-1][1], self.rw.TRAVEL_CLAIM_PATH)
+        self.assertEqual(calls[-1][2], {})
+
+    def test_travel_idle_departs_or_limit(self):
+        def fake_depart(method, host, path, token, uid="", body=None, timeout=15):
+            if path.endswith("/status"):
+                return 200, {"code": 0, "data": {"state": "idle", "daily_limit_reached": False}}, ""
+            return 200, {"code": 0, "data": {"record_id": 3, "location": {"name": "咖啡馆"},
+                                             "arrive_at": 1798290000000}}, ""
+
+        with mock.patch.object(self.rw, "_cloud_json", side_effect=fake_depart):
+            r = self.rw._travel("t", "u")
+        self.assertEqual(r["status"], "departed")
+        self.assertEqual(r["location"], "咖啡馆")
+        self.assertRegex(r["arrive_at_local"], r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$")
+        with mock.patch.object(self.rw, "_cloud_json",
+                               return_value=(200, {"code": 0, "data": {
+                                   "state": "idle", "daily_limit_reached": True}}, "")):
+            self.assertEqual(self.rw._travel("t", "u")["status"], "daily_limit_reached")
+
+    def test_travel_traveling_does_not_depart_again(self):
+        with mock.patch.object(self.rw, "_cloud_json",
+                               return_value=(200, {"code": 0, "data": {
+                                   "state": "traveling", "arrive_at": 1798290000000}}, "")) as m:
+            r = self.rw._travel("t", "u")
+        self.assertEqual(r["status"], "traveling")
+        self.assertEqual(m.call_count, 1, "旅行中只查状态，不重复派遣")
+
+    def test_due_tasks_schedule(self):
+        self.assertEqual(self.rw._due_tasks(9, False, False), ([], []))
+        self.assertEqual(self.rw._due_tasks(10, False, False),
+                         (["checkin", "travel"], ["done_primary"]))
+        self.assertEqual(self.rw._due_tasks(300, True, False),
+                         (["travel"], ["done_secondary"]))
+        # 服务晚启动到白天：补跑签到 + 派猫，只跑一次 travel
+        self.assertEqual(self.rw._due_tasks(720, False, False),
+                         (["checkin", "travel"], ["done_primary", "done_secondary"]))
+        self.assertEqual(self.rw._due_tasks(720, True, True), ([], []))
+
+    def test_run_refreshes_token_once_on_401(self):
+        tokens = iter([("old", "u1"), ("new", "u2")])
+        calls = []
+
+        def fake_token(force_refresh=False):
+            calls.append(force_refresh)
+            return next(tokens)
+
+        statuses = iter([{"task": "checkin", "status": "_unauthorized"},
+                         {"task": "checkin", "status": "success", "credit": 100}])
+
+        def fake_checkin(token, uid):
+            return next(statuses)
+
+        with mock.patch.object(self.rw.auth, "access_token", side_effect=fake_token), \
+             mock.patch.object(self.rw.auth, "status_summary",
+                               return_value={"nickname": "测试", "uid_tail": "1234"}), \
+             mock.patch.object(self.rw, "_checkin", side_effect=fake_checkin), \
+             mock.patch.object(self.rw, "_load_state", return_value={}), \
+             mock.patch.object(self.rw, "_save_state") as save:
+            out = self.rw.run(["checkin"])
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["checkin"]["status"], "success")
+        self.assertEqual(calls, [False, True], "先普通取令牌，401 后再强制续期一次")
+        self.assertTrue(save.called)
+
+    def test_status_is_readonly(self):
+        with mock.patch.object(self.rw.auth, "read_store", return_value=None), \
+             mock.patch.object(self.rw, "_load_state", return_value={}):
+            st = self.rw.status()
+        self.assertTrue(st["ok"])
+        self.assertIn("enabled", st)
+        self.assertFalse(st["authenticated"])
+        self.assertIn("primary", st["done_today"])
+
+
+    def test_history_keeps_auto_and_manual_runs(self):
+        with tempfile.TemporaryDirectory() as td:
+            sf = Path(td) / "rewards-state.json"
+            with mock.patch.object(self.rw, "_state_file", return_value=sf), \
+                 mock.patch.object(self.rw, "wb_mode", return_value="internal"), \
+                 mock.patch.object(self.rw, "auto_enabled", return_value=True), \
+                 mock.patch.object(self.rw.auth, "read_store", return_value={"auth": {"accessToken": "t"}}), \
+                 mock.patch.object(self.rw.auth, "access_token", return_value=("t", "u")), \
+                 mock.patch.object(self.rw.auth, "status_summary",
+                                   return_value={"nickname": "测试", "uid_tail": "1234"}), \
+                 mock.patch.object(self.rw, "_checkin",
+                                   return_value={"task": "checkin", "status": "success", "credit": 100}), \
+                 mock.patch.object(self.rw, "_travel",
+                                   return_value={"task": "travel", "status": "arrived"}):
+                out = self.rw.run(["checkin", "travel"])
+                self.assertEqual(out["trigger"], "manual")
+                self.assertTrue(out["ok"])
+                self.assertEqual(len(out["history"]), 1)
+                self.assertEqual(out["history"][0]["trigger"], "manual")
+                # 模拟每天 00:10 的自动任务：记入同一份历史，最新在前
+                self.rw.tick(now_ts=time.mktime((2026, 12, 27, 0, 10, 0, 0, 0, -1)))
+                st = self.rw.status()
+                self.assertEqual(len(st["history"]), 2)
+                self.assertEqual(st["history"][0]["trigger"], "auto")
+                self.assertEqual(st["history"][1]["trigger"], "manual")
+                self.assertEqual(st["last"]["trigger"], "auto")
+                for _ in range(self.rw.HISTORY_MAX + 3):
+                    self.rw.run(["checkin"])
+                self.assertEqual(len(self.rw.status()["history"]), self.rw.HISTORY_MAX)
+
+
+class LoginPollTests(unittest.TestCase):
+    """扫码登录轮询：已登录时点「切换登录」不能把旧登录态误报成登录成功。"""
+
+    def setUp(self):
+        from fnmeeting.wb_internal import auth
+        self.auth = auth
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.store = Path(self.tmp.name) / "workbuddy-desktop.info"
+        p = mock.patch.object(auth.paths, "auth_file", return_value=self.store)
+        p.start()
+        self.addCleanup(p.stop)
+        auth._LOGIN_SESSIONS.clear()
+        auth._SELF_REFRESH_SIGS.clear()
+
+    def _write(self, token, uid="10001", nickname="皓"):
+        self.store.write_text(json.dumps({
+            "auth": {"accessToken": token, "refreshToken": "r-" + token,
+                     "expiresAt": int(time.time() * 1000) + 3600_000},
+            "account": {"uid": uid, "nickname": nickname},
+        }), encoding="utf-8")
+
+    def _start(self):
+        with mock.patch.object(self.auth.cli_runtime, "gw_request",
+                               return_value={"data": {"authUrl": "https://login.example/x?state=abc"}}):
+            return self.auth.login_start()
+
+    def test_switch_login_waits_for_new_token(self):
+        self._write("token-old", "10001", "旧账号")
+        st = self._start()
+        self.assertEqual(st["state"], "abc")
+        with mock.patch.object(self.auth, "gateway_account_status",
+                               return_value={"authenticated": True,
+                                             "account": {"userName": "旧账号"}}):
+            r = self.auth.login_poll("abc")
+        self.assertEqual((r["ok"], r["done"]), (True, False), "切号未扫码时不能报登录成功")
+        self._write("token-new", "20002", "新账号")
+        with mock.patch.object(self.auth, "gateway_account_status",
+                               return_value={"authenticated": True}):
+            r = self.auth.login_poll("abc")
+        self.assertTrue(r["ok"] and r["done"])
+        self.assertEqual(r["account"]["nickname"], "新账号")
+
+    def test_fresh_login_pending_then_success(self):
+        st = self._start()
+        with mock.patch.object(self.auth, "gateway_account_status",
+                               return_value={"authenticated": False, "loginPending": True}):
+            r = self.auth.login_poll(st["state"])
+        self.assertEqual((r["ok"], r["done"]), (True, False))
+        self._write("token-1", "30003", "扫码账号")
+        with mock.patch.object(self.auth, "gateway_account_status",
+                               return_value={"authenticated": True}):
+            r = self.auth.login_poll(st["state"])
+        self.assertTrue(r["ok"] and r["done"])
+        self.assertEqual(r["account"]["nickname"], "扫码账号")
+
+    def test_self_refresh_is_not_login_success(self):
+        self._write("token-a", "10001", "老账号")
+        self._start()
+        self._write("token-b", "10001", "老账号")
+        self.auth._remember_self_refresh(self.auth._token_sig(self.auth.read_store()))
+        with mock.patch.object(self.auth, "gateway_account_status",
+                               return_value={"authenticated": True}):
+            r = self.auth.login_poll("abc")
+        self.assertEqual((r["ok"], r["done"]), (True, False), "自动续期换的令牌不算扫码成功")
+        self._write("token-c", "10001", "老账号")
+        with mock.patch.object(self.auth, "gateway_account_status",
+                               return_value={"authenticated": True}):
+            r = self.auth.login_poll("abc")
+        self.assertTrue(r["ok"] and r["done"])
+
+    def test_unknown_state_and_failed_fresh_flow(self):
+        r = self.auth.login_poll("no-such-state")
+        self.assertFalse(r["ok"])
+        self.assertTrue(r["done"])
+        self.assertIn("登录会话已失效", r["error"])
+        st = self._start()
+        with mock.patch.object(self.auth, "gateway_account_status",
+                               return_value={"authenticated": False, "loginPending": False}):
+            r = self.auth.login_poll(st["state"])
+        self.assertFalse(r["ok"])
+        self.assertIn("失效", r["error"])
+
+
+class NoticeTests(unittest.TestCase):
+    """内置 WorkBuddy 未登录提示（首页 / 参数配置页顶部）：用了内置且没登录才提示。"""
+
+    def setUp(self):
+        from fnmeeting.wb_internal import notice
+        self.n = notice
+
+    def _run(self, st, rt="workbuddy", off="workbuddy", llm="workbuddy", mode="internal"):
+        base = {"cli_present": True, "node": True, "authenticated": False,
+                "expired": False, "refreshable": False}
+        base.update(st)
+        with mock.patch.object(self.n, "wb_mode", return_value=mode), \
+             mock.patch.object(self.n, "asr_provider",
+                               side_effect=lambda w: rt if w == "rt" else off), \
+             mock.patch.object(self.n, "llm_provider", return_value=llm), \
+             mock.patch.object(self.n.wb_status, "status", return_value=base):
+            return self.n.notice()
+
+    def test_not_logged_in_shows_with_all_features(self):
+        r = self._run({})
+        self.assertTrue(r["show"])
+        self.assertEqual(r["reason"], "not_logged_in")
+        self.assertEqual(r["uses"], ["rt", "off", "llm"])
+        self.assertEqual(r["labels"], ["实时上屏", "整段识别", "AI 纪要"])
+        for x in ("实时上屏", "整段识别", "AI 纪要", "尚未登录"):
+            self.assertIn(x, r["message"])
+
+    def test_only_selected_feature_in_message(self):
+        r = self._run({}, rt="local", off="tencent", llm="workbuddy")
+        self.assertTrue(r["show"])
+        self.assertEqual(r["uses"], ["llm"])
+        self.assertIn("AI 纪要", r["message"])
+        self.assertNotIn("实时上屏", r["message"])
+
+    def test_not_using_builtin_never_shows(self):
+        for st in ({}, {"cli_present": False, "node": False}):
+            r = self._run(st, rt="local", off="tencent", llm="api")
+            self.assertFalse(r["show"])
+            self.assertEqual(r["message"], "")
+        self.assertFalse(self._run({}, mode="external")["show"])
+
+    def test_logged_in_hides_even_if_expired_but_refreshable(self):
+        self.assertFalse(self._run({"authenticated": True})["show"])
+        self.assertFalse(self._run({"authenticated": True, "expired": True,
+                                    "refreshable": True})["show"])
+
+    def test_expired_not_refreshable_prompts_relogin(self):
+        r = self._run({"authenticated": True, "expired": True, "refreshable": False})
+        self.assertTrue(r["show"])
+        self.assertEqual(r["reason"], "expired")
+        self.assertIn("过期", r["message"])
+
+    def test_cli_missing_and_node_missing_reasons(self):
+        r = self._run({"cli_present": False})
+        self.assertEqual((r["show"], r["reason"]), (True, "cli_missing"))
+        self.assertIn("内置 CLI", r["message"])
+        self.assertFalse(r["cli_present"])
+        r = self._run({"node": False})
+        self.assertEqual((r["show"], r["reason"]), (True, "node_missing"))
+        self.assertIn("Node.js", r["message"])
+        self.assertFalse(r["node"])
+
+
+class ConfigUiLayoutTests(unittest.TestCase):
+    """参数配置页排序、WorkBuddy 按钮行、安装向导与 manifest 文案检查（纯文本断言）。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.html = (ROOT / "app" / "web" / "admin.html").read_text(encoding="utf-8")
+        cls.manifest = (ROOT / "manifest").read_text(encoding="utf-8")
+        cls.wizard = (ROOT / "wizard" / "install").read_text(encoding="utf-8")
+
+    def _provider_order(self, cap):
+        m = re.search(r'<div class="prov-grid[^"]*" data-cap="%s">(.*?)</div>' % cap,
+                      self.html, re.S)
+        self.assertIsNotNone(m, cap)
+        return re.findall(r'data-p="([^"]+)"', m.group(1))
+
+    def test_provider_card_orders(self):
+        self.assertEqual(self._provider_order("rt"), ["workbuddy", "local", "tencent", "qwen"])
+        self.assertEqual(self._provider_order("off"), ["workbuddy", "local", "tencent", "qwen"])
+        self.assertEqual(self._provider_order("vp"), ["builtin", "local", "tencent"])
+        self.assertEqual(self._provider_order("llm"), ["workbuddy", "local", "api"])
+
+    def test_workbuddy_mode_selector_hidden_and_buttons_in_one_row(self):
+        self.assertNotIn('data-wbm="external"', self.html, "界面不再提供外部中继选择")
+        ids = ['id="checkWbLlm"', 'id="wbIntLogin"', 'id="wbIntLogout"', 'id="checkWbCredits"']
+        pos = [self.html.index(x) for x in ids]
+        self.assertEqual(pos, sorted(pos), "按钮顺序应为 检测WorkBuddy通道→切换登录→退出登录→查询积分")
+        row_start = self.html.rfind('<div class="wb-btn-row"', 0, pos[0])
+        self.assertGreater(row_start, 0)
+        row_end = self.html.find("</div>", pos[-1])
+        row = self.html[row_start:row_end]
+        for x in ids:
+            self.assertIn(x, row, "四个按钮应在同一行容器内")
+
+    def test_rewards_manual_buttons_and_history_modal(self):
+        for x in ('id="wbRewardsRunPrimary"', 'id="wbRewardsRunClaim"', '>签到+派猫<', '>领奖<',
+                  'id="rewardsModal"', 'id="rwBody"'):
+            self.assertIn(x, self.html)
+        js = (ROOT / "app" / "web" / "admin.js").read_text(encoding="utf-8")
+        self.assertIn("function renderRewardsHistory", js)
+        self.assertIn("api/wb/rewards/run", js)
+        self.assertIn("prov === 'workbuddy'", js, "WorkBuddy 参数面板头部应按来源隐藏")
+        self.assertNotIn("内置 CLI / 外部中继", js)
+
+    def test_login_notice_banner_on_home_and_config(self):
+        for rel in ("index.html", "web.html", "admin.html"):
+            h = (ROOT / "app" / "web" / rel).read_text(encoding="utf-8")
+            for x in ('id="wbLoginWarn"', 'id="wbLoginWarnText"'):
+                self.assertIn(x, h, rel)
+        app_js = (ROOT / "app" / "web" / "app.js").read_text(encoding="utf-8")
+        admin_js = (ROOT / "app" / "web" / "admin.js").read_text(encoding="utf-8")
+        for js in (app_js, admin_js):
+            self.assertIn("api/wb/notice", js)
+            self.assertIn("function wbNoticeRefresh", js)
+        # 提示条在参数配置页顶部（页头之前）
+        self.assertLess(self.html.index('id="wbLoginWarn"'), self.html.index('<h1>参数配置</h1>'))
+        # WorkBuddy 登录成功 / 退出 / 刷新状态后都要同步提示条
+        self.assertGreaterEqual(admin_js.count("wbNoticeRefresh();"), 3)
+
+    def test_install_wizard_asks_no_api_fields(self):
+        steps = json.loads(self.wizard)
+        fields = [it.get("field") for st in steps for it in st.get("items", []) if it.get("field")]
+        self.assertEqual(fields, ["APP_PORT"])
+        for key in ("TC_SDKAPPID", "TC_SECRETKEY", "TC_API_SECRETID", "LLM_API_KEY"):
+            self.assertNotIn(key, self.wizard)
+
+    def test_manifest_description_and_concise_changelog(self):
+        desc = next(line for line in self.manifest.splitlines() if line.startswith("desc="))
+        self.assertIn("【AI 会议助手】", desc)
+        self.assertIn("【多用户】", desc)
+        self.assertIn("【开源项目】", desc)
+        self.assertIn("https://github.com/douxiaohao/fn-meeting", desc)
+        self.assertNotIn("录音与导入", desc, "旧版长介绍应已替换")
+        ver = next(line for line in self.manifest.splitlines() if line.startswith("version="))
+        self.assertEqual(ver.strip(), "version=1.18.0")
+        cl = next(line for line in self.manifest.splitlines() if line.startswith("changelog="))
+        self.assertIn("主要改造", cl)
+        self.assertIn("每日自动积分任务", cl)
+        self.assertNotIn("1.18.3", cl)
+        self.assertLess(len(cl), 900, "商店更新说明只保留重点")
+
+
+class WsClientTests(unittest.TestCase):
+    """共用 WebSocket 客户端的报错应带上调用方 label，避免把 Qwen 写成内置通道。"""
+
+    def test_connect_error_uses_label(self):
+        from fnmeeting.ws_client import WSConn
+        with self.assertRaises(RuntimeError) as cm:
+            WSConn("ws://127.0.0.1:1", timeout=0.3, label="内置 WorkBuddy 实时识别")
+        self.assertIn("内置 WorkBuddy 实时识别", str(cm.exception))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

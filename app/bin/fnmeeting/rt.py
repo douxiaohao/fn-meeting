@@ -8,7 +8,7 @@ import uuid
 
 from .aicalls import log_ai_call
 from .cloud import wb_llm_token
-from .config import CFG, rt_enabled
+from .config import CFG, rt_enabled, wb_mode
 from .local_ai import asr_provider, local_asr_base, local_asr_health, local_asr_model
 from .qwen import _WB_LIVE_LOCK, _WB_LIVE_SIDS, bind_live_sid, qwen_api_key, qwen_model
 from .tc_sign import gen_usersig
@@ -96,13 +96,25 @@ def gen_rt_ticket(uid: str = "") -> dict:
             "engine": "qwen-audio-3.1",
         }
     if asr_provider("rt") == "workbuddy":
-        if not wb_llm_token():
+        internal = wb_mode() == "internal"
+        if not internal and not wb_llm_token():
             raise RuntimeError("未配置 WorkBuddy 中继令牌（参数配置 → AI 纪要）")
         sid = uuid.uuid4().hex
-        d = wb_asr_http("POST", f"/api/v1/asr/live/start?sid={sid}", raw=b"", timeout=20)
-        if not isinstance(d, dict) or not d.get("ok"):
-            msg = (d or {}).get("error") if isinstance(d, dict) else ""
-            raise RuntimeError("WorkBuddy 实时识别建连失败：" + str(msg or "中继未返回就绪"))
+        if internal:
+            # 内置 CLI：本进程直接连云端实时识别（会话在 wb_internal.asr_live 里维护）
+            from . import wb_internal
+            ok, why = wb_internal.ready_for_asr()
+            if not ok:
+                raise RuntimeError("WorkBuddy 实时识别建连失败：" + why)
+            try:
+                d = wb_internal.live_start(sid)
+            except Exception as e:  # noqa: BLE001
+                raise RuntimeError("WorkBuddy 实时识别建连失败：" + str(e)) from e
+        else:
+            d = wb_asr_http("POST", f"/api/v1/asr/live/start?sid={sid}", raw=b"", timeout=20)
+            if not isinstance(d, dict) or not d.get("ok"):
+                msg = (d or {}).get("error") if isinstance(d, dict) else ""
+                raise RuntimeError("WorkBuddy 实时识别建连失败：" + str(msg or "中继未返回就绪"))
         model = str(d.get("model") or "cloud-asr-3")
         with _WB_LIVE_LOCK:
             _WB_LIVE_SIDS.add(sid)
@@ -111,7 +123,8 @@ def gen_rt_ticket(uid: str = "") -> dict:
         bind_live_sid(sid, uid)
         log_ai_call("asr", "实时识别建连", provider="workbuddy",
                     model=model, amount=0, unit="session",
-                    cost=0.0, detail="WorkBuddy 云端实时识别（容器中继代理 WebSocket）")
+                    cost=0.0, detail=("WorkBuddy 云端实时识别（内置 CLI 登录态直连 WebSocket）"
+                                      if internal else "WorkBuddy 云端实时识别（容器中继代理 WebSocket）"))
         return {
             "mode": "workbuddy",
             "url": "api/asr/live",

@@ -182,12 +182,17 @@ def init_db() -> None:
                 in_tokens  INTEGER NOT NULL DEFAULT 0,
                 out_tokens INTEGER NOT NULL DEFAULT 0,
                 cost       REAL NOT NULL DEFAULT 0,
+                credit     REAL NOT NULL DEFAULT 0,
                 detail     TEXT NOT NULL DEFAULT ''
             )
         """)
         conn.execute("CREATE INDEX IF NOT EXISTS idx_ai_ts ON ai_calls(ts)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_ai_kind ON ai_calls(kind, ts)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_ai_meeting ON ai_calls(meeting_id)")
+        # 1.18.0：WorkBuddy 云端返回的本次扣除积分（usage.credit），与人民币费用分列记录
+        _ai_cols = {r[1] for r in conn.execute("PRAGMA table_info(ai_calls)")}
+        if "credit" not in _ai_cols:
+            conn.execute("ALTER TABLE ai_calls ADD COLUMN credit REAL NOT NULL DEFAULT 0")
         # 腾讯会议同步台账：以「纪要 ID + 会议号」为幂等键，避免重复入库；
         # 1.16.5 起按用户隔离（owner_uid），同一场会议不同用户各自入库互不影响。
         conn.execute("""

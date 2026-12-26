@@ -11,7 +11,7 @@ from pathlib import Path
 
 from .aicalls import ai_bind, log_ai_call
 from .cloud import renumber_speakers, transcribe_inline, wb_llm_token
-from .config import CFG, TC_INLINE_MAX_BYTES, TC_SEGMENT_SECONDS, UPLOAD_DIR, rt_enabled
+from .config import CFG, TC_INLINE_MAX_BYTES, TC_SEGMENT_SECONDS, UPLOAD_DIR, rt_enabled, wb_mode
 from .db import db_connect
 from .local_ai import (
     _LOCAL_DIAR_STATE,
@@ -25,7 +25,7 @@ from .local_ai import (
 from .media import audio_levels, audio_seconds, find_ffmpeg, is_silent, level_text
 from .qwen import qwen_api_key, qwen_base_url, qwen_diarize_enabled, transcribe_qwen
 from .voiceprint import auto_identify_speakers, group_id_for_user, record_vp_matches
-from .wb import summarize_transcript, transcribe_workbuddy, wb_asr_status
+from .wb import summarize_transcript, transcribe_workbuddy, wb_asr_status, workbuddy_separates_speakers
 
 
 def rt_ready() -> tuple:
@@ -44,6 +44,9 @@ def rt_ready() -> tuple:
             return False, "Qwen 接口地址无效"
         return True, ""
     if asr_provider("rt") == "workbuddy":
+        if wb_mode() == "internal":
+            from . import wb_internal
+            return wb_internal.ready_for_asr()
         if not wb_llm_token():
             return False, "未配置 WorkBuddy 中继令牌（参数配置 → AI 纪要）"
         st = wb_asr_status()
@@ -167,10 +170,11 @@ def process_meeting(meeting_id: str, audio_path: Path) -> None:
         auto: dict = {}
         vp_debug: dict = {}
         off_provider = asr_provider("off")
-        if off_provider == "workbuddy":
-            # 1.14.5：WorkBuddy 整段识别只返回纯文本（无时间轴、无说话人分离），
+        if off_provider == "workbuddy" and not workbuddy_separates_speakers():
+            # 1.14.5：外部中继的 WorkBuddy 整段识别只返回纯文本（无时间轴、无说话人分离），
             # 逐字稿里没有 spk 分段，提取不出各说话人的声音片段 → 跳过自动认人，
             # 并在界面上说明（仍可手动重新识别声纹）。
+            # 1.18.0：内置 CLI 走 wb-asr 异步任务，逐句带时间轴与说话人分离，可正常自动认人。
             vp_debug = {
                 "provider": vp_provider(),
                 "group": group_id_for_user(owner_uid),
@@ -178,6 +182,9 @@ def process_meeting(meeting_id: str, audio_path: Path) -> None:
                 "skip": "WorkBuddy 整段识别不做说话人分离（纯文本、无时间轴），本次未自动认人",
             }
             print(f"[voiceprint] {meeting_id} 跳过：整段识别来源为 WorkBuddy，无说话人分离", flush=True)
+        elif off_provider == "workbuddy":
+            # 内置 WorkBuddy CLI：逐字稿带 [起,止,spk:N]，与腾讯云一样直接自动认人
+            auto, vp_debug = auto_identify_speakers(meeting_id, audio_path, owner_uid, transcript)
         elif off_provider in ("local", "qwen"):
             # 1.11.7：按「分离是否成功」决定要不要认人，而不是看逐字稿里有几个 spk。
             # 分离成功时哪怕只有 1 个说话人（单人会议/自己试音）也照常比对；

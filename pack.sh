@@ -26,7 +26,7 @@ rsync -a \
   --exclude '__pycache__' --exclude '*.pyc'
 
 chmod +x "$STAGE/cmd/"* "$STAGE/app/bin/server.py" "$STAGE/app/bin/ffmpeg" \
-  "$STAGE/app/bin/tmeet" 2>/dev/null || true
+  "$STAGE/app/bin/tmeet" "$STAGE/app/bin/wb-cli/bin/codebuddy" 2>/dev/null || true
 
 cd "$STAGE"
 "$FNPACK" build

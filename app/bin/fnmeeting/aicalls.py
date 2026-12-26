@@ -75,7 +75,12 @@ def log_ai_call(kind: str, action: str, *, model: str = "", provider: str = "",
                 meeting_id: str = "", ok: bool = True, ms: float = 0,
                 amount: float = 0.0, unit: str = "", in_tokens: int = 0,
                 out_tokens: int = 0, cost: float | None = None,
-                detail: str = "") -> None:
+                credit: float = 0.0, detail: str = "") -> None:
+    """写一条 AI 调用流水。
+
+    `cost` 是折算的人民币参考费用；`credit` 是 WorkBuddy 云端直接返回的积分消耗
+    （如整段识别的 `usage.credit`），两者分开记，不互相折算。
+    """
     try:
         mid, owner, title = _ai_context(meeting_id)
         if cost is None:
@@ -83,12 +88,12 @@ def log_ai_call(kind: str, action: str, *, model: str = "", provider: str = "",
         with db_connect() as conn:
             conn.execute(
                 "INSERT INTO ai_calls (ts, kind, action, provider, model, meeting_id, title,"
-                " owner_uid, ok, ms, amount, unit, in_tokens, out_tokens, cost, detail)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                " owner_uid, ok, ms, amount, unit, in_tokens, out_tokens, cost, credit, detail)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (int(time.time()), kind, action[:40], provider, model[:60], mid, title[:120],
                  owner, 1 if ok else 0, int(ms),
                  0.0 if amount is None else round(float(amount), 3), unit,
                  int(in_tokens or 0), int(out_tokens or 0),
-                 round(float(cost), 6), (detail or "")[:300]))
+                 round(float(cost), 6), round(float(credit or 0.0), 4), (detail or "")[:300]))
     except Exception as e:  # noqa: BLE001  记账失败不能影响主流程
         print(f"[ai-log] skip {kind}/{action}: {e}", flush=True)

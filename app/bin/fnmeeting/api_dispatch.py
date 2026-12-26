@@ -9,13 +9,29 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 
 from .cloud import wb_llm_check
-from .config import CFG, GATEWAY_PREFIX, VERSION, rt_enabled
-from .local_ai import asr_provider, local_asr_health, local_asr_model, local_sv_health, vp_provider, vp_threshold
+from .config import CFG, GATEWAY_PREFIX, VERSION, rt_enabled, wb_mode
+from .local_ai import (
+    asr_provider,
+    local_asr_health,
+    local_asr_model,
+    local_sv_health,
+    vp_local_like,
+    vp_provider,
+    vp_threshold,
+)
 from .processing import rt_ready
 from .qwen import qwen_check, qwen_model, remember_qwen_sid
 from .rt import gen_rt_ticket, remember_rt_provider
 from .voiceprint import vp_health_async
-from .wb import WB_ASR_MODEL, wb_asr_check, wb_credits_query, wb_login_desktop_restart, wb_login_poll, wb_login_start
+from .wb import (
+    WB_ASR_MODEL,
+    wb_asr_check,
+    wb_credits_query,
+    wb_login_desktop_restart,
+    wb_login_poll,
+    wb_login_start,
+    workbuddy_separates_speakers,
+)
 
 MEETING_RE = re.compile(r"/api/meetings/([0-9a-f\-]{36})")
 MEETING_ACTION_RE = re.compile(r"/api/meetings/([0-9a-f\-]{36})/(update|resummarize|chunk|finish|live|vp-retry|merge-speakers|ai-edit)")
@@ -37,7 +53,7 @@ class DispatchMixin:
         rt_ok, rt_why = rt_ready()
         vp_ready = None
         vp_err = ""
-        if provider == "local":
+        if vp_local_like(provider):
             h = local_sv_health()
             vp_ok = bool(h.get("ok"))
             vp_ready = vp_ok
@@ -56,6 +72,8 @@ class DispatchMixin:
             "rt_why": rt_why,
             "rt_provider": asr_provider("rt"),
             "off_provider": asr_provider("off"),
+            "wb_mode": wb_mode(),
+            "wb_sep": workbuddy_separates_speakers(),
             "voiceprint": vp_ok,
             "voiceprint_ready": vp_ready,
             "voiceprint_error": vp_err,
@@ -115,12 +133,30 @@ class DispatchMixin:
             return None
         return self._send_json(wb_credits_query())
 
+    def _wb_notice(self):
+        """内置 WorkBuddy 未登录提示（首页 / 参数配置页顶部）：只读，未登录也返回（仅布尔与文案，不含凭据）。"""
+        try:
+            from .wb_internal import wb_notice
+            return self._send_json(wb_notice())
+        except Exception as e:  # noqa: BLE001
+            return self._send_json({"show": False, "error": str(e)})
+
     def _wb_login_start(self):
         """发起 WorkBuddy 登录（仅管理员）：返回网页登录地址。"""
         if not self._require_admin():
             return None
         try:
             return self._send_json(wb_login_start())
+        except Exception as e:  # noqa: BLE001
+            return self._send_json({"detail": str(e)}, 502)
+
+    def _wb_login_status(self):
+        """确认内置 CLI 登录状态（仅管理员）：只读登录态与已有网关状态，不拉起子进程。"""
+        if not self._require_admin():
+            return None
+        try:
+            from . import wb_internal
+            return self._send_json(wb_internal.status(start=False))
         except Exception as e:  # noqa: BLE001
             return self._send_json({"detail": str(e)}, 502)
 
@@ -132,6 +168,44 @@ class DispatchMixin:
             return self._send_json(wb_login_poll((query or {}).get("state", [""])[0]))
         except Exception as e:  # noqa: BLE001
             return self._send_json({"detail": str(e)}, 502)
+
+    def _wb_logout(self):
+        """退出 WorkBuddy（仅管理员）：内置 CLI 模式清理登录态，外部模式无此操作。"""
+        if not self._require_admin():
+            return None
+        if wb_mode() != "internal":
+            return self._send_json({"detail": "外部中继模式请在中继侧管理登录态"}, 400)
+        from .wb_internal import auth
+        try:
+            return self._send_json(auth.logout())
+        except Exception as e:  # noqa: BLE001
+            return self._send_json({"detail": str(e)}, 502)
+
+    def _wb_rewards_status(self):
+        """每日积分任务状态（仅管理员）：只读，不触发签到/派猫请求。"""
+        if not self._require_admin():
+            return None
+        try:
+            from .wb_internal import rewards
+            return self._send_json(rewards.status())
+        except Exception as e:  # noqa: BLE001
+            return self._send_json({"detail": str(e)}, 502)
+
+    def _wb_rewards_run(self):
+        """立即执行一次每日积分任务（仅管理员）：body 可选 {"tasks":["checkin","travel"]}。"""
+        if not self._require_admin():
+            return None
+        try:
+            import json
+            raw = self._read_body()
+            payload = json.loads(raw or b"{}")
+            if not isinstance(payload, dict):
+                payload = {}
+            tasks = payload.get("tasks")
+            from .wb_internal import rewards
+            return self._send_json(rewards.run(tasks))
+        except Exception as e:  # noqa: BLE001
+            return self._send_json({"ok": False, "error": str(e)}, 502)
 
     def _wb_login_desktop_restart(self):
         ident = self._require_admin()
@@ -160,7 +234,10 @@ class DispatchMixin:
         "/api/llm/wb/check": "_llm_wb_check",         # admin
         "/api/asr/wb/check": "_asr_wb_check",         # admin
         "/api/asr/wb/credits": "_wb_credits",         # admin
+        "/api/wb/login/status": "_wb_login_status",  # admin
         "/api/wb/login/poll": "_wb_login_poll",      # admin
+        "/api/wb/rewards/status": "_wb_rewards_status",  # admin
+        "/api/wb/notice": "_wb_notice",
         "/api/config": "_get_config",
         "/admin": "_serve_admin_page",
         "/admin/": "_serve_admin_page",
@@ -200,6 +277,8 @@ class DispatchMixin:
         "/api/tmeet/logout": "_tmeet_logout",
         "/api/wb/login/start": "_wb_login_start",            # admin
         "/api/wb/login/desktop-restart": "_wb_login_desktop_restart",  # admin
+        "/api/wb/logout": "_wb_logout",                      # admin
+        "/api/wb/rewards/run": "_wb_rewards_run",            # admin
     }
 
     # POST /api/meetings/{id}/{action} -> 处理方法名

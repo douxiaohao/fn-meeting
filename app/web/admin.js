@@ -359,7 +359,12 @@ $('modal').addEventListener('click', (ev) => {
 });
 document.addEventListener('keydown', (ev) => {
   if (ev.key !== 'Escape') return;
-  // 积分记录弹窗是独立浮层，Esc 先关它
+  // 独立浮层（积分记录 / 积分任务记录 / 追溯）先关，再关主弹窗
+  const rw = $('rewardsModal');
+  if (rw && !rw.classList.contains('hidden')) {
+    rw.classList.add('hidden');
+    return;
+  }
   const cr = $('creditsModal');
   if (cr && !cr.classList.contains('hidden')) {
     cr.classList.add('hidden');
@@ -425,8 +430,9 @@ let cfgSec = 'rt';      // 当前配置分区
 const CFG_PROV = {
   tencent: { name: '腾讯云', en: 'TRTC 录音识别', icon: 'prov-tencent.png', feat: '最稳 · 按量付费' },
   local: { name: '本地模型', en: 'sherpa-onnx · 飞牛 NAS', icon: 'fnos-icon.png', feat: '自有算力 · 不计费' },
+  builtin: { name: '内置模型', en: 'wespeaker · 随应用打包', icon: 'fnos-icon.png', feat: 'wespeaker · 免安装 · 数据存本地' },
   qwen: { name: 'Qwen', en: '阿里云百炼', icon: 'prov-qwen.png', feat: '高准确率 · 按 token' },
-  workbuddy: { name: 'WorkBuddy', en: 'NAS 客户端中继', icon: 'workbuddy-icon.png', feat: '免密钥 · 无说话人分离' },
+  workbuddy: { name: 'WorkBuddy', en: '内置 CLI', icon: 'workbuddy-icon.png', feat: '内置 CLI · 免密钥' },
   api: { name: '云端 API', en: 'OpenAI 兼容', icon: 'prov-deepseek.png', feat: 'DeepSeek / 百炼 / 任意兼容端点' },
 };
 
@@ -437,26 +443,32 @@ function cfgChainHTML(c) {
   const rtOn = c.rt_enabled !== false;
   const rt = asr(c.rt_provider);
   const off = asr(c.off_provider);
-  const vp = c.vp_provider === 'local' ? 'local' : 'tencent';
+  const vp = c.vp_provider === 'builtin' ? 'builtin'
+    : (c.vp_provider === 'local' ? 'local' : 'tencent');
   const llm = c.llm_provider === 'workbuddy' ? 'workbuddy' : 'api';
+  const wbInt = (c.wb_mode || 'internal') === 'internal';   // 内置 CLI：整段带说话人分离
+  const wbSep = wbInt;
   const rtModel = rt === 'local' ? '本地 paraformer'
     : (rt === 'qwen' ? ('Qwen ' + (c.qwen_model_rt || 'qwen-audio-3.1-asr-flash-streaming'))
-      : (rt === 'workbuddy' ? 'WorkBuddy cloud-asr-3' : '腾讯云 bigmodel'));
+      : (rt === 'workbuddy' ? ('WorkBuddy cloud-asr-3' + (wbInt ? '（内置 CLI）' : '')) : '腾讯云 bigmodel'));
   const offModel = off === 'local' ? '本地 paraformer'
     : (off === 'qwen' ? ('Qwen ' + (c.qwen_model_off || 'qwen-audio-3.1-asr-flash-filetrans'))
-      : (off === 'workbuddy' ? 'WorkBuddy cloud-asr-3' : '腾讯云 bigmodel'));
+      : (off === 'workbuddy' ? ('WorkBuddy ' + (wbInt ? 'wb-asr（内置 CLI · 带分人）' : 'cloud-asr-3'))
+        : '腾讯云 bigmodel'));
   const prov = (key) => CFG_PROV[key] || { name: key, icon: '' };
+  const vpTip = vp === 'builtin' ? '内置声纹 wespeaker'
+    : (vp === 'local' ? ('本地声纹 ' + (c.vp_local_model || 'wespeaker')) : '腾讯云声纹');
   const rows = [
     rtOn
       ? { k: '实时', icon: prov(rt).icon, name: prov(rt).name, tip: rtModel }
       : { k: '实时', off: true, name: '已关闭', tip: '实时上屏已关闭，录音结束后只做整段识别' },
     { k: '整段', icon: prov(off).icon, name: prov(off).name, tip: offModel },
-    off === 'workbuddy'
-      ? { k: '声纹', warn: true, name: '已停用', tip: '整段识别为 WorkBuddy（纯文本），声纹自动认人不可用' }
-      : { k: '声纹', icon: prov(vp).icon, name: prov(vp).name,
-        tip: vp === 'local' ? ('本地声纹 ' + (c.vp_local_model || 'wespeaker')) : '腾讯云声纹' },
+    off === 'workbuddy' && !wbSep
+      ? { k: '声纹', warn: true, name: '已停用', tip: '外部中继的 WorkBuddy 整段为纯文本，声纹自动认人不可用' }
+      : { k: '声纹', icon: prov(vp).icon, name: prov(vp).name, tip: vpTip },
     llm === 'workbuddy'
-      ? { k: '纪要', icon: prov('workbuddy').icon, name: 'WorkBuddy', tip: c.wb_llm_model || 'deepseek-v4.1-flash' }
+      ? { k: '纪要', icon: prov('workbuddy').icon, name: 'WorkBuddy',
+        tip: (c.wb_llm_model || 'deepseek-v4.1-flash') + (wbInt ? ' · 内置 CLI' : '') }
       : { k: '纪要', icon: prov('api').icon, name: '云端 API', tip: c.llm_model || '未配置' },
   ];
   return rows.map((r) => `<div class="cfg-chain-row${r.off ? ' off' : ''}" title="${esc(r.tip || '')}">`
@@ -511,16 +523,20 @@ function cfgProviders() {
     : (v === 'qwen' ? 'qwen' : (v === 'workbuddy' ? 'workbuddy' : 'tencent')));
   const rt = asr($('cRtProvider').value);
   const off = asr($('cOffProvider').value);
-  const vp = $('cVpProvider').value === 'local' ? 'local' : 'tencent';
+  const vpRaw = $('cVpProvider').value;
+  const vp = vpRaw === 'builtin' ? 'builtin' : (vpRaw === 'local' ? 'local' : 'tencent');
   const qwRt = rtOn && rt === 'qwen';
   const qwOff = off === 'qwen';
   const wbRt = rtOn && rt === 'workbuddy';
   const wbOff = off === 'workbuddy';
   const llm = $('cLlmProvider').value === 'workbuddy' ? 'workbuddy' : 'api';
+  // WorkBuddy 取用方式：internal=内置 CLI（整段带说话人分离），external=外部中继（整段纯文本）
+  const wbMode = $('cWbMode').value === 'external' ? 'external' : 'internal';
+  const wbInt = wbMode === 'internal';
   return { rtOn, rt, off, tcRt: rtOn && rt === 'tencent', tcOff: off === 'tencent',
     loRt: rtOn && rt === 'local', loOff: off === 'local',
-    qwRt, qwOff, qw: qwRt || qwOff, wbRt, wbOff,
-    vp, vpTc: vp === 'tencent', vpLo: vp === 'local',
+    qwRt, qwOff, qw: qwRt || qwOff, wbRt, wbOff, wbMode, wbInt, wbExt: !wbInt, wbSep: wbInt,
+    vp, vpTc: vp === 'tencent', vpLo: vp === 'local', vpBi: vp === 'builtin',
     llm, llmApi: llm === 'api', llmWb: llm === 'workbuddy',
     wb: llm === 'workbuddy' || wbRt || wbOff };
 }
@@ -533,12 +549,60 @@ function cfgLockReadonly() {
   tab.querySelectorAll('.cfg-panel input, .cfg-panel select, .cfg-panel textarea').forEach((el) => {
     el.disabled = true;
   });
-  tab.querySelectorAll('.cfg-panel .prov-grid .prov').forEach((b) => { b.disabled = true; });
-  ['checkVpLocal', 'checkLocal', 'checkQwen', 'checkWbLlm', 'checkWbCredits',
+  tab.querySelectorAll('.cfg-panel .prov-grid .prov, .cfg-panel .wb-mode-seg button').forEach((b) => {
+    b.disabled = true;
+  });
+  ['checkVpLocal', 'checkVpBuiltin', 'checkLocal', 'checkQwen', 'checkWbLlm', 'checkWbCredits',
+    'wbIntLogin', 'wbIntLogout', 'wbIntCopy', 'wbRewardsRunPrimary', 'wbRewardsRunClaim',
     'reloadCfg', 'saveCfg'].forEach((id) => {
     const el = $(id);
     if (el) el.classList.add('hidden');
   });
+}
+
+/* WorkBuddy 方式切换后同步各处文案：模型名、卡片副标题、纪要提示、令牌提示 */
+function wbModeTexts(p) {
+  const intl = p.wbInt;
+  const setTxt = (id, t) => { const el = $(id); if (el) el.textContent = t; };
+  const setVal = (id, t) => { const el = $(id); if (el) el.value = t; };
+  setVal('cWbRtModel', 'cloud-asr-3（固定）');
+  setTxt('hWbRtModel', intl ? '内置 CLI 经网关直连云端（cloud-asr-3 流式）' : '容器内直连云端，不另配密钥');
+  setVal('cWbOffModel', intl ? 'wb-asr（固定）' : 'cloud-asr-3（固定）');
+  setTxt('hWbOffModel', intl ? '内置 CLI 整段识别：输出带时间戳与说话人（spk），可自动认人'
+    : '输入 16k WAV 每段 ≤ 80 秒（自动切片）');
+  setTxt('hWbLlmHint', intl
+    ? '内置 CLI 用网关的纪要模型生成；实时上屏 cloud-asr-3、整段识别 wb-asr 都带说话人分离'
+    : '实时上屏与整段识别用同一中继的 cloud-asr-3（容器内直连云端，不另配密钥）；整段识别无说话人分离');
+  const feat = (cap, txt) => {
+    const el = document.querySelector('#tab-config .prov-grid[data-cap="' + cap + '"] .prov[data-p="workbuddy"] .feat');
+    if (el) el.textContent = txt;
+  };
+  feat('rt', intl ? '内置 CLI · 带说话人分离' : '免密钥 · 无说话人分离');
+  feat('off', intl ? '内置 CLI · 带说话人分离' : '免密钥 · 无说话人分离');
+  feat('llm', intl ? '内置 CLI · 免密钥' : 'NAS 客户端中继 · 免密钥');
+  // 分段按钮选中态
+  document.querySelectorAll('#tab-config .wb-mode-seg button').forEach((b) => {
+    b.classList.toggle('on', b.dataset.wbm === p.wbMode);
+  });
+  // 外部中继字段（地址/令牌）与内置 CLI 登录块互斥显示
+  document.querySelectorAll('#tab-config .cfg-field[data-need="wb_ext"]').forEach((f) => {
+    f.classList.toggle('hidden', intl);
+  });
+  const intBox = $('boxWbInt');
+  if (intBox) intBox.classList.toggle('hidden', !intl);
+  if (!intl) {
+    const auth = $('wbIntAuth');
+    if (auth) auth.classList.add('hidden');
+    wbIntStopPolling();
+  }
+  // 中继令牌提示：内部模式不用令牌
+  const tail = (CFG_SAVED && CFG_SAVED.wb_llm_token_tail) || '';
+  if (intl) {
+    setHint('hWbLlmToken', '内置 CLI 不需要中继地址与令牌', '');
+  } else {
+    setHint('hWbLlmToken', tail ? `已配置（尾号 ${tail}），留空不修改` : '未配置：WorkBuddy 通道不可用',
+      tail ? 'ok' : 'warn');
+  }
 }
 
 function cfgRefresh() {
@@ -547,8 +611,8 @@ function cfgRefresh() {
   const lo = p.loRt || p.loOff;
   // WorkBuddy 中继同时服务「纪要 / 实时识别 / 整段识别」，任一在用都可编辑
   const need = { tc: tc, rt: p.tcRt, off: p.tcOff, lo: lo, lo_off: p.loOff,
-    qw: p.qw, qw_rt: p.qwRt, qw_off: p.qwOff, vp_tc: p.vpTc, vp_lo: p.vpLo,
-    llm_api: p.llmApi, llm_wb: p.wb };
+    qw: p.qw, qw_rt: p.qwRt, qw_off: p.qwOff, vp_tc: p.vpTc, vp_lo: p.vpLo, vp_bi: p.vpBi,
+    llm_api: p.llmApi, llm_wb: p.wb, wb_ext: p.wb && p.wbExt, wb_int: p.wb && p.wbInt };
 
   // 字段级：data-need 声明这一项归谁用（tc 凭证/语言、rt 实时引擎、off 整段引擎、lo 本地、lo_off 本地说话人分离、qw Qwen）
   const tab = $('tab-config');
@@ -562,8 +626,9 @@ function cfgRefresh() {
     });
   }
 
-  // 整段识别走 WorkBuddy：无说话人分离 → 声纹认人分区整体置灰（配置保留，切回自动恢复）
-  const vpBlocked = p.off === 'workbuddy';
+  // 整段识别走外部中继 WorkBuddy：无说话人分离 → 声纹认人分区整体置灰（配置保留，切回自动恢复）；
+  // 内置 CLI 的整段 wb-asr 带说话人分离，不置灰
+  const vpBlocked = p.off === 'workbuddy' && !p.wbSep;
   const vpCard = $('cardVp');
   if (vpCard) {
     vpCard.classList.toggle('cfg-blocked', vpBlocked);
@@ -600,7 +665,16 @@ function cfgRefresh() {
       blk.classList.toggle('hidden', blk.dataset.prov !== prov);
     });
     const head = panel.querySelector('.cfg-params-head[data-head="' + cap + '"]');
-    if (head) head.innerHTML = cfgParamsHTML(cap, prov);
+    if (head) {
+      // WorkBuddy 已固定内置 CLI（无外部中继可选），不再显示「WorkBuddy · 内置 CLI · 当前选用」这一行
+      if (prov === 'workbuddy') {
+        head.innerHTML = '';
+        head.style.display = 'none';
+      } else {
+        head.style.display = '';
+        head.innerHTML = cfgParamsHTML(cap, prov);
+      }
+    }
   });
 
   // 实时开关状态徽标
@@ -611,6 +685,8 @@ function cfgRefresh() {
 
   // 把共用参数块搬进当前分区的当前来源面板
   cfgPlaceShared();
+  // WorkBuddy「外部中继 / 内置 CLI」切换后的模型名、提示与卡片副标题
+  wbModeTexts(p);
 
   // 左侧「配置分区」每项后面的当前选择（图标 + 名称，跟随本页表单里的选择）
   const navSet = (id, provKey, text) => {
@@ -631,7 +707,7 @@ function cfgRefresh() {
   const show = (id, on) => { const el = $(id); if (el) el.style.display = on ? 'flex' : 'none'; };
   show('cfgAlertSep', p.off === 'local');
   show('cfgAlertSepQwen', p.off === 'qwen');
-  show('cfgAlertWbOff', p.off === 'workbuddy');
+  show('cfgAlertWbOff', p.off === 'workbuddy' && !p.wbSep);
 
   // 费用按 1 小时会议粗算，只做「这么改值不值」的参考
   const perHour = parseFloat($('cPriceAsr').value) || 1.5;
@@ -667,6 +743,18 @@ function cfgMarkDirty() {
   tab.addEventListener('click', (e) => {
     const nav = e.target.closest('.cfg-nav-item');
     if (nav && nav.dataset.sec) { cfgSwitchSec(nav.dataset.sec); return; }
+    const wbBtn = e.target.closest('.wb-mode-seg button');
+    if (wbBtn && !wbBtn.disabled) {
+      const mode = wbBtn.dataset.wbm === 'internal' ? 'internal' : 'external';
+      if ($('cWbMode').value !== mode) {
+        $('cWbMode').value = mode;
+        cfgMarkDirty();
+        cfgRefresh();
+      }
+      // 每次点「内置 CLI」都重新确认登录状态（已登录显示昵称与「切换登录」，未登录提示扫码）
+      if (mode === 'internal') wbIntRefreshStatus(false);
+      return;
+    }
     const b = e.target.closest('.prov-grid .prov');
     if (b && !b.disabled && b.dataset.p) {
       const grid = b.closest('.prov-grid');
@@ -683,6 +771,7 @@ function cfgMarkDirty() {
     if (t.id === 'cPriceAsr') cfgRefresh();
     if (t.id === 'cThr') $('thrVal').textContent = $('cThr').value;
     if (t.id === 'cVpThr') $('vpThrVal').textContent = (Number($('cVpThr').value) / 100).toFixed(2);
+    if (t.id === 'cVpThrB') $('vpThrValB').textContent = (Number($('cVpThrB').value) / 100).toFixed(2);
   });
   tab.addEventListener('change', (e) => {
     const t = e.target;
@@ -750,8 +839,10 @@ async function loadCfg() {
     : (c.threshold || 70)));
   $('thrVal').textContent = $('cThr').value;
 
-  // 声纹来源与本地声纹参数
-  $('cVpProvider').value = c.vp_provider === 'local' ? 'local' : 'tencent';
+  // 声纹来源与本地声纹参数（tencent / local / builtin 内置模型）
+  const vpProv = c.vp_provider === 'builtin' ? 'builtin'
+    : (c.vp_provider === 'local' ? 'local' : 'tencent');
+  $('cVpProvider').value = vpProv;
   const vpModel = c.vp_local_model || 'wespeaker';
   if (![...$('cVpLocalModel').options].some((o) => o.value === vpModel)) {
     const o = document.createElement('option');
@@ -762,7 +853,10 @@ async function loadCfg() {
   const vpThr = Math.round(c.vp_local_threshold != null ? c.vp_local_threshold : 55);
   $('cVpThr').value = String(vpThr);
   $('vpThrVal').textContent = (vpThr / 100).toFixed(2);
+  $('cVpThrB').value = String(vpThr);
+  $('vpThrValB').textContent = (vpThr / 100).toFixed(2);
   showVpLocalHealth(c.vp_local_health);
+  showVpBuiltinHealth(c.vp_local_health);
 
   $('cLlmProvider').value = c.llm_provider === 'workbuddy' ? 'workbuddy' : 'api';
   $('cLlmUrl').value = c.llm_base_url || '';
@@ -773,9 +867,15 @@ async function loadCfg() {
   $('cWbLlmUrl').value = c.wb_llm_base_url || 'http://127.0.0.1:23882';
   $('cWbLlmModel').value = c.wb_llm_model || 'deepseek-v4.1-flash';
   $('cWbLlmToken').value = '';
-  setHint('hWbLlmToken', c.wb_llm_configured
-    ? `已配置（尾号 ${c.wb_llm_token_tail || '****'}），留空不修改`
-    : '未配置：WorkBuddy 通道不可用', c.wb_llm_configured ? 'ok' : 'warn');
+  // 界面固定使用内置 CLI（不再提供「外部中继」选择）；新装与保存统一写 WB_MODE=internal
+  $('cWbMode').value = 'internal';
+  if (c.wb_mode !== 'internal') c.wb_mode = 'internal';
+  // 内置 CLI 登录态：状态文案 + 扫码区复位（令牌提示由 cfgRefresh → wbModeTexts 按方式生成）
+  wbIntStopPolling();
+  if ($('wbIntAuth')) $('wbIntAuth').classList.add('hidden');
+  wbIntRenderStatus(c.wb_internal);
+  wbRewardsRefresh();
+  wbNoticeRefresh();
 
   const pr = c.ai_price || {};
   $('cPriceAsr').value = pr.asr_hour != null ? pr.asr_hour : '';
@@ -790,10 +890,7 @@ async function loadCfg() {
   CFG_SAVED = c;
   cfgDirty = false;
   $('cfgMsg').classList.remove('dirty');
-  $('cfgMsg').textContent = c.admin
-    ? (c.override_keys && c.override_keys.length
-      ? `已在页面覆盖：${c.override_keys.join('、')}` : '当前使用安装向导的配置')
-    : '只读视图：参数配置由管理员维护';
+  $('cfgMsg').textContent = c.admin ? '' : '只读视图：参数配置由管理员维护';
   cfgRenderChain();
   cfgRefresh();
 }
@@ -816,40 +913,47 @@ function showLocalHealth(h) {
   el.style.color = 'var(--muted)';
 }
 
-/* 本地声纹服务状态：把 /api/sv/models 的探测结果写成一行提示 */
-function showVpLocalHealth(h) {
-  const el = $('hVpLocal');
+/* 声纹服务状态：把 /api/sv/models 的探测结果写成一行提示（本地 speech-lab / 内置模型共用） */
+function showVpHealthInto(elId, h, builtin) {
+  const el = $(elId);
   if (!el) return;
   if (!h || h.ok === null || h.ok === undefined) {
-    el.textContent = '还没探测过，点「检测本地声纹服务」试试';
+    el.textContent = builtin ? '还没探测过，点「检测内置声纹模型」试试' : '还没探测过，点「检测本地声纹服务」试试';
     el.style.color = '';
     return;
   }
   if (!h.ok) {
-    el.textContent = `不可用：${h.error || ('连不上 ' + (h.url || ''))}`;
+    el.textContent = `不可用：${h.error || (builtin ? '内置声纹引擎未启动' : ('连不上 ' + (h.url || '')))}`;
     el.style.color = 'var(--danger, #c33)';
     return;
   }
   const n = (h.models || []).length;
-  el.textContent = `可用：${h.model}（已部署 ${n} 个声纹模型）`;
+  el.textContent = builtin
+    ? `可用：${h.model}（内置 wespeaker，已部署 ${n} 个模型）`
+    : `可用：${h.model}（已部署 ${n} 个声纹模型）`;
   el.style.color = 'var(--ok, #1d9b6c)';
 }
 
-$('checkVpLocal').onclick = async () => {
-  const btn = $('checkVpLocal');
-  const el = $('hVpLocal');
+function showVpLocalHealth(h) { showVpHealthInto('hVpLocal', h, false); }
+function showVpBuiltinHealth(h) { showVpHealthInto('hVpBuiltin', h, true); }
+
+/* 点「检测本地声纹服务 / 检测内置声纹模型」：带 provider 参数，哪怕还没保存也按所点的来源探测 */
+async function vpProbeClick(btnId, hintId, provider) {
+  const btn = $(btnId);
+  const el = $(hintId);
+  if (!btn || !el) return;
+  const builtin = provider === 'builtin';
   btn.disabled = true;
   el.textContent = '检测中…';
   el.style.color = '';
   try {
-    // 带上 provider=local：就算还没点保存，也直接探本地声纹服务
-    const r = await api('api/admin/vp-probe?provider=local', { method: 'POST' });
+    const r = await api('api/admin/vp-probe?provider=' + provider, { method: 'POST' });
     if (r.ok) {
-      el.textContent = `本地声纹可用：${r.model}（${r.dim} 维）· 单段约 ${r.ms} ms`
+      el.textContent = `${builtin ? '内置声纹' : '本地声纹'}可用：${r.model}（${r.dim} 维）· 单段约 ${r.ms} ms`
         + ` · 本地库 ${r.people || 0} 人 / ${r.templates || 0} 份模版`;
       el.style.color = 'var(--ok, #1d9b6c)';
     } else {
-      el.textContent = '检测失败：' + (r.error || '本地声纹服务不可用');
+      el.textContent = '检测失败：' + (r.error || (builtin ? '内置声纹引擎不可用' : '本地声纹服务不可用'));
       el.style.color = 'var(--danger, #c33)';
     }
   } catch (e) {
@@ -858,7 +962,10 @@ $('checkVpLocal').onclick = async () => {
   } finally {
     btn.disabled = false;
   }
-};
+}
+
+if ($('checkVpLocal')) $('checkVpLocal').onclick = () => vpProbeClick('checkVpLocal', 'hVpLocal', 'local');
+if ($('checkVpBuiltin')) $('checkVpBuiltin').onclick = () => vpProbeClick('checkVpBuiltin', 'hVpBuiltin', 'builtin');
 
 $('checkLocal').onclick = async () => {
   const btn = $('checkLocal');
@@ -918,7 +1025,8 @@ $('checkQwen').onclick = async () => {
 $('checkWbLlm').onclick = async () => {
   const btn = $('checkWbLlm');
   const el = $('hWbLlm');
-  if ($('cWbLlmToken').value.trim()) {
+  const wbInt = $('cWbMode').value === 'internal';
+  if (!wbInt && $('cWbLlmToken').value.trim()) {
     el.textContent = '中继令牌还没保存：请先点下方「保存配置」，再点检测';
     el.style.color = 'var(--danger, #c33)';
     return;
@@ -933,7 +1041,7 @@ $('checkWbLlm').onclick = async () => {
         + `${h.asr_token_exp ? ' · 令牌至 ' + h.asr_token_exp.slice(0, 10) : ''}）`
       : '实时语音识别不可用' + (h.asr_error ? '：' + h.asr_error : '');
     if (h.ok) {
-      el.textContent = `WorkBuddy 可用：网关 ${h.gateway || '已连接'}`
+      el.textContent = `WorkBuddy 可用${wbInt ? '（内置 CLI）' : ''}：网关 ${h.gateway || '已连接'}`
         + (h.version ? ` · 客户端 ${h.version}` : '') + ` · 纪要模型 ${h.model}`
         + ` ｜ ${asrTxt}`;
       el.style.color = 'var(--ok, #1d9b6c)';
@@ -954,7 +1062,7 @@ $('checkWbLlm').onclick = async () => {
 $('checkWbCredits').onclick = async () => {
   const btn = $('checkWbCredits');
   const el = $('hWbCredits');
-  if ($('cWbLlmToken').value.trim()) {
+  if ($('cWbMode').value !== 'internal' && $('cWbLlmToken').value.trim()) {
     el.style.display = '';
     el.textContent = '中继令牌还没保存：请先点下方「保存配置」，再查询';
     el.style.color = 'var(--danger, #c33)';
@@ -992,96 +1100,357 @@ $('checkWbCredits').onclick = async () => {
   }
 };
 
-/* 容器内 WorkBuddy 登录：官方浏览器登录 → 中继取回令牌（识别/积分任务即时恢复），
-   并写入桌面端会话文件；AI 纪要用的本地网关要等桌面客户端重启后才带上新会话 */
-let wbAuthTimer = null;
+/* 内置 WorkBuddy CLI 扫码登录：POST api/wb/login/start 取登录地址 → 渲染二维码 → 每 2s 轮询 api/wb/login/poll
+   外部中继方式沿用 NAS 客户端登录态，不在这里登录；这里只服务「内置 CLI」方式 */
+var wbIntTimer = null;
 
-function wbAuthStopPolling() {
-  clearInterval(wbAuthTimer);
-  wbAuthTimer = null;
+function wbIntStopPolling() {
+  if (wbIntTimer) clearInterval(wbIntTimer);
+  wbIntTimer = null;
 }
 
-function wbAuthSetMsg(text, color) {
-  const el = $('wbAuthMsg');
+function wbIntSetMsg(text, color) {
+  const el = $('wbIntMsg');
+  if (!el) return;
   el.textContent = text;
   el.style.color = color || '';
 }
 
-async function wbLoginPoll(state) {
-  clearInterval(wbAuthTimer);
-  wbAuthTimer = setInterval(async () => {
-    let r;
-    try { r = await api('api/wb/login/poll?state=' + encodeURIComponent(state)); } catch (e) { return; }
-    if (r && r.done === false) return;
-    wbAuthStopPolling();
-    if (r && r.ok) {
-      const who = (r.account && (r.account.nickname || '')) || 'WorkBuddy';
-      wbAuthSetMsg(`登录成功：${who}。识别与积分任务已恢复。`, 'var(--ok, #1d9b6c)');
-      $('wbAuth').classList.add('hidden');
-      toast('WorkBuddy 登录成功');
-      $('hWbLogin').textContent = `已登录 ${who}` + (r.expires_at ? ` · 令牌至 ${r.expires_at.slice(0, 10)}` : '');
-      if (r.desktop_restart_needed) {
-        $('hWbLogin').textContent += '。AI 纪要还需点「重启容器内客户端」后恢复';
-      } else if (r.desktop_error) {
-        $('hWbLogin').textContent += `。桌面端会话未写入：${r.desktop_error}`;
-      }
-    } else {
-      wbAuthSetMsg((r && r.error) || '登录未完成，请重新发起', 'var(--danger, #c33)');
+/* 用 qrcode.js（全局 qrcode）把登录地址画成 SVG 二维码；库缺失时只保留链接 */
+function wbIntDrawQr(url) {
+  const box = $('wbIntQr');
+  if (!box) return;
+  box.innerHTML = '';
+  if (typeof qrcode !== 'function') return;
+  try {
+    const qr = qrcode(0, 'M');
+    qr.addData(url);
+    qr.make();
+    box.innerHTML = qr.createSvgTag({ cellSize: 5, margin: 6, scalable: true, alt: 'WorkBuddy 登录二维码' });
+  } catch (e) {
+    box.innerHTML = '';
+  }
+}
+
+/* 把内置 CLI 的登录态渲染到「内置 CLI 登录」区块：
+   已登录 → 标题旁绿标「已登录 · 昵称」，按钮「切换登录」并显示「退出登录」；
+   未登录 → 标题旁橙标「未登录」，提示去扫码，按钮「扫码登录」。wi 来自 api/config 或 api/wb/login/status */
+function wbIntRenderStatus(wi) {
+  const el = $('hWbIntLogin');
+  const login = $('wbIntLogin');
+  const logout = $('wbIntLogout');
+  const who = $('wbIntWho');
+  if (!el) return;
+  wi = wi || {};
+  let ok = false;
+  let text = '';
+  let color = '';
+  if (wi.cli_present === false) {
+    text = '未检测到内置 CLI：安装包内缺少 bin/wb-cli，无法使用内置方式（可切回「外部中继」）';
+    color = 'var(--danger, #c33)';
+  } else if (!wi.node) {
+    text = '未找到 Node.js：请先在应用中心安装 nodejs_v22（内置 CLI 依赖它运行）';
+    color = 'var(--danger, #c33)';
+  } else if (wi.authenticated) {
+    ok = true;
+    const name = wi.nickname || 'WorkBuddy';
+    const tail = wi.uid_tail ? `（${wi.uid_tail}）` : '';
+    const exp = wi.expires_at ? ` · 令牌至 ${String(wi.expires_at).slice(0, 10)}` : '';
+    const stale = wi.expired ? '（已过期，调用时自动刷新）' : '';
+    const gw = wi.gateway_ready ? ' · 网关就绪' : ' · 网关未启动（首次调用时自动拉起）';
+    text = `已登录：${name}${tail}${exp}${stale}${gw}`;
+    color = 'var(--ok, #1d9b6c)';
+  } else {
+    text = '未登录：请点「扫码登录」，用手机 WorkBuddy 扫码或在弹出的链接里登录'
+      + (wi.error ? `（${wi.error}）` : '');
+    color = 'var(--warn, #d97316)';
+  }
+  el.textContent = text;
+  el.style.color = color;
+  // 标题旁的登录态徽标（CLI / Node 缺失时不显示账号状态）
+  if (who) {
+    const usable = wi.cli_present !== false && !!wi.node;
+    who.style.display = usable ? '' : 'none';
+    who.className = 'tagline ' + (ok ? 'ok' : 'warn');
+    who.textContent = ok ? `已登录 · ${wi.nickname || 'WorkBuddy'}` : '未登录';
+  }
+  if (login) {
+    const blocked = wi.cli_present === false || !wi.node;
+    login.disabled = blocked;
+    login.textContent = ok ? '切换登录' : '扫码登录';
+  }
+  if (logout) logout.classList.toggle('hidden', !ok);
+}
+
+/* 内置 WorkBuddy 未登录提示（参数配置页顶部）：用了内置 WorkBuddy 但没登录时显示，
+   点「去扫码登录」跳到当前使用 WorkBuddy 的分区并滚动到登录块 */
+async function wbNoticeRefresh() {
+  const el = $('wbLoginWarn');
+  if (!el) return;
+  let r = null;
+  try { r = await api('api/wb/notice'); } catch (e) { el.classList.add('hidden'); return; }
+  if (!r || !r.show) { el.classList.add('hidden'); return; }
+  const needAction = ['not_logged_in', 'expired'].indexOf(r.reason) >= 0;
+  let msg = r.message || '当前使用内置 WorkBuddy，但内置 CLI 尚未登录。';
+  if (needAction) {
+    msg += st.admin ? '请到下方 WorkBuddy 登录块点「扫码登录」。' : '请联系管理员扫码登录。';
+  } else {
+    msg += st.admin ? '请查看 WorkBuddy 登录块。' : '请联系管理员处理。';
+  }
+  const txt = $('wbLoginWarnText');
+  if (txt) txt.textContent = msg;
+  const go = $('wbLoginWarnGo');
+  if (go) go.classList.toggle('hidden', !st.admin);
+  el.classList.remove('hidden');
+}
+
+if ($('wbLoginWarnGo')) $('wbLoginWarnGo').onclick = () => {
+  const p = (typeof cfgProviders === 'function' && $('cRtProvider')) ? cfgProviders() : null;
+  const sec = p ? (p.wbRt ? 'rt' : (p.wbOff ? 'off' : (p.llmWb ? 'llm' : 'rt'))) : 'rt';
+  if (typeof cfgSwitchSec === 'function') cfgSwitchSec(sec);
+  setTimeout(() => {
+    const target = $('boxWbInt') || $('hWbIntLogin');
+    if (target && target.scrollIntoView) target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }, 60);
+};
+
+/* 内置 CLI 每日积分任务（Buddy 加油站签到 + Buddy 旅行派猫猫）：
+   状态行展示最近一次结果；「签到+派猫」「领奖」按钮手动执行并弹出最近执行记录（含自动任务） */
+function rewardCheckinText(ck) {
+  ck = ck || {};
+  if (ck.status === 'success') return `签到成功 +${ck.credit != null ? ck.credit : '?'} 积分`;
+  if (ck.status === 'already_checked') return '今日已签到';
+  if (ck.status === 'failed') return '签到失败：' + (ck.reason || '未知错误');
+  return '';
+}
+
+function rewardTravelText(tv) {
+  tv = tv || {};
+  if (tv.status === 'claimed') return `派猫领奖 +${tv.reward_credit != null ? tv.reward_credit : '?'} 积分`;
+  if (tv.status === 'departed') {
+    return `已派出猫猫${tv.location ? '（' + tv.location + '）' : ''}（预计 ${tv.arrive_at_local || '稍后'} 到站）`;
+  }
+  if (tv.status === 'traveling') return `派猫进行中（预计 ${tv.arrive_at_local || '稍后'} 到站）`;
+  if (tv.status === 'daily_limit_reached') return '今日派猫次数已完成';
+  if (tv.status === 'failed') return '派猫失败：' + (tv.reason || '未知错误');
+  return '';
+}
+
+function wbRewardsText(r) {
+  if (!r || !r.enabled) return '';
+  const prefix = '每日积分任务（每天 00:10 签到 + 派猫，05:00 补领奖）：';
+  if (!r.authenticated) return prefix + '登录内置 CLI 后自动运行';
+  const last = r.last || null;
+  if (!last) return prefix + '已启用，等待本轮自动运行';
+  const parts = [rewardCheckinText(last.checkin), rewardTravelText(last.travel)].filter(Boolean);
+  if (last.error && !parts.some((t) => t.indexOf('失败') >= 0)) parts.push(String(last.error));
+  if (!parts.length) return prefix + '已启用，等待本轮自动运行';
+  const tag = last.trigger === 'auto' ? '自动' : '手动';
+  return prefix + `最近一次（${tag} ${last.at || ''}）：` + parts.join(' · ');
+}
+
+async function wbRewardsRefresh() {
+  const el = $('hWbRewards');
+  if (!el || !st.admin) return;
+  try {
+    const r = await api('api/wb/rewards/status');
+    if (!r || !r.enabled) { el.style.display = 'none'; return; }
+    el.style.display = '';
+    el.textContent = wbRewardsText(r);
+    const last = r.last || {};
+    const bad = last.ok === false;
+    el.style.color = bad ? 'var(--warn, #c77700)' : 'var(--muted)';
+  } catch (e) {
+    el.style.display = 'none';
+  }
+}
+
+/* 积分任务执行记录（最新在前，自动/手动都列出）：与积分查询记录弹窗同款样式 */
+function renderRewardsHistory(list) {
+  const box = $('rwBody');
+  if (!box) return;
+  const items = Array.isArray(list) ? list : [];
+  if (!items.length) {
+    box.innerHTML = '<div class="cr-empty">还没有执行记录</div>';
+    return;
+  }
+  box.innerHTML = items.map((r) => {
+    const at = esc(r.at || '—');
+    const auto = r.trigger === 'auto';
+    const lines = [rewardCheckinText(r.checkin), rewardTravelText(r.travel)].filter(Boolean);
+    if (r.error && !lines.some((t) => t.indexOf('失败') >= 0)) lines.push(String(r.error));
+    if (!lines.length) lines.push(r.ok ? '已完成' : '执行失败');
+    const acct = r.account && r.account.nickname ? `<div class="cr-meta">账号：${esc(r.account.nickname)}</div>` : '';
+    return `<div class="cr-item">
+      <div class="cr-top">
+        <span class="cr-time">${at}</span>
+        <span class="cr-tag ${auto ? 'auto' : 'manual'}">${auto ? '自动' : '手动'}</span>
+        <span class="cr-tag ${r.ok ? 'ok' : 'bad'}">${r.ok ? '成功' : '失败'}</span>
+      </div>
+      ${lines.map((t) => `<div class="cr-meta">${esc(t)}</div>`).join('')}
+      ${acct}
+    </div>`;
+  }).join('');
+}
+
+async function wbRewardsRun(tasks, btn) {
+  if (!st.admin || !btn) return;
+  const label = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = '执行中…';
+  try {
+    const r = await api('api/wb/rewards/run', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tasks: tasks }),
+    });
+    renderRewardsHistory((r && r.history) || []);
+    if ($('rwTitle')) {
+      $('rwTitle').textContent = tasks.length > 1 ? '签到+派猫 · 执行记录' : '领奖 · 执行记录';
     }
+    $('rewardsModal').classList.remove('hidden');
+    wbRewardsRefresh();
+    if (r && r.ok) toast(tasks.length > 1 ? '签到+派猫已执行' : '领奖已执行');
+    else toast('积分任务未全部成功：' + ((r && r.error) || '未知错误'));
+  } catch (e) {
+    toast('执行失败：' + e.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = label;
+  }
+}
+
+if ($('rwClose')) $('rwClose').onclick = () => $('rewardsModal').classList.add('hidden');
+if ($('rewardsModal')) $('rewardsModal').addEventListener('click', (ev) => {
+  if (ev.target === $('rewardsModal')) $('rewardsModal').classList.add('hidden');
+});
+if ($('wbRewardsRunPrimary')) {
+  $('wbRewardsRunPrimary').onclick = () => wbRewardsRun(['checkin', 'travel'], $('wbRewardsRunPrimary'));
+}
+if ($('wbRewardsRunClaim')) {
+  $('wbRewardsRunClaim').onclick = () => wbRewardsRun(['travel'], $('wbRewardsRunClaim'));
+}
+
+/* 确认内置 CLI 登录状态（GET api/wb/login/status）：只读登录态与网关状态，不拉起网关、不覆盖表单 */
+async function wbIntRefreshStatus(showToast) {
+  if (!st.admin) return null;
+  const hint = $('hWbIntLogin');
+  try {
+    const wi = await api('api/wb/login/status');
+    if (CFG_SAVED) CFG_SAVED.wb_internal = wi;
+    wbIntRenderStatus(wi);
+    wbNoticeRefresh();
+    if (showToast) {
+      toast(wi.authenticated
+        ? `内置 CLI 已登录：${wi.nickname || 'WorkBuddy'}`
+        : '内置 CLI 未登录，请扫码登录');
+    }
+    return wi;
+  } catch (e) {
+    if (hint) {
+      hint.textContent = '确认登录状态失败：' + e.message;
+      hint.style.color = 'var(--danger, #c33)';
+    }
+    if (showToast) toast('刷新状态失败：' + e.message);
+    return null;
+  }
+}
+
+function wbIntPoll(state, expiresIn) {
+  wbIntStopPolling();
+  let fails = 0;
+  const deadline = Date.now() + (Number(expiresIn) || 1800) * 1000;
+  wbIntTimer = setInterval(async () => {
+    if (Date.now() > deadline) {
+      wbIntStopPolling();
+      wbIntSetMsg('登录链接已过期，请重新点「扫码登录」', 'var(--danger, #c33)');
+      return;
+    }
+    let r;
+    try {
+      r = await api('api/wb/login/poll?state=' + encodeURIComponent(state || ''));
+    } catch (e) {
+      fails += 1;
+      if (fails >= 3) {
+        wbIntStopPolling();
+        wbIntSetMsg('查询登录结果失败：' + e.message, 'var(--danger, #c33)');
+      }
+      return;
+    }
+    if (r && r.done === false) return;
+    if (r && r.ok) {
+      wbIntStopPolling();
+      const who = (r.account && (r.account.nickname || '')) || 'WorkBuddy';
+      const exp = r.expires_at ? ` · 令牌至 ${String(r.expires_at).slice(0, 10)}` : '';
+      wbIntSetMsg(`登录成功：${who}。实时上屏、整段识别、纪要与积分已可用。`, 'var(--ok, #1d9b6c)');
+      if ($('wbIntAuth')) $('wbIntAuth').classList.add('hidden');
+      toast('WorkBuddy 内置 CLI 登录成功');
+      wbIntRenderStatus({
+        cli_present: true, node: true, authenticated: true, gateway_ready: true,
+        nickname: who, uid_tail: (r.account && r.account.uid_tail) || '', expires_at: r.expires_at || '',
+      });
+      wbRewardsRefresh();
+      wbNoticeRefresh();
+      return;
+    }
+    // 登录未完成：偶发竞态（网关还没标记 pending）再重试几次，连续失败才报错
+    fails += 1;
+    if (fails < 3) return;
+    wbIntStopPolling();
+    wbIntSetMsg((r && r.error) || '登录未完成，请重新发起', 'var(--danger, #c33)');
   }, 2000);
 }
 
-// 入口按钮当前在 admin.html 中隐藏（与浏览器会话冲突待改进）；保留绑定，元素不存在时跳过
-if ($('wbLogin')) $('wbLogin').onclick = async () => {
-  const btn = $('wbLogin');
-  const box = $('wbAuth');
-  if ($('cWbLlmToken').value.trim()) {
-    $('hWbLogin').textContent = '中继令牌还没保存：请先点下方「保存配置」，再登录';
-    return;
-  }
+if ($('wbIntLogin')) $('wbIntLogin').onclick = async () => {
+  const btn = $('wbIntLogin');
+  const box = $('wbIntAuth');
+  if (!box) return;
   btn.disabled = true;
   box.classList.remove('hidden');
-  $('wbAuthLink').href = '#';
-  $('wbAuthLink').textContent = '';
-  wbAuthSetMsg('正在生成登录链接…');
-  wbAuthStopPolling();
+  if ($('wbIntQr')) $('wbIntQr').innerHTML = '';
+  if ($('wbIntLink')) { $('wbIntLink').href = '#'; $('wbIntLink').textContent = ''; }
+  wbIntSetMsg('正在生成登录二维码…');
+  wbIntStopPolling();
   try {
     const r = await api('api/wb/login/start', { method: 'POST' });
-    if (!r || !r.url) throw new Error((r && r.error) || '未取得登录链接');
-    $('wbAuthLink').href = r.url;
-    $('wbAuthLink').textContent = r.url;
-    wbAuthSetMsg('等待你在浏览器里完成登录…（完成后这里会自动提示）');
-    wbLoginPoll(r.state);
+    if (!r || !r.url) throw new Error((r && r.error) || '未取得登录地址');
+    $('wbIntLink').href = r.url;
+    $('wbIntLink').textContent = r.url;
+    wbIntDrawQr(r.url);
+    wbIntSetMsg('等待扫码登录…（登录成功后这里会自动提示）');
+    wbIntPoll(r.state, r.expires_in);
   } catch (e) {
-    wbAuthSetMsg('发起失败：' + e.message, 'var(--danger, #c33)');
+    wbIntSetMsg('发起失败：' + e.message, 'var(--danger, #c33)');
   } finally {
     btn.disabled = false;
   }
 };
 
-if ($('wbCopy')) $('wbCopy').onclick = async () => {
-  const url = $('wbAuthLink').textContent || '';
+if ($('wbIntCopy')) $('wbIntCopy').onclick = async () => {
+  const url = ($('wbIntLink') && $('wbIntLink').textContent) || '';
   if (!url) return;
   try {
     await navigator.clipboard.writeText(url);
     toast('链接已复制');
   } catch (e) {
-    window.prompt('复制下面的链接', url);
+    window.prompt('复制下面的登录链接', url);
   }
 };
 
-if ($('wbDesktopRestart')) $('wbDesktopRestart').onclick = async () => {
-  const btn = $('wbDesktopRestart');
-  if (!window.confirm('将重启 NAS 容器内的 WorkBuddy 客户端（约 1~2 分钟），期间 WorkBuddy 通道不可用。继续？')) return;
+if ($('wbIntLogout')) $('wbIntLogout').onclick = async () => {
+  const btn = $('wbIntLogout');
+  if (!window.confirm('退出内置 WorkBuddy CLI 的当前账号？\n退出后实时上屏、整段识别、纪要与积分查询都不可用，需要重新扫码登录。')) return;
   btn.disabled = true;
-  const el = $('hWbLogin');
-  el.textContent = '正在重启容器内客户端…';
   try {
-    const r = await api('api/wb/login/desktop-restart', { method: 'POST' });
-    el.textContent = (r && r.hint) || '重启指令已发出';
+    await api('api/wb/logout', { method: 'POST' });
+    wbIntStopPolling();
+    if ($('wbIntAuth')) $('wbIntAuth').classList.add('hidden');
+    wbIntRenderStatus({ cli_present: true, node: true, authenticated: false });
+    toast('已退出内置 WorkBuddy 登录');
+    await wbIntRefreshStatus(false);
+    wbRewardsRefresh();
   } catch (e) {
-    // 容器随即重启时连接会被断开，请求报错不代表重启失败
-    el.textContent = '重启指令已发出（连接在重启中断开属正常）：' + e.message;
+    toast('退出失败：' + e.message);
   } finally {
     btn.disabled = false;
   }
@@ -1116,13 +1485,16 @@ $('saveCfg').onclick = async () => {
   put('LLM_BASE_URL', $('cLlmUrl').value.trim());
   put('LLM_MODEL', $('cLlmModel').value.trim());
   put('LLM_API_KEY', $('cLlmKey').value.trim());
+  put('WB_MODE', 'internal');
   put('WB_LLM_BASE_URL', $('cWbLlmUrl').value.trim());
   put('WB_LLM_TOKEN', $('cWbLlmToken').value.trim());
   put('WB_LLM_MODEL', $('cWbLlmModel').value.trim());
   body.VP_THRESHOLD = $('cThr').value;
-  put('VP_PROVIDER', $('cVpProvider').value);
-  put('VP_LOCAL_MODEL', $('cVpLocalModel').value);
-  body.VP_LOCAL_THRESHOLD = $('cVpThr').value;
+  const vpProv = $('cVpProvider').value;
+  put('VP_PROVIDER', vpProv);
+  put('VP_LOCAL_MODEL', vpProv === 'builtin' ? 'wespeaker' : $('cVpLocalModel').value);
+  // 本地模型与内置模型共用同一个相似度阈值（VP_LOCAL_THRESHOLD），取当前显示的那个滑块
+  body.VP_LOCAL_THRESHOLD = (vpProv === 'builtin' ? $('cVpThrB') : $('cVpThr')).value;
   put('AI_PRICE_ASR_HOUR', $('cPriceAsr').value.trim());
   put('AI_PRICE_VP_KCALL', $('cPriceVp').value.trim());
   put('AI_PRICE_LLM_IN', $('cPriceIn').value.trim());
@@ -1281,7 +1653,13 @@ async function loadSpeakers() {
     return;
   }
   const all = (d && d.items) || [];
+  // 后端把「内置模型」也归到 local 库（provider=local），两者共用同一套声纹数据
   const cur = (d && d.provider) === 'local' ? 'local' : 'tencent';
+  const subLo = $('spkSubLocal');
+  if (subLo) {
+    const isBi = CFG_SAVED && CFG_SAVED.vp_provider === 'builtin';
+    subLo.textContent = isBi ? '内置 wespeaker · 向量存在本地 SQLite' : 'speech-lab · 向量存在本地 SQLite';
+  }
   const tc = all.filter((g) => (g.provider || 'tencent') === 'tencent');
   const lo = all.filter((g) => g.provider === 'local');
   // 当前来源的库高亮，另一边整块置灰（不参与比对、不能操作）
@@ -1491,10 +1869,15 @@ $('spkProbe').onclick = async () => {
     const r = await api('api/admin/vp-probe', { method: 'POST' });
     const lines = [];
     if (r.local) {
-      lines.push(`本地声纹库：${r.people || 0} 人 / ${r.templates || 0} 份模版`);
+      lines.push(`${r.builtin ? '内置模型（本地声纹库）' : '本地声纹库'}：${r.people || 0} 人 / ${r.templates || 0} 份模版`);
       lines.push(`模型：${r.model}${r.dim ? '（' + r.dim + ' 维）' : ''} · 单段向量 ${r.ms || 0} ms`);
       if (r.ok) {
-        lines.push('本地声纹服务可用 ✅ 注册、比对、自动认人都会走本地，不产生腾讯云费用。');
+        lines.push(r.builtin
+          ? '内置声纹模型可用 ✅ 注册、比对、自动认人都会走随包打包的 wespeaker 模型，不产生腾讯云费用。'
+          : '本地声纹服务可用 ✅ 注册、比对、自动认人都会走本地，不产生腾讯云费用。');
+      } else if (r.builtin) {
+        lines.push('内置声纹模型不可用 ❌ — ' + (r.error || '内置声纹引擎未启动'));
+        lines.push('检查：安装包内 vp-engine 是否完整（models/sv 下的 wespeaker 模型 + pylib 依赖），并查看日志 logs/vp-builtin.log。');
       } else {
         lines.push('本地声纹不可用 ❌ — ' + (r.error || '连不上 speech-lab'));
         lines.push(`检查：speech-lab 容器是否在运行、地址 ${r.url || ''} 是否可达、模型 ${r.model} 是否已部署。`);
@@ -1547,15 +1930,25 @@ function fmtSpan(sec) {
   return `${sec} 秒`;
 }
 
+function fmtCredit(v) {
+  const n = Number(v) || 0;
+  if (!n) return '0';
+  return String(Number(n.toFixed(4)));
+}
+
 function fmtUsage(it) {
-  if (it.unit === 'sec') return it.amount ? fmtDur(it.amount) : '—';
-  if (it.unit === 'call') return `${it.amount} 次`;
+  const cr = Number(it.credit) || 0;
+  const crLine = cr > 0
+    ? `<div style="font-size:11px;color:#8a9099" title="WorkBuddy 云端返回的本次积分扣减（usage.credit）">${fmtCredit(cr)} 积分</div>`
+    : '';
+  if (it.unit === 'sec') return (it.amount ? fmtDur(it.amount) : '—') + crLine;
+  if (it.unit === 'call') return `${it.amount} 次` + crLine;
   if (it.unit === 'token') {
     const t = (it.in_tokens || 0) + (it.out_tokens || 0);
-    return t ? `${t} token<div style="font-size:11px;color:#8a9099">${it.in_tokens} 入 / ${it.out_tokens} 出</div>` : '—';
+    return (t ? `${t} token<div style="font-size:11px;color:#8a9099">${it.in_tokens} 入 / ${it.out_tokens} 出</div>` : '—') + crLine;
   }
-  if (it.unit === 'session') return '会话';
-  return '—';
+  if (it.unit === 'session') return '会话' + crLine;
+  return '—' + crLine;
 }
 
 function dayKeys(days) {
@@ -1583,14 +1976,16 @@ async function loadAiStats() {
   $('aiCalls').textContent = t.calls || 0;
   $('aiCallsSub').textContent = `成功 ${t.ok || 0} · 失败 ${t.fail || 0}`;
   $('aiCost').textContent = fmtMoney(t.cost, false);
-  $('aiCostSub').textContent = `声纹比对 ${t.vcalls || 0} 次`;
+  $('aiCostSub').textContent = `声纹比对 ${t.vcalls || 0} 次`
+    + (t.credit ? ` · WorkBuddy 积分 ${fmtCredit(t.credit)}` : '');
   $('aiSec').textContent = fmtSpan(t.sec);
   $('aiSecSub').textContent = `纪要 token ${(t.tin || 0) + (t.tout || 0)}`;
   $('aiFail').textContent = t.fail || 0;
   $('aiFail').style.color = t.fail ? 'var(--danger)' : '';
   const rate = t.calls ? Math.round(((t.ok || 0) / t.calls) * 100) : 100;
   $('aiFailSub').textContent = t.calls ? `成功率 ${rate}%` : '暂无调用';
-  $('aiAll').textContent = `累计 ${d.all_calls || 0} 次 · ${fmtMoney(d.all_cost)}`;
+  $('aiAll').textContent = `累计 ${d.all_calls || 0} 次 · ${fmtMoney(d.all_cost)}`
+    + (d.all_credit ? ` · 积分 ${fmtCredit(d.all_credit)}` : '');
 
   const kindItems = (d.by_kind || []).map((k) => ({
     label: (d.kind_labels || AI_KIND)[k.kind] || k.kind,
@@ -1806,8 +2201,9 @@ async function loadAiCalls() {
   // 当前查询条件下的总费用（后端按同一组筛选条件对全部匹配记录求和，不只是当前页）
   const sumNote = $('aiSumNote');
   if (sumNote) {
+    const crNote = Number(d.credit) > 0 ? ` · WorkBuddy 积分 <b>${fmtCredit(d.credit)}</b>` : '';
     sumNote.innerHTML = d.total
-      ? `当前查询结果：共 <b>${d.total}</b> 条调用 · 费用合计 <b>${fmtMoney(d.cost, false)}</b>`
+      ? `当前查询结果：共 <b>${d.total}</b> 条调用 · 费用合计 <b>${fmtMoney(d.cost, false)}</b>${crNote}`
       : (rg.from !== null || rg.to !== null ? '该时间段内没有调用记录，费用合计 ¥0' : '当前查询结果：0 条调用 · 费用合计 ¥0');
   }
   $('aiPagerInfo').textContent = d.total
@@ -2218,7 +2614,16 @@ function switchTab(tab) {
   });
   // 概览只在历史记录页显示，其他页留出干净的版面
   $('overviewCard').classList.toggle('hidden', tab !== 'history');
-  if (tab === 'config' && !st.loaded.config) { st.loaded.config = true; loadCfg(); }
+  // 每次访问「参数配置」都确认一次内置 CLI 登录状态（首次 loadCfg 已带最新状态，之后只轻量刷新登录态）
+  if (tab === 'config') {
+    if (!st.loaded.config) {
+      st.loaded.config = true;
+      loadCfg();
+    } else {
+      wbIntRefreshStatus(false);
+      wbRewardsRefresh();
+    }
+  }
   // 声纹库每次进来都刷新：配置页刚切过「声纹来源」时，两块库的灰化状态要跟着变
   if (tab === 'speakers') { st.loaded.speakers = true; loadSpeakers(); }
   if (tab === 'tmeet' && !st.loaded.tmeet) {

@@ -25,7 +25,7 @@ from .cloud import (
     wb_llm_model,
     wb_llm_token,
 )
-from .config import CFG, SUMMARY_PROMPT, TEXT_PROMPT, UPLOAD_DIR, norm_source
+from .config import CFG, SUMMARY_PROMPT, TEXT_PROMPT, UPLOAD_DIR, norm_source, wb_mode
 from .db import kv_get, kv_set
 from .media import _decode_to_pcm
 from .voiceprint import apply_speaker_names, with_vp_name_hint
@@ -81,8 +81,22 @@ def wb_asr_http(method: str, path: str, raw: bytes | None = None,
     except Exception as e:  # noqa: BLE001
         raise RuntimeError(f"WorkBuddy 语音识别返回不是 JSON：{body[:200]!r}") from e
 
+def workbuddy_separates_speakers() -> bool:
+    """当前 WorkBuddy 通道的整段识别是否带说话人分离。
+
+    内置 CLI 走云端 wb-asr 异步任务（带说话人分离与逐句时间轴）；
+    外部中继走 /agenttool/v1/asr，只返回整段纯文本。界面与自动认人按此区分。
+    """
+    return wb_mode() == "internal"
+
 def wb_asr_status(force: bool = False, ttl: int = 30) -> dict:
-    """中继的语音识别就绪状态（令牌是否找到/账号/到期时间），结果缓存 ttl 秒。"""
+    """WorkBuddy 语音识别的就绪状态（令牌是否找到/账号/到期时间），缓存 ttl 秒。
+
+    内置 CLI 模式直接读本地登录态文件；外部中继模式访问中继 /api/v1/asr/status。
+    """
+    if wb_mode() == "internal":
+        from . import wb_internal
+        return wb_internal.asr_status()
     now = time.time()
     if not force and _WB_ASR_STATUS["data"] and now - _WB_ASR_STATUS["at"] < ttl:
         return _WB_ASR_STATUS["data"]
@@ -99,6 +113,9 @@ def wb_asr_status(force: bool = False, ttl: int = 30) -> dict:
 
 def wb_asr_check() -> dict:
     """检测 WorkBuddy 通道：纪要网关 + 语音识别令牌状态（不产生任何模型/识别调用）。"""
+    if wb_mode() == "internal":
+        from . import wb_internal
+        return wb_internal.asr_check()
     g = wb_llm_check()
     st = wb_asr_status(force=True)
     tf = st.get("token_file_state") if isinstance(st.get("token_file_state"), dict) else {}
@@ -131,7 +148,10 @@ def wb_asr_check() -> dict:
 WB_LOGIN_STATE_RE = re.compile(r"^[0-9A-Za-z-]{16,64}$")
 
 def wb_login_start() -> dict:
-    """让中继创建登录状态，返回网页登录地址。"""
+    """发起 WorkBuddy 登录，返回网页登录地址（内置模式由内置 CLI 生成）。"""
+    if wb_mode() == "internal":
+        from .wb_internal import auth
+        return auth.login_start()
     d = wb_llm_http("POST", "/api/v1/auth/start", payload={}, timeout=20)
     if not isinstance(d, dict) or not d.get("authUrl"):
         raise RuntimeError(str((d or {}).get("error") or "中继未返回登录地址") if isinstance(d, dict)
@@ -144,6 +164,9 @@ def wb_login_poll(state: str) -> dict:
     state = str(state or "").strip()
     if not WB_LOGIN_STATE_RE.match(state):
         raise RuntimeError("登录状态参数无效")
+    if wb_mode() == "internal":
+        from .wb_internal import auth
+        return auth.login_poll(state)
     d = wb_llm_http("GET", f"/api/v1/auth/poll?state={state}", timeout=20)
     if not isinstance(d, dict):
         raise RuntimeError("中继返回格式异常")
@@ -160,6 +183,8 @@ def wb_login_poll(state: str) -> dict:
 
 def wb_login_desktop_restart() -> dict:
     """让中继重启容器内的 WorkBuddy 桌面客户端（新会话在重启后生效）。"""
+    if wb_mode() == "internal":
+        return {"ok": True, "hint": "内置 WorkBuddy CLI 无需重启客户端，登录后即时生效"}
     d = wb_llm_http("POST", "/api/v1/auth/desktop-restart", payload={}, timeout=15)
     if not isinstance(d, dict):
         raise RuntimeError("中继返回格式异常")
@@ -201,7 +226,11 @@ def _wb_credits_query_once() -> dict:
         "groups": [], "packages": 0, "nickname": "", "uid_tail": "", "error": "",
     }
     try:
-        d = wb_llm_http("GET", "/api/v1/rewards/credits", timeout=15)
+        if wb_mode() == "internal":
+            from . import wb_internal
+            d = wb_internal.credits_query()
+        else:
+            d = wb_llm_http("GET", "/api/v1/rewards/credits", timeout=15)
     except Exception as e:  # noqa: BLE001
         out["error"] = str(e)
         return out
@@ -262,6 +291,9 @@ def transcribe_workbuddy(audio_path: Path, meeting_id: str = "") -> str:
     所以逐字稿不带 [开始,结束,spk:N] 前缀（parse_transcript_lines 会当成
     无说话人的普通段），声纹自动认人在 process_meeting 里会被跳过。
     """
+    if wb_mode() == "internal":
+        from . import wb_internal
+        return wb_internal.transcribe(audio_path, meeting_id=meeting_id)
     t0 = time.time()
     sec = 0.0
     err = ""

@@ -13,7 +13,14 @@ from .aicalls import ai_price
 from .api_base import MIME
 from .config import DATA_DIR, UPLOAD_DIR, VERSION, WEBROOT, norm_source, source_label
 from .db import db_connect
-from .local_ai import local_asr_base, local_sv_health, local_sv_post, vp_local_model, vp_provider
+from .local_ai import (
+    local_asr_base,
+    local_sv_health,
+    local_sv_post,
+    vp_db_provider,
+    vp_local_model,
+    vp_provider,
+)
 from .tc_sign import _api_creds, tc_api
 from .textutil import parse_log_line
 from .users import _known_user_names, _valid_user_name
@@ -95,7 +102,7 @@ class AdminMixin:
             rows = conn.execute(
                 "SELECT name, MAX(updated_at) AS upd, COUNT(*) AS n FROM voiceprints"
                 " WHERE owner_uid=? AND provider=? GROUP BY name ORDER BY upd DESC LIMIT 50",
-                (uid or "", vp_provider())).fetchall()
+                (uid or "", vp_db_provider())).fetchall()
         return self._send_json([r["name"] for r in rows])
 
     def _list_speaker_groups(self, query: dict):
@@ -115,7 +122,7 @@ class AdminMixin:
                 " MAX(updated_at) AS updated_at FROM voiceprints"
                 " WHERE owner_uid=? AND provider=?"
                 " GROUP BY name ORDER BY updated_at DESC LIMIT 200",
-                (uid or "", vp_provider())).fetchall()
+                (uid or "", vp_db_provider())).fetchall()
         return self._send_json([dict(r) for r in rows])
 
     def _serve_admin_page(self):
@@ -349,7 +356,7 @@ class AdminMixin:
         return self._send_json({
             "items": items,
             "owners": [{"uid": u, "name": n or "未知用户"} for u, n in owners],
-            "provider": vp_provider(),
+            "provider": vp_db_provider(),
         })
 
     def _admin_speaker_trace(self, query: dict):
@@ -456,11 +463,12 @@ class AdminMixin:
             return
         _, q = self._current_path()
         prov = str((q.get("provider") or [""])[0] or "").strip().lower() or vp_provider()
-        if prov == "local":
-            out = {"ok": False, "local": True, "model": vp_local_model(),
-                   "url": local_asr_base(), "templates": 0, "people": 0,
-                   "ms": 0, "dim": 0, "error": ""}
-            h = local_sv_health(force=True)
+        if prov in ("local", "builtin"):
+            model = vp_local_model(prov)
+            out = {"ok": False, "local": True, "builtin": prov == "builtin", "model": model,
+                   "url": ("内置模型（随应用打包）" if prov == "builtin" else local_asr_base()),
+                   "templates": 0, "people": 0, "ms": 0, "dim": 0, "error": ""}
+            h = local_sv_health(force=True, provider=prov)
             if not h.get("ok"):
                 out["error"] = h.get("error") or "本地声纹服务不可用"
                 return self._send_json(out)
@@ -474,8 +482,8 @@ class AdminMixin:
             try:
                 # 0.5 秒静音，只验证「切音频→算向量」这条链路和延迟
                 t0 = time.time()
-                d = local_sv_post(f"/api/sv/embed?model={quote(vp_local_model())}",
-                                  b"\x00\x00" * 8000, timeout=20)
+                d = local_sv_post(f"/api/sv/embed?model={quote(model)}",
+                                  b"\x00\x00" * 8000, timeout=40, provider=prov)
                 out["ms"] = round((time.time() - t0) * 1000, 1)
                 out["ok"] = bool(d.get("ok"))
                 out["dim"] = int(d.get("dim") or 0)
@@ -541,13 +549,14 @@ class AdminMixin:
             total = conn.execute(
                 "SELECT COUNT(*) calls, COALESCE(SUM(ok),0) ok,"
                 " COALESCE(SUM(CASE WHEN ok=0 THEN 1 ELSE 0 END),0) fail,"
-                " COALESCE(SUM(cost),0) cost,"
+                " COALESCE(SUM(cost),0) cost, COALESCE(SUM(credit),0) credit,"
                 " COALESCE(SUM(CASE WHEN unit='sec' THEN amount ELSE 0 END),0) sec,"
                 " COALESCE(SUM(in_tokens),0) tin, COALESCE(SUM(out_tokens),0) tout,"
                 " COALESCE(SUM(CASE WHEN unit='call' THEN amount ELSE 0 END),0) vcalls"
                 " FROM ai_calls WHERE ts>=?" + ow, [since] + oarg).fetchone()
             by_kind = [dict(r) for r in conn.execute(
                 "SELECT kind, COUNT(*) calls, COALESCE(SUM(cost),0) cost,"
+                " COALESCE(SUM(credit),0) credit,"
                 " COALESCE(SUM(CASE WHEN unit='sec' THEN amount ELSE 0 END),0) sec,"
                 " COALESCE(SUM(in_tokens),0) tin, COALESCE(SUM(out_tokens),0) tout,"
                 " COALESCE(SUM(CASE WHEN ok=0 THEN 1 ELSE 0 END),0) fail"
@@ -575,7 +584,8 @@ class AdminMixin:
                 "SELECT ts, kind, action, model, title, meeting_id, detail FROM ai_calls"
                 " WHERE ok=0" + ow + " ORDER BY ts DESC LIMIT 5", oarg)]
             alltime = conn.execute(
-                "SELECT COUNT(*) calls, COALESCE(SUM(cost),0) cost FROM ai_calls"
+                "SELECT COUNT(*) calls, COALESCE(SUM(cost),0) cost,"
+                " COALESCE(SUM(credit),0) credit FROM ai_calls"
                 + ("" if admin else " WHERE owner_uid=?"), oarg).fetchone()
 
         kinds = {k["kind"]: k for k in by_kind}
@@ -590,6 +600,7 @@ class AdminMixin:
             "recent_errors": errors,
             "all_calls": int(alltime["calls"] or 0),
             "all_cost": round(float(alltime["cost"] or 0), 6),
+            "all_credit": round(float(alltime["credit"] or 0), 4),
             "kind_labels": self.AI_KIND_LABEL,
             "pricing": {
                 "asr_hour": ai_price("ASR_HOUR"),
@@ -686,13 +697,14 @@ class AdminMixin:
         with db_connect() as conn:
             total = conn.execute("SELECT COUNT(*) c" + frm + where, args).fetchone()["c"]
             agg = conn.execute(
-                "SELECT COALESCE(SUM(a.cost),0) cost, COUNT(*) calls" + frm + where,
+                "SELECT COALESCE(SUM(a.cost),0) cost, COALESCE(SUM(a.credit),0) credit,"
+                " COUNT(*) calls" + frm + where,
                 args).fetchone()
             rows = conn.execute(
                 "SELECT a.id, a.ts, a.kind, a.action, a.provider, a.model, a.meeting_id,"
                 " CASE WHEN a.meeting_id<>'' AND m.id IS NULL THEN 1 ELSE 0 END AS meeting_deleted,"
                 " COALESCE(NULLIF(m.title,''), a.title) AS title, a.owner_uid, a.ok, a.ms,"
-                " a.amount, a.unit, a.in_tokens, a.out_tokens, a.cost, a.detail" + frm + where
+                " a.amount, a.unit, a.in_tokens, a.out_tokens, a.cost, a.credit, a.detail" + frm + where
                 + " ORDER BY a.ts DESC, a.id DESC LIMIT ? OFFSET ?",
                 args + [size, (page - 1) * size]).fetchall()
             if admin:
@@ -724,6 +736,7 @@ class AdminMixin:
             "size": size,
             "pages": max(1, (total + size - 1) // size),
             "cost": round(float(agg["cost"] or 0), 6),
+            "credit": round(float(agg["credit"] or 0), 4),
             "ts_from": ts_from,
             "ts_to": ts_to,
             "kind_labels": self.AI_KIND_LABEL,
@@ -808,8 +821,10 @@ class AdminMixin:
             return self._send_json({"detail": "请求体不是合法 JSON"}, 400)
         name = str(payload.get("name") or "").strip()
         prov = str(payload.get("provider") or "").strip().lower()
+        if prov == "builtin":
+            prov = "local"
         if prov not in ("tencent", "local"):
-            prov = vp_provider()
+            prov = vp_db_provider()
         if not name:
             return self._send_json({"detail": "请填写姓名"}, 400)
         if len(name) > 40:

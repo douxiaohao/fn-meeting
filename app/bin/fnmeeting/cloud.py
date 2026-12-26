@@ -10,7 +10,7 @@ import uuid
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from .config import CFG
+from .config import CFG, wb_mode
 from .tc_sign import gen_usersig
 
 
@@ -96,9 +96,9 @@ def renumber_speakers(transcript: str, base: int = 0) -> tuple:
     return text, remap
 
 def llm_provider() -> str:
-    """纪要来源：api=云端 OpenAI 兼容接口，workbuddy=WorkBuddy 客户端中继。"""
-    v = str(CFG.get("LLM_PROVIDER", "api") or "api").strip().lower()
-    return "workbuddy" if v in ("workbuddy", "wb") else "api"
+    """纪要来源：workbuddy=WorkBuddy（默认，内置 CLI 或外部中继），api=云端 OpenAI 兼容接口。"""
+    v = str(CFG.get("LLM_PROVIDER", "workbuddy") or "workbuddy").strip().lower()
+    return "api" if v in ("api", "openai", "llm") else "workbuddy"
 
 def wb_llm_token() -> str:
     return str(CFG.get("WB_LLM_TOKEN", "") or "").strip()
@@ -148,7 +148,15 @@ def wb_llm_http(method: str, path: str, payload=None, timeout: int = 120) -> dic
 
 def wb_llm_chat(system_prompt: str, user_prompt: str, model: str = "",
                 temperature: float = 0.3, timeout: int = 240) -> str:
-    """调 WorkBuddy 中继生成文本。同步返回 {text, success}，无流式、无 usage。"""
+    """调 WorkBuddy 生成文本。同步返回 {text, success}，无流式、无 usage。
+
+    WB_MODE=internal 时走内置 CLI 网关（/api/v1/llm/completions），
+    external 时走外部中继（老逻辑，Bearer 令牌）。
+    """
+    if wb_mode() == "internal":
+        from . import wb_internal
+        return wb_internal.llm_chat(system_prompt, user_prompt, model or wb_llm_model(),
+                                    temperature=temperature, timeout=timeout)
     body = {
         "userPrompt": user_prompt,
         "systemPrompt": system_prompt,
@@ -167,7 +175,13 @@ def wb_llm_chat(system_prompt: str, user_prompt: str, model: str = "",
     return text
 
 def wb_llm_check() -> dict:
-    """检测 WorkBuddy 中继与网关是否就绪（GET /status，不消耗模型额度）。"""
+    """检测 WorkBuddy 通道是否就绪（不消耗模型额度）。
+
+    内置模式：检查内置 CLI 网关；外部模式：GET 中继 /status。
+    """
+    if wb_mode() == "internal":
+        from .wb_internal import gateway
+        return gateway.llm_check()
     base = wb_llm_base()
     token = wb_llm_token()
     out = {"ok": False, "base_url": base, "model": wb_llm_model(),

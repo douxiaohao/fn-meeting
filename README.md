@@ -9,7 +9,7 @@
 
 [![License](https://img.shields.io/badge/License-Non--Commercial-orange.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-fnOS%20FPK-1f6feb.svg)](https://www.fnnas.com/)
-[![Version](https://img.shields.io/badge/Version-1.17.1-2ea043.svg)](manifest)
+[![Version](https://img.shields.io/badge/Version-1.18.0-2ea043.svg)](manifest)
 [![Backend](https://img.shields.io/badge/Backend-Python%20stdlib-3776AB?logo=python&logoColor=white)](app/bin/server.py)
 [![Frontend](https://img.shields.io/badge/Frontend-Vanilla%20JS-F7DF1E?logo=javascript&logoColor=black)](app/web)
 [![PRs](https://img.shields.io/badge/PRs-Welcome-brightgreen.svg)](#贡献与反馈)
@@ -23,8 +23,29 @@
 
 ---
 
+## 1.18.0 更新亮点
+
+> 这是 1.17.1 之后改动最多的一版：**WorkBuddy 与声纹模型都随安装包提供，装好后扫码登录即可使用**，不再需要另起中继 / 声纹容器，也不用先填腾讯云或大模型的 API 密钥。
+
+| 更新 | 说明 |
+| --- | --- |
+| 🧩 **内置 WorkBuddy CLI** | 随包内置最小化 WorkBuddy CLI（`app/bin/wb-cli/`，约 19MB，复用应用中心 `nodejs_v22`）；默认 `WB_MODE=internal`，实时上屏、整段识别、AI 纪要、积分查询都走本机内置网关，不再需要中继地址与令牌 |
+| 📱 **页面扫码登录** | 「参数配置 → WorkBuddy」直接展示登录二维码 + 链接并自动轮询结果；支持「切换登录 / 退出登录」，登录态自动续期，切换账号不再把旧登录态误报为成功 |
+| 🎙 **整段识别带说话人分离** | 内置整段走 `wb-asr`（时间戳 + 说话人），可与声纹自动认人配合；并把云端返回的 `usage.credit` 记入 AI 调用（积分不折算人民币） |
+| 🧬 **内置声纹模型** | 随包内置 sherpa-onnx + wespeaker（`app/bin/vp-engine/`，约 122MB），声纹认人新增「内置模型」并设为默认，与本地模型共用同一个本地声纹库，免部署 speech-lab |
+| ⚙️ **参数配置改版** | 四类模型来源按常用顺序重排；WorkBuddy 隐藏「外部中继」选择与多余标题；「检测 WorkBuddy 通道 / 切换登录 / 退出登录 / 查询积分」四个按钮同一行并按用途区分颜色 |
+| 🧭 **安装即用** | 安装向导只确认服务端口，不再要求填写任何 API 信息；默认全部走内置，需要切换来源时再到参数配置里填写对应参数 |
+| 🎁 **每日积分任务** | 用内置 CLI 登录态每天 00:10 自动签到 + 派猫猫、05:00 补领奖（内置后台调度，服务晚启动会补跑当天）；支持手动「签到+派猫」「领奖」与最近 20 次执行记录（自动与手动都记录） |
+| 🔔 **未登录提示** | 参数配置使用内置 WorkBuddy 但尚未登录时，应用首页（手机端与电脑端）和参数配置页顶部显示提示条并说明受影响的能力，管理员可一键定位到登录块；登录后自动消失 |
+| 🛠 **修复** | 内置实时识别前台无文字；飞牛沙箱下声纹引擎 `sys.executable` 为空报 `Permission denied`；切换登录几秒后误报登录成功 |
+
+> 外部中继（`WB_MODE=external`）仅作老部署兼容保留，新安装无需配置；完整逐版本记录见 [CHANGELOG.md](CHANGELOG.md)。
+
+---
+
 ## 目录
 
+- [1.18.0 更新亮点](#1180-更新亮点)
 - [项目简介](#项目简介)
 - [功能特性](#功能特性)
 - [技术路线总览](#技术路线总览)
@@ -41,6 +62,7 @@
   - [8. 腾讯会议同步与多来源导入](#8-腾讯会议同步与多来源导入)
 - [本地模型库 speech-lab](#本地模型库-speech-lab)
 - [本地 WorkBuddy 通道 workbuddy-relay](#本地-workbuddy-通道-workbuddy-relay)
+- [内置 WorkBuddy CLI 与内置声纹模型（1.18.0）](#内置-workbuddy-cli-与内置声纹模型1180)
 - [配置项参考](#配置项参考)
 - [API 概览](#api-概览)
 - [目录结构](#目录结构)
@@ -60,15 +82,15 @@ fn-meeting 是一个运行在 **飞牛 fnOS** 上的原生 FPK 应用：通过�
 
 和「把音频丢给某个云端 SaaS」不同，这个项目的设计取向是 **本地优先、引擎可插拔**：
 
-- **识别、声纹、纪要都可以选云端或本地**：腾讯云、通义千问 Qwen-Audio、NAS 本地的 `speech-lab`
-  （sherpa-onnx 流式 / 离线模型 + 声纹 + 说话人分离）、以及 WorkBuddy 桌面客户端中继；
+- **识别、声纹、纪要都可以选云端或本地**：1.18.0 起默认为**随应用打包的内置 WorkBuddy CLI**（扫码登录、免中继、整段带说话人分离）与**内置声纹模型**（sherpa-onnx + wespeaker，免装 speech-lab）；
+  需要时也可切换腾讯云、通义千问 Qwen-Audio、NAS 本地的 `speech-lab`（流式 / 离线模型 + 声纹 + 分离）或 WorkBuddy 桌面客户端中继；
 - **数据落在自己的 NAS**：SQLite + 本地录音文件，按 NAS 用户隔离，录音与声纹不出内网即可完成全流程；
 - **后端零第三方依赖**：`app/bin/server.py`（入口）与 `app/bin/fnmeeting/` 包只用 Python 标准库（HTTP、SQLite、HMAC、多线程、ffmpeg 子进程），
   前端是原生 HTML/CSS/JS，没有构建步骤，方便在 NAS 上直接热修；
 - **可观测**：每一次 ASR / 声纹 / 大模型调用都写入 `ai_calls` 流水，能看调用量、耗时、估算费用与失败原因。
 
-> 项目从 1.0.0 迭代到 1.17.1，经历了「腾讯云单引擎 → 本地模型 → Qwen → WorkBuddy 中继 → 管理后台改版 → 安全加固 → 界面焕新（手机 H5 + 电脑 Web 双端）」
-> 多轮演进。这份 README 描述的是 **1.17.1 的完整形态与技术路线**，历史细节见 [更新日志](#更新日志) 与 `manifest`。
+> 项目从 1.0.0 迭代到 1.18.0，经历了「腾讯云单引擎 → 本地模型 → Qwen → WorkBuddy 中继 → 管理后台改版 → 安全加固 → 界面焕新（手机 H5 + 电脑 Web 双端）→ 内置化（内置 WorkBuddy CLI + 内置声纹模型）」
+> 多轮演进。这份 README 描述的是 **1.18.0 的完整形态与技术路线**，历史细节见 [更新日志](#更新日志) 与 `manifest`。
 
 ---
 
@@ -86,16 +108,18 @@ fn-meeting 是一个运行在 **飞牛 fnOS** 上的原生 FPK 应用：通过�
   | 腾讯云 | v3 WebSocket | 录音文件识别 V3 `bigmodel` | ✅ | 按量计费 |
   | 本地模型 `speech-lab` | sherpa-onnx 流式 | 分离 + Silero VAD + 离线 paraformer | ✅ | 0 |
   | 通义千问 Qwen-Audio | 流式代理 WS | 异步 filetrans | ✅ | 按 token 计费 |
-  | WorkBuddy 中继 | `cloud-asr-3` 实时 | `/agenttool/v1/asr` 纯文本 | ❌ | 0（复用桌面端会话） |
+  | **WorkBuddy 内置 CLI（默认）** | `cloud-asr-3` 实时 | `wb-asr`（时间戳 + 说话人分离） | ✅ | 0（登录账号积分池，整段记录积分消耗） |
+  | WorkBuddy 外部中继（兼容） | `cloud-asr-3` 实时 | `/agenttool/v1/asr` 纯文本 | ❌ | 0（复用桌面端会话） |
 
-- **静音检测**：ffmpeg 单次解码同时取峰值 / 均值 / 有声时长，全程无声不产生识别调用。\n- **会议时长**：录音结束后以 ffmpeg 读取合并音频的真实时长写入 `meetings.duration`（浏览器计时仅作兜底：后台标签页的 `setInterval` 会被节流，不能当准数）。
+- **静音检测**：ffmpeg 单次解码同时取峰值 / 均值 / 有声时长，全程无声不产生识别调用。
+- **会议时长**：录音结束后以 ffmpeg 读取合并音频的真实时长写入 `meetings.duration`（浏览器计时仅作兜底：后台标签页的 `setInterval` 会被节流，不能当准数）。
 - **长录音**：超 3MB 先转 16k 单声道低码率，仍超限再切片识别（腾讯云 15 分钟/片；WorkBuddy 80 秒/片、3 路并发）。
 
 ### 说话人与声纹
 
 - **说话人分离**：整段识别自动分人，逐字稿按 `[m:ss.sss,m:ss.sss,spk:N] 文本` 落库。
 - **编号归一化与合并**：`spk` 按首次出现顺序压成 `0..n-1`；被拆开的同一人可勾选合并，并自动重写纪要。
-- **声纹认人（双库）**：腾讯云声纹库 / 本地声纹库二选一。每个登录账号独立一组，
+- **声纹认人（双库三来源）**：腾讯云声纹库 / 本地声纹库二选一，本地库可用「本地模型」（外部 speech-lab）或「内置模型」（随包打包 wespeaker，免部署）计算向量。每个登录账号独立一组，
   一个人可有多份**模版**；自动认人按最高分匹配，阈值可调（腾讯云默认 70，本地余弦×100 默认 55）。
 - **人工入库规则**：只有「给新面孔起名」或「从声纹库选已有的人 / 预设姓名」才写入声纹，自动命中只留痕不加模版。
 - **预设姓名**：后台声纹库可「新增姓名」，只登记姓名、不带声纹模版；会议详情里可直接选中它指定说话人（保存时正式注册模版），生成纪要时所有姓名也会带进提示词供 AI 纠错。
@@ -141,12 +165,14 @@ flowchart LR
     GW["Unix Socket app.sock<br/>注入 X-Trim-Userid / Username / Isadmin"]
   end
 
-  subgraph App["fn-meeting 应用进程（Python 标准库）"]
-    S["server.py<br/>路由 · 鉴权 · 业务 · 调度<br/>SQLite · 线程池 · ffmpeg"]
+  subgraph App["fn-meeting 应用进程（Python 标准库，随包内置模型）"]
+    S["server.py + fnmeeting/<br/>路由 · 鉴权 · 业务 · 调度<br/>SQLite · 线程池 · ffmpeg"]
+    WBC["内置 WorkBuddy CLI 网关<br/>wb_internal · node bin/codebuddy --serve"]
+    VPE["内置声纹引擎<br/>vp-engine/sv_server.py · wespeaker"]
     DB[("data/fnm.db<br/>data/uploads/")]
   end
 
-  subgraph Local["NAS 本地容器（可选）"]
+  subgraph Local["NAS 本地（可选 / 兼容）"]
     SL["speech-lab :8099<br/>sherpa-onnx 流式/离线 ASR<br/>声纹嵌入 · 说话人分离"]
     WB["workbuddy-client :23882<br/>workbuddy-relay<br/>→ 桌面端已登录会话"]
   end
@@ -159,8 +185,10 @@ flowchart LR
 
   UI -->|HTTPS| GW --> S
   S --> DB
-  S -->|HTTP 内网| SL
-  S -->|Bearer| WB
+  S --> WBC
+  S --> VPE
+  S -->|HTTP 内网（可选）| SL
+  S -->|Bearer（旧部署）| WB
   S -->|HTTPS| TC
   S -->|HTTPS| QW
   S -->|HTTPS| LLM
@@ -201,6 +229,8 @@ sequenceDiagram
 | 声纹按登录账号分组 | 同一个人换项目不再重复注册，比对只查 1 组，账号间互不可见 |
 | 外部调用全部记账 | 云厂商按量计费，流水能定位「哪场会花了多少钱」 |
 | 本地模型独立容器 | 与 fn-meeting 进程隔离，CPU / 内存可单独限额，升级模型不重启应用 |
+| 1.18.0 起内置 CLI 与 wespeaker 模型 | 装好扫码即用，省掉中继 / speech-lab 两套外部部署；CLI 复用系统 Node.js，模型仅在首次声纹调用时加载 |
+| 内置整段走 wb-asr | 带时间戳与说话人分离，可直接配合声纹认人；旧外置中继的 `/agenttool/v1/asr` 仍只做纯文本兼容 |
 
 ---
 
@@ -210,14 +240,16 @@ sequenceDiagram
 
 - 飞牛 fnOS 1.1.3100 及以上（统一网关要求；manifest 中 `os_min_version=1.1.3100`），已启用应用中心与统一网关；
 - 打包需要 `fnpack`（fnOS FPK 打包工具）；
+- 内置 WorkBuddy CLI 需要 Node.js v22：`manifest` 已声明 `install_dep_apps=nodejs_v22`，安装时由应用中心自动安装 / 启用；
 - 运行期无需额外 Python 包；长录音处理依赖包内自带的 `app/bin/ffmpeg`（x86_64 静态版，GPLv3）；
-- 可选：Docker（部署 `speech-lab` 本地模型库、`workbuddy-client` 中继容器）。
+  内置 CLI（`app/bin/wb-cli/`）、内置声纹引擎与 wespeaker 模型（`app/bin/vp-engine/`）均已随包提供；
+- 可选：Docker（仅在切换到「本地模型 / 外部中继」兼容方式时才需要部署 `speech-lab`、`workbuddy-client`）。
 
 ### 构建 FPK
 
 ```bash
 cd fn-meeting
-./pack.sh          # 产出 dist/fn-meeting-<version>.fpk（约 33MB，主要是内置 ffmpeg 与 tmeet）
+./pack.sh          # 产出 dist/fn-meeting-<version>.fpk（约 180MB：内置 ffmpeg / tmeet / 最小化 WorkBuddy CLI / wespeaker 声纹引擎与模型）
 ```
 
 ### 安装
@@ -225,9 +257,9 @@ cd fn-meeting
 在飞牛应用中心上传 fpk 安装；或使用 `fnos-cli`：
 
 ```bash
-fnos-cli file upload '/vol2/1000/04_软件与工具' ./dist/fn-meeting-1.17.1.fpk --overwrite replace --yes
+fnos-cli file upload '/vol2/1000/04_软件与工具' ./dist/fn-meeting-1.18.0.fpk --overwrite replace --yes
 
-fnos-cli app install-fpk --remote-path '/vol2/1000/04_软件与工具/fn-meeting-1.17.1.fpk' \
+fnos-cli app install-fpk --remote-path '/vol2/1000/04_软件与工具/fn-meeting-1.18.0.fpk' \
   --volume-id 2 --data-volume-id 2 \
   --custom-parameters '[{"key":"APP_PORT","value":"12770"}]' --yes
 ```
@@ -239,8 +271,8 @@ fnos-cli app install-fpk --remote-path '/vol2/1000/04_软件与工具/fn-meeting
 ### 首次配置
 
 1. 浏览器打开 `https://{fnid}.fnos.net/app/fn-meeting/`（或飞牛 App 内打开）；
-2. 首次安装向导可填腾讯云 `SDKAppID / SecretKey`、AI 纪要 API Key，**均可留空**，装好后在
-   「右上角 → 管理后台 → 参数配置」里补；
+2. 首次安装向导只确认服务端口，**不再要求填写任何 API 信息**（默认使用随包内置的 WorkBuddy CLI 与内置声纹模型）；
+   装好后在「右上角 → 管理后台 → 参数配置 → WorkBuddy」扫码登录即可使用，需要切换腾讯云 / 通义千问 / 本地模型 / 云端 API 时再到参数配置里填写对应密钥；
 3. 在「参数配置」里选择识别来源、声纹来源、纪要来源，点「保存配置」即时生效，无需重启。
 
 ### 本地开发 / 调试
@@ -288,7 +320,7 @@ uvx ruff check .                             # 代码规范检查（配置见 ru
 
 ### 声纹怎么用
 
-1. 在「参数配置 → 声纹认人」选声纹来源（腾讯云 / 本地模型），保存；
+1. 在「参数配置 → 声纹认人」选声纹来源（腾讯云 / 本地模型（speech-lab）/ 内置模型（随包打包 wespeaker，推荐，免额外部署）），保存；
 2. （可选）到「声纹库」点对应库的「新增姓名」，先登记只有姓名、没有声纹模版的预设（如团队成员名单）；
 3. 会议结束后，未命名说话人输入新名字，或从右侧下拉选一个已有的人 / 预设姓名，点「保存说话人」；
 4. 保存时后端切出该说话人的音频并注册声纹，返回「入库了几份 / 跳过原因」；选的是预设姓名时，这一步就正式为该人注册模版；
@@ -392,8 +424,8 @@ uvx ruff check .                             # 代码规范检查（配置见 ru
 
 ### 5. AI 纪要：提示词与渲染
 
-- 纪要来源二选一：`LLM_PROVIDER=api`（OpenAI 兼容 `/chat/completions`，默认 DeepSeek）或
-  `workbuddy`（中继 `/api/v1/llm/completions`，默认 `deepseek-v4.1-flash`，复用桌面端会话、费用 0）；
+- 纪要来源二选一：`LLM_PROVIDER=workbuddy`（默认，内置 CLI 网关或外部中继 `/api/v1/llm/completions`，默认 `deepseek-v4.1-flash`）或
+  `api`（OpenAI 兼容 `/chat/completions`，默认 DeepSeek）；
 - 提示词区分三类逐字稿：带 `[m:ss,spk]` 时间轴、纯文本（文本导入 / WorkBuddy 整段）、腾讯会议元宝纪要；
 - 生成纪要时 `with_vp_name_hint()` 会把该账号声纹库的全部姓名（含预设）追加为「声纹库姓名参考」，仅作同音 / 近音纠错参考，不替代 `speaker_map`，也不会让模型把没出现的人写进纪要；
 - 输出为五段式 Markdown；前端 `report-md.js` 做结构化渲染（要点卡片、编号、分节、GFM 表格），
@@ -418,7 +450,7 @@ SQLite 数据库位于 `$TRIM_PKGVAR/data/fnm.db`，主要表：
 | `voiceprints` | 声纹模版：`owner_uid`、`name`、`provider`、`group_id`、`voiceprint_id`、`meeting_id`、`seconds`、`embedding` |
 | `vp_matches` | 自动认人流水：会议、说话人、命中姓名、模版 ID、分数、时间 |
 | `speakers` | 旧版声纹登记（已迁移，保留兼容） |
-| `ai_calls` | 每次外部 AI 调用：能力、动作、来源、模型、会议、耗时、用量、费用、成功 / 失败、原始报错 |
+| `ai_calls` | 每次外部 AI 调用：能力、动作、来源、模型、会议、耗时、用量、费用、`credit`（WorkBuddy 云端返回的积分扣减）、成功 / 失败、原始报错 |
 | `tmeet_sync` | 腾讯会议同步记录与去重（按用户隔离；会议号 + 纪要 ID） |
 | `kv` | 键值状态：迁移标记、探针缓存、腾讯会议已授权用户列表、各用户回溯游标等 |
 
@@ -448,6 +480,8 @@ $TRIM_PKGVAR/data/
   | Qwen 整段 / 实时 | 输入 / 输出 token | 0.8/2.7、6/4.5 元/百万 |
 
 - **本地 / WorkBuddy 调用**照常留痕（`provider=local / workbuddy`，`cost=0`），用于统计与排障；
+  WorkBuddy 整段识别的积分取云端任务结果里的 `usage.credit`，单独记入 `ai_calls.credit`
+  （不折算人民币，后台「AI 调用」用量列显示为「X 积分」并计入积分合计）；纪要生成的 CLI 网关与实时识别目前没有积分字段，不记积分；
 - **参数配置页**（1.15.0 改版）：左侧常驻「当前生效链路 + 配置分区」，右侧一次只编辑一个分区；
   模型来源为带图标的卡片按钮；未保存改动不影响生效链路；保存条位于右侧卡片下方；
 - **运行日志**：`GET /api/admin/logs?file=server.log|info.log&lines=300`，仅管理员可访问。
@@ -534,14 +568,18 @@ cd speech-lab
 | `ASR_LOCAL_MODEL` | `paraformer`（流式回退用） | 离线整段自动使用 `paraformer-offline` |
 | `ASR_LOCAL_DIARIZE` / `ASR_LOCAL_DIARIZE_MODEL` | `1` / `wespeaker` | 关闭或失败时退回全篇 `spk:0` |
 | `VP_PROVIDER` | `local` | 声纹切到本地库 |
-| `VP_LOCAL_MODEL` | `wespeaker` | 本地声纹模型 |
+| `VP_LOCAL_MODEL` | `wespeaker` | 本地声纹模型（`VP_PROVIDER=builtin` 时强制为 `wespeaker`） |
 | `VP_LOCAL_THRESHOLD` | `55` | 余弦 ×100 阈值（对应 0.55） |
 
 保存后可在「参数配置」点「检测本地识别服务 / 检测本地声纹服务」确认模型清单与可用性。
 
 ---
 
-## 本地 WorkBuddy 通道 workbuddy-relay
+## 本地 WorkBuddy 通道 workbuddy-relay（1.18.0 起为兼容保留）
+
+> [!NOTE]
+> 1.18.0 起默认使用随包内置的 WorkBuddy CLI（[见下文](#内置-workbuddy-cli-与内置声纹模型1180)），**新安装不需要部署本中继**。
+> 本节仅面向仍使用 `WB_MODE=external` 老部署或想复用远程桌面端会话的场景。
 
 `workbuddy-relay` 是配套的 **Node.js 单文件中继**（无第三方依赖），部署在运行 WorkBuddy 桌面客户端的容器内，
 把客户端的本地网关与云端能力封装成带 Bearer 鉴权的 HTTP 接口，供 fn-meeting 复用：
@@ -637,6 +675,57 @@ flowchart LR
 
 ---
 
+## 内置 WorkBuddy CLI 与内置声纹模型（1.18.0）
+
+1.18.0 起，WorkBuddy 通道与 wespeaker 声纹模型都随安装包一起提供，减少对额外容器 / 外部服务的依赖：
+
+### WorkBuddy：内置 CLI（默认与界面统一方式）
+
+- **默认**：1.18.0 起新安装默认 `WB_MODE=internal`（内置 CLI）且识别/纪要默认走 WorkBuddy、声纹默认「内置模型」，安装后扫码登录即可用。
+- **界面**：参数配置 → WorkBuddy 隐藏「外部中继」选择，统一显示为「内置 CLI（随应用打包 · 免中继地址与令牌）」；
+  模型来源卡片顺序为：实时上屏 / 整段识别 = WorkBuddy → 本地模型 → 腾讯云 → Qwen，声纹认人 = 内置模型 → 本地模型 → 腾讯云，
+  AI 纪要 = WorkBuddy → 本地大模型 → 云端 API。
+- **外部中继（兼容老部署）**：`WB_MODE=external` 仅通过环境变量 / 旧配置保留，沿用原有逻辑，配置中继地址与令牌；整段识别为纯文本（无声纹认人）。
+- **内置 CLI**：随包打包 `app/bin/wb-cli/`（最小化 WorkBuddy CLI，约 19MB；复用应用中心 `nodejs_v22`，不打 Node 运行时）。
+  后端 `app/bin/fnmeeting/wb_internal/` 负责：
+  - `cli_runtime.py`：以 `node bin/codebuddy --serve --port <随机端口> --host 127.0.0.1 --auth password` 拉起本机网关（`HOME=<DATA_DIR>/wb-cli`，
+    端口与随机密码持久化在 `wb-cli/runtime.json`，0600），每 5 秒探活、异常退出按指数退避重启，应用收到 SIGTERM 时一并回收；
+  - `auth.py`：登录态文件在 `<DATA_DIR>/wb-cli/.local/share/CodeBuddyExtension/Data/Public/auth/workbuddy-desktop.info`，
+    过期前自动调用官方刷新接口续期并原子写回；扫码登录走网关 `POST /api/v1/auth/account/login` 取登录地址（页面用 `qrcode.js` 渲染二维码 + 链接），
+    每 2 秒轮询 `GET /api/v1/auth/account/status` 直到完成；
+  - `asr_file.py`：整段识别走云端 `wb-asr`（上传 → 异步任务 → 轮询），输出带时间戳与说话人，转换为项目格式 `[m:ss.SSS,m:ss.SSS,spk:N] 文本`，
+    因此内置模式整段可自动认人、提示词走带时间轴版本；
+  - `asr_live.py`：实时上屏走 `wss://www.workbuddy.cn/v2/audio/asr?model=cloud-asr-3`（WebSocket 客户端在 `ws_client.py`）；
+  - `gateway.py` / `credits.py` / `status.py` / `rewards.py`：纪要生成（网关 `/api/v1/llm/completions`）、积分查询、状态与连接检测、每日积分任务。
+- **后台**：内置方式下参数配置不再要求中继地址/令牌，改为显示登录状态；「检测 WorkBuddy 通道」「切换登录 / 扫码登录」「退出登录」「查询积分」
+  四个按钮同一行排列并用浅蓝 / 主色 / 浅红 / 浅绿区分。每次进入「参数配置」都会自动确认登录态（`GET /api/wb/login/status`）：
+  已登录显示账号昵称、按钮变「切换登录」，未登录提示扫码、按钮为「扫码登录」（不设手动刷新按钮）。
+  WorkBuddy 参数面板不再显示「WorkBuddy · 内置 CLI / 外部中继 · 当前选用」这行头部（已固定内置 CLI，无外部中继可选）。
+  切换登录的轮询以登录态文件的令牌是否变化为准（`login_start` 记下发起时令牌指纹，`login_poll` 只有出现新令牌才算成功，
+  本模块自动续期换出的令牌不算），避免已登录时点「切换登录」把旧登录态误报成登录成功。
+- **未登录提示**：参数配置里实时上屏 / 整段识别 / AI 纪要任一使用内置 WorkBuddy 而尚未登录（或登录态过期无法续期、缺少内置 CLI / Node.js）时，
+  应用首页（手机版与电脑版）及参数配置页顶部显示提示条，说明受影响的能力与原因；管理员可点「去扫码登录」跳到登录块，普通用户提示联系管理员；
+  全部改用其他来源或已登录后自动消失（`GET /api/wb/notice`，只读、不含凭据，未登录也可调用）。
+- **每日积分任务（自动）**：用内置 CLI 的登录态每天自动跑 Buddy 加油站签到 + Buddy 旅行派猫猫：00:10 签到 + 派猫、
+  05:00 补领奖，服务晚启动错过时间会补跑当天，失败 30 分钟后重试；`WB_REWARDS_AUTO=off` 可关闭。
+  状态写入 `<DATA_DIR>/wb-cli/rewards-state.json`（0600），后台登录区块下方显示最近一次结果；
+  登录区块同时提供「签到+派猫」（传 `{"tasks":["checkin","travel"]}`）与「领奖」（传 `{"tasks":["travel"]}`，到站领取、空闲则派出）
+  两个手动执行按钮，点击后弹出与积分查询同款的记录弹窗，按时间倒序展示最近 20 次执行记录（自动任务与手动执行都记录，
+  标注「自动 / 手动」与成功 / 失败）；也可通过 `GET /api/wb/rewards/status`（只读，含 `history`）与 `POST /api/wb/rewards/run` 查看 / 触发。
+
+### 声纹认人：内置模型
+
+- **来源选择**：参数配置 → 声纹认人提供三张卡——腾讯云（账号级密钥）、本地模型（外部 `speech-lab`）、内置模型（随包打包 wespeaker）。
+- **随包内容**：`app/bin/vp-engine/` 含 `sv_server.py`（纯标准库本机 HTTP 服务）、`models/sv/wespeaker_zh_cnceleb_resnet34_LM.onnx`（约 25MB）
+  与 `pylib/`（Linux x86_64 的 `sherpa_onnx` + `numpy`，约 97MB），合计约 122MB。
+- **运行方式**：`vp_builtin` 按「`VP_BUILTIN_PYTHON` → 当前进程的 `sys.executable` → PATH 里的 `python3.11` / `python3` → `/usr/bin`、`/usr/local/bin`」
+  解析 Python 解释器（飞牛系统 3.11；沙箱里 `sys.executable` 可能为空，不能直接用）按需拉起 `sv_server.py`（随机端口存于 `<DATA_DIR>/vp-builtin/runtime.json`，
+  日志 `<DATA_DIR>/logs/vp-builtin.log`），首次请求时加载模型；异常退出退避重启，应用退出时回收。
+- **数据兼容**：内置模型的声纹向量写入同一个本地声纹库（DB 行 `provider=local`），与「本地模型」共用阈值 `VP_LOCAL_THRESHOLD`，
+  在本地模型与内置模型之间切换不用重建声纹库。
+
+---
+
 ## 配置项参考
 
 配置来源优先级：环境变量 / 安装向导 → `data/config.override.json`（管理后台保存，0600）→ 代码默认值。
@@ -647,7 +736,8 @@ flowchart LR
 | 配置项 | 默认值 | 说明 |
 | --- | --- | --- |
 | `RT_ENABLED` | `1` | 实时上屏总开关 |
-| `ASR_RT_PROVIDER` / `ASR_OFF_PROVIDER` | `tencent` | 实时 / 整段来源：`tencent / local / qwen / workbuddy` |
+| `ASR_RT_PROVIDER` / `ASR_OFF_PROVIDER` | `workbuddy` | 实时 / 整段来源：`workbuddy`（默认，内置 CLI）/ `tencent / local / qwen` |
+| `WB_MODE` | `internal` | WorkBuddy 取用方式：`internal` 内置 CLI（默认，后台界面固定此方式、不显示外部中继选择；随包打包、扫码登录、免中继令牌，整段带说话人分离）/ `external` 外部中继（仅兼容老部署，需环境变量或旧配置指定，需地址 + 令牌） |
 | `TC_SDKAPPID` / `TC_SECRETKEY` | — | 腾讯云语音识别凭证（实时与录音识别共用） |
 | `TC_ENGINE` / `TC_RT_ENGINE` | `bigmodel` | 腾讯云识别引擎 |
 | `TC_LANGUAGE` | `zh` | 识别语言 |
@@ -664,7 +754,7 @@ flowchart LR
 
 | 配置项 | 默认值 | 说明 |
 | --- | --- | --- |
-| `VP_PROVIDER` | `tencent` | `tencent` 腾讯云 / `local` 本地库 |
+| `VP_PROVIDER` | `builtin` | `builtin` 内置模型（默认，随包打包 wespeaker，共用本地库，模型固定 wespeaker）/ `local` 本地库（speech-lab）/ `tencent` 腾讯云 |
 | `TC_API_SECRETID` / `TC_API_SECRETKEY` | — | 腾讯云账号级 API 密钥（声纹注册 / 比对） |
 | `VP_THRESHOLD` | `70` | 腾讯云 1:N 阈值（0~100） |
 | `VP_LOCAL_MODEL` | `wespeaker` | 本地声纹模型 |
@@ -676,9 +766,9 @@ flowchart LR
 
 | 配置项 | 默认值 | 说明 |
 | --- | --- | --- |
-| `LLM_PROVIDER` | `api` | `api` 云端 OpenAI 兼容 / `workbuddy` 中继 |
+| `LLM_PROVIDER` | `workbuddy` | `workbuddy`（默认，内置 CLI 网关或外部中继）/ `api` 云端 OpenAI 兼容 |
 | `LLM_BASE_URL` / `LLM_MODEL` / `LLM_API_KEY` | `https://api.deepseek.com/v1` / `deepseek-chat` / — | 云端纪要 |
-| `WB_LLM_BASE_URL` / `WB_LLM_TOKEN` / `WB_LLM_MODEL` | `http://127.0.0.1:23882` / — / `deepseek-v4.1-flash` | WorkBuddy 纪要 |
+| `WB_LLM_BASE_URL` / `WB_LLM_TOKEN` / `WB_LLM_MODEL` | `http://127.0.0.1:23882` / — / `deepseek-v4.1-flash` | WorkBuddy 纪要（`WB_MODE=external` 用地址 + 令牌；`internal` 走内置 CLI 网关，地址/令牌不再需要，模型名仍生效） |
 | `AI_PRICE_ASR_HOUR` | `1.5` | 录音识别（元/小时） |
 | `AI_PRICE_VP_KCALL` | `4.2` | 声纹比对（元/千次） |
 | `AI_PRICE_LLM_IN` / `AI_PRICE_LLM_OUT` | `2` / `8` | 纪要（元/百万 token） |
@@ -737,6 +827,9 @@ flowchart LR
 | GET / POST | `/api/config` | 读取（脱敏）/ 保存配置（保存**仅管理员**） |
 | GET / POST | `/api/tmeet/*` | 状态、登录状态、记录、授权、同步、回溯、断开；均以当前登录用户身份进行，数据按用户隔离（管理员可看全部同步记录） |
 | POST | `/api/asr/wb/check`、`/api/asr/wb/credits` | WorkBuddy 通道检测 / 积分查询（**仅管理员**，返回本次结果 + 历史记录，最多 30 条） |
+| GET / POST | `/api/wb/login/status`、`/api/wb/login/start`、`/api/wb/login/poll`、`/api/wb/logout` | 内置 CLI 登录态确认（只读）/ 取扫码登录地址 / 轮询登录结果 / 退出登录（**仅管理员**） |
+| GET | `/api/wb/notice` | 使用内置 WorkBuddy 却未登录时的首页 / 参数配置页顶部提示（只读、不含凭据） |
+| GET / POST | `/api/wb/rewards/status`、`/api/wb/rewards/run` | 每日积分任务状态（只读）/ 立即执行一次签到或派猫（**仅管理员**） |
 
 ---
 
@@ -752,6 +845,10 @@ fn-meeting/
 │   ├── bin/
 │   │   ├── server.py        # 后端入口（薄启动器，业务在 fnmeeting/ 包）
 │   │   ├── fnmeeting/       # 后端模块：配置/数据库/识别/声纹/腾讯会议/HTTP 路由（api_*）
+│   │   │   ├── wb_internal/ # 内置 WorkBuddy CLI：网关生命周期、登录态/扫码登录、LLM/整段/实时 WS/积分/每日积分任务/状态
+│   │   │   └── vp_builtin/  # 内置声纹引擎守护（按需拉起 vp-engine/sv_server.py）
+│   │   ├── wb-cli/         # 最小化 WorkBuddy CLI（随包，约 19MB；运行依赖应用中心 nodejs_v22）
+│   │   ├── vp-engine/      # 内置声纹引擎：sv_server.py + models/sv/wespeaker*.onnx + pylib（numpy/sherpa_onnx）
 │   │   ├── ffmpeg           # 静态 ffmpeg（x86_64，音频解码/合并/切片）
 │   │   ├── FFMPEG-GPLv3.txt # ffmpeg 许可证
 │   │   └── tmeet            # 腾讯会议官方 Linux CLI
@@ -762,6 +859,7 @@ fn-meeting/
 │   │   ├── app.js                 # 首页逻辑：录音、实时上屏、历史、详情（H5/Web 共用）
 │   │   ├── admin.html/admin.js    # 管理后台：概览、AI 调用、参数、声纹库、腾讯会议、日志
 │   │   ├── report-md.js           # 纪要渲染（首页与后台共用）
+│   │   ├── qrcode.js              # 二维码生成（内置 CLI 扫码登录用，MIT）
 │   │   └── *.png / *.svg          # 厂商图标与前端资源
 │   └── ui/config            # gatewayPrefix + gatewaySocket 入口
 ├── cmd/                     # main / install / upgrade / uninstall / config 生命周期脚本
@@ -782,8 +880,10 @@ workbuddy-relay/             # WorkBuddy 桌面端中继：LLM / ASR / 积分
 
 - **升级**：应用中心直接覆盖安装可能报 `10236`，需先卸载（数据保留）再安装；纯代码改动可热替换 `server.py` / `web/*` 后重启应用。
 - **实时转写没有说话人**：腾讯云实时接口不返回 `speaker_id`，说话人分离只在整段识别结果里。
-- **WorkBuddy 整段识别**：只有纯文本，无时间戳、无说话人分离，单次上传 3MB 上限（自动按 80 秒切片）；
-  需要说话人 / 声纹时请用腾讯云、本地模型或 Qwen。
+- **WorkBuddy 整段识别**：`WB_MODE=external`（外部中继）时只有纯文本，无时间戳、无说话人分离，单次上传 3MB 上限（自动按 80 秒切片）；
+  需要说话人 / 声纹时请用「内置 CLI」方式（整段 wb-asr 带时间戳与说话人分离），或腾讯云、本地模型、Qwen。
+- **内置 CLI 登录**：内置方式需要先在「参数配置 → WorkBuddy」扫码登录 WorkBuddy 账号（登录态存在应用数据目录并自动续期）；登录失效时实时上屏、整段识别、纪要与积分都会报「内置 WorkBuddy CLI 未登录」，重新扫码即可；需要应用中心已安装 `nodejs_v22`（manifest 已声明依赖，安装时自动装/启用）。
+- **内置声纹模型**：随包打包的是 Linux x86_64 的 sherpa-onnx + wespeaker 模型，仅支持 wespeaker 一个模型；首次识别会花一两秒加载模型，检测失败可查看 `logs/vp-builtin.log`。
 - **腾讯云声纹**：`VoicePrintEnroll` 可用不代表 1:N 比对可用，后者需单独开通并购买资源包 / 后付费。
 - **本地模型**：说话人分离与离线识别串行执行，超长会议耗时较长；模型文件需自行下载放入 `models/`。
 - **声纹对短发言不敏感**：某人只说一两句、切不出 3 秒干净音频时不会自动认出，需要手动选人或补模版。
@@ -796,7 +896,7 @@ workbuddy-relay/             # WorkBuddy 桌面端中继：LLM / ASR / 积分
 
 ## 更新日志
 
-完整逐版本 changelog 已归档到 [`CHANGELOG.md`](CHANGELOG.md)（1.0.0 → 1.17.1）；`manifest` 中只保留最近几个版本用于应用商店展示。主要里程碑：
+完整逐版本 changelog 已归档到 [`CHANGELOG.md`](CHANGELOG.md)（1.0.0 → 1.18.0）；`manifest` 中只保留最近几个版本用于应用商店展示。主要里程碑：
 
 | 版本 | 里程碑 |
 | --- | --- |
@@ -826,6 +926,7 @@ workbuddy-relay/             # WorkBuddy 桌面端中继：LLM / ASR / 积分
 | 1.16.6 | 安全加固：未登录访问所有业务接口一律拒绝且不能探测会议是否存在；实时录音推流按会话归属校验；连接自检类接口仅管理员可用；参数配置不再下发明文密钥标识；实时识别票据有效期缩短为 4 小时；经网关伪造 `Host: localhost` 不再获得管理员身份；补充安全响应头。工程规范：接口改为路由表分发，新增接口自动化测试（`tests/`）与 ruff 代码检查（`ruff.toml`），安装包统一输出到 `dist/` |
 | 1.17.0 | 安全加固（1.16.6 的说明合并至 1.17.0），版本号升至 1.17.0 |
 | 1.17.1 | 界面焕新：手机端 H5 首页按清爽轻量风格重做（紧凑蓝色渐变头部、大圆角卡片、胶囊开关、渐变按钮）；新增电脑端 Web 首页，宽屏自动切换（左录音+实时转写 / 右历史会议），`?h5=1` 可强制手机版；历史会议默认 3 条（桌面 5 条）+「更多」展开收起；筛选去标签并新增时间段筛选（快捷时间段 + 起止时间），后端 `/api/meetings` 向后兼容新增 `ts_from`/`ts_to`；电脑端会议详情改为宽幅弹窗（顶部信息与回放，左纪要、右说话人与逐字稿），修复说话人复选框选中不可见；管理后台六个菜单同步换用同一视觉风格 |
+| 1.18.0 | 内置化与安装即用：随包内置最小化 WorkBuddy CLI（复用 nodejs_v22，扫码登录、免中继令牌，整段 wb-asr 带说话人分离与积分记录）与 wespeaker 声纹模型，默认均走内置、安装向导不再填写 API 信息；参数配置模型来源重排，WorkBuddy 隐藏外部中继选择与参数面板头部，检测 / 切换登录 / 退出登录 / 查询积分同一行并区分颜色；新增每日自动积分任务（00:10 签到 + 派猫，05:00 补领奖）及手动「签到+派猫」「领奖」按钮与执行记录（含自动任务）；使用内置 WorkBuddy 未登录时首页与参数配置页顶部提示扫码登录；修复内置实时识别无字、沙箱下声纹引擎 `sys.executable` 为空报 Permission denied、切换登录把旧登录态误报为成功等问题 |
 
 ---
 
@@ -857,10 +958,12 @@ workbuddy-relay/             # WorkBuddy 桌面端中继：LLM / ASR / 积分
 1. **与官方无关**：本项目是个人独立开发的开源项目，与 **腾讯（腾讯云、腾讯会议、WorkBuddy）**、
    **阿里巴巴（通义千问）**、**飞牛（fnOS）** 等任何公司均无关联，未获得其授权、认可或背书。
 2. **WorkBuddy 相关能力属于逆向 / 互操作实现**：
-   - 纪要、实时 / 整段语音识别、积分任务通过读取本机已登录 WorkBuddy 桌面客户端的会话文件
-     （AES-256-GCM 加密信封）、调用客户端本地网关或云端内部接口（如 `/v2/audio/asr`、
-     `/agenttool/v1/asr`、`/api/v1/llm/completions`、积分相关接口）实现；
-   - 这些接口并非官方公开 API，可能随客户端版本更新随时变更、限流或失效，本项目不保证持续可用；
+   - 1.18.0 起默认由随包内置的最小化 WorkBuddy CLI（`app/bin/wb-cli/`）在本机拉起网关，
+     使用扫码登录后的账号登录态调用其本地网关与云端内部接口（如 `/v2/audio/asr`、`wb-asr`、
+     `/api/v1/llm/completions`、积分与每日任务接口），登录态保存在应用数据目录 `data/wb-cli/` 并自动续期；
+   - 兼容保留的外部中继方式（`WB_MODE=external`）仍通过读取 WorkBuddy 桌面客户端登录会话文件
+     （AES-256-GCM 加密信封）复用桌面端能力；
+   - 上述接口并非官方公开 API，可能随客户端版本更新随时变更、限流或失效，本项目不保证持续可用；
    - 使用前请自行确认是否符合 WorkBuddy 用户协议、服务条款及所在地区法律法规；
      因使用本功能导致的账号限制、封禁、数据丢失或其他损失，由使用者自行承担；
    - 请仅使用你本人合法拥有的账号与桌面端会话，不得用于批量注册、绕过计费或配额、恶意爬取等用途。

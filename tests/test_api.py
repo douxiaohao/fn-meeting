@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -63,7 +64,8 @@ class ServerFixture:
             "LLM_API_KEY": LLM_KEY, "RT_ENABLED": "1",
             # 让导入后的后台处理指向本机一个不监听的端口：立刻被拒，测试期间不向外部接口发请求
             "LLM_BASE_URL": "http://127.0.0.1:1", "LLM_MODEL": "test-model",
-            "ASR_OFF_PROVIDER": "local", "ASR_LOCAL_URL": "http://127.0.0.1:1",
+            "ASR_OFF_PROVIDER": "local", "ASR_RT_PROVIDER": "tencent",
+            "ASR_LOCAL_URL": "http://127.0.0.1:1",
         }
         base.update(cfg or {})
         self.config.write_text(json.dumps(base), encoding="utf-8")
@@ -343,6 +345,8 @@ class AdminOnlyTests(ServerCase):
 
 class WbLoginTests(ServerCase):
     """参数配置页的 WorkBuddy 登录接口：仅管理员可用，登录状态参数先校验再转发。"""
+    # 这组用例验证的是「外部中继」方式的登录逻辑（内置 CLI 的登录见 BuiltinModeApiTests）
+    CFG = {"WB_MODE": "external"}
     POST_PATHS = ["/api/wb/login/start", "/api/wb/login/desktop-restart"]
 
     def test_normal_user_gets_403(self):
@@ -684,6 +688,182 @@ class AsyncWorkflowTests(ServerCase):
         log = (self.srv.workdir / "server.log").read_text(encoding="utf-8", errors="replace")
         self.assertNotIn("Exception in thread", log)
         self.assertNotIn("TypeError", log)
+
+
+# ============================ 内置化（1.18.0） ============================
+
+class BuiltinModeApiTests(ServerCase):
+    """WB_MODE（外部中继 / 内置 CLI）与 VP_PROVIDER=builtin（内置声纹模型）的保存与能力开关。"""
+
+    def test_defaults_to_internal_cli_and_builtin_vp(self):
+        """安装即用的默认值：WorkBuddy 取用方式=内置 CLI，声纹来源=内置模型。"""
+        code, d, _ = self.srv.get("/api/caps", via="socket")
+        self.assertEqual(code, 200)
+        self.assertEqual(d.get("wb_mode"), "internal")
+        self.assertTrue(d.get("wb_sep"))          # 内置 CLI 整段带说话人分离
+        self.assertEqual(d.get("vp_provider"), "builtin")
+
+    def test_switch_wb_mode_to_external_and_back(self):
+        try:
+            code, d, _ = self.srv.post("/api/config", ADMIN, {"WB_MODE": "external"}, via="socket")
+            self.assertEqual(code, 200)
+            self.assertIn("WB_MODE", d.get("updated") or [])
+            code, caps, _ = self.srv.get("/api/caps", via="socket")
+            self.assertEqual(caps.get("wb_mode"), "external")
+            self.assertFalse(caps.get("wb_sep"))
+            code, d, _ = self.srv.post("/api/config", ADMIN, {"WB_MODE": "internal"}, via="socket")
+            self.assertEqual(code, 200)
+            code, caps, _ = self.srv.get("/api/caps", via="socket")
+            self.assertEqual(caps.get("wb_mode"), "internal")
+            self.assertTrue(caps.get("wb_sep"))
+            code, cfg, _ = self.srv.get("/api/config", ADMIN, via="socket")
+            self.assertEqual(cfg.get("wb_mode"), "internal")
+            self.assertIn("wb_internal", cfg)
+            for k in ("cli_present", "gateway_ready", "authenticated"):
+                self.assertIn(k, cfg["wb_internal"])
+        finally:
+            self.srv.post("/api/config", ADMIN, {"WB_MODE": "internal"}, via="socket")
+
+    def test_invalid_wb_mode_rejected(self):
+        code, d, _ = self.srv.post("/api/config", ADMIN, {"WB_MODE": "banana"}, via="socket")
+        self.assertEqual(code, 400)
+
+    def test_vp_provider_builtin_forces_wespeaker(self):
+        try:
+            code, d, _ = self.srv.post("/api/config", ADMIN, {
+                "VP_PROVIDER": "builtin", "VP_LOCAL_MODEL": "campplus", "VP_LOCAL_THRESHOLD": "60",
+            }, via="socket")
+            self.assertEqual(code, 200)
+            code, cfg, _ = self.srv.get("/api/config", ADMIN, via="socket")
+            self.assertEqual(cfg.get("vp_provider"), "builtin")
+            self.assertEqual(cfg.get("vp_local_model"), "wespeaker")
+            self.assertEqual(float(cfg.get("vp_local_threshold")), 60.0)
+            code, caps, _ = self.srv.get("/api/caps", via="socket")
+            self.assertEqual(caps.get("vp_provider"), "builtin")
+        finally:
+            self.srv.post("/api/config", ADMIN, {
+                "VP_PROVIDER": "tencent", "VP_LOCAL_MODEL": "wespeaker", "VP_LOCAL_THRESHOLD": "55",
+            }, via="socket")
+
+    def test_invalid_vp_provider_rejected(self):
+        code, d, _ = self.srv.post("/api/config", ADMIN, {"VP_PROVIDER": "banana"}, via="socket")
+        self.assertEqual(code, 400)
+
+    def test_wb_logout_is_for_internal_mode_only(self):
+        try:
+            self.srv.post("/api/config", ADMIN, {"WB_MODE": "external"}, via="socket")
+            # 外部中继没有内置登录态可退：明确 400，而不是去找不存在的登录文件
+            code, d, _ = self.srv.post("/api/wb/logout", ADMIN, {}, via="socket")
+            self.assertEqual(code, 400)
+            # 普通用户不能调用
+            code, d, _ = self.srv.post("/api/wb/logout", ALICE, {}, via="socket")
+            self.assertIn(code, (401, 403))
+        finally:
+            self.srv.post("/api/config", ADMIN, {"WB_MODE": "internal"}, via="socket")
+
+    def test_wb_login_status_endpoint(self):
+        """参数配置页每次进入 / 点「内置 CLI」时确认登录态：管理员可读，普通用户不可读。"""
+        code, d, _ = self.srv.get("/api/wb/login/status", ADMIN, via="socket")
+        self.assertEqual(code, 200)
+        for k in ("cli_present", "node", "gateway_ready", "authenticated",
+                  "nickname", "uid_tail", "expires_at", "expired", "refreshable"):
+            self.assertIn(k, d)
+        self.assertIsInstance(d.get("authenticated"), bool)
+        code, _, _ = self.srv.get("/api/wb/login/status", ALICE, via="socket")
+        self.assertIn(code, (401, 403))
+
+
+# ============================ AI 调用积分 ============================
+
+class AiCreditTests(ServerCase):
+    """WorkBuddy 整段识别记录的积分（ai_calls.credit）要在明细与统计里回显。"""
+
+    def test_ai_calls_and_stats_return_credit(self):
+        con = sqlite3.connect(str(self.srv.data_dir / "meetings.db"))
+        try:
+            con.execute(
+                "INSERT INTO ai_calls (ts, kind, action, provider, model, meeting_id, title,"
+                " owner_uid, ok, ms, amount, unit, in_tokens, out_tokens, cost, credit, detail)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (int(time.time()), "asr", "录音文件识别", "workbuddy", "wb-asr", "", "积分回显测试",
+                 ADMIN["X-Trim-Userid"], 1, 8800, 369.5, "sec", 0, 0, 0.0, 4.69, "demo"))
+            con.commit()
+        finally:
+            con.close()
+        code, d, _ = self.srv.get("/api/admin/ai-calls?q=%E7%A7%AF%E5%88%86%E5%9B%9E%E6%98%BE%E6%B5%8B%E8%AF%95",
+                                  ADMIN, via="socket")
+        self.assertEqual(code, 200)
+        self.assertAlmostEqual(d["credit"], 4.69, places=4)
+        item = [it for it in d["items"] if it["title"] == "积分回显测试"][0]
+        self.assertAlmostEqual(item["credit"], 4.69, places=4)
+        self.assertEqual((item["amount"], item["unit"], item["cost"]), (369.5, "sec", 0.0))
+        code, s, _ = self.srv.get("/api/admin/ai-stats?days=1", ADMIN, via="socket")
+        self.assertEqual(code, 200)
+        self.assertAlmostEqual(s["total"]["credit"], 4.69, places=4)
+        self.assertAlmostEqual(s["all_credit"], 4.69, places=4)
+
+
+# ============================ 每日积分任务接口 ============================
+
+class RewardsApiTests(ServerCase):
+    """内置 CLI 每日积分任务接口：仅管理员可读状态 / 手动触发。"""
+
+    def test_status_requires_admin(self):
+        code, d, _ = self.srv.get("/api/wb/rewards/status", ALICE, via="socket")
+        self.assertIn(code, (401, 403))
+        code, d, _ = self.srv.get("/api/wb/rewards/status", ADMIN, via="socket")
+        self.assertEqual(code, 200)
+        self.assertTrue(d.get("ok"))
+        self.assertIn("enabled", d)
+        self.assertIn("done_today", d)
+        self.assertIn("last", d)
+
+    def test_run_requires_admin(self):
+        code, d, _ = self.srv.post("/api/wb/rewards/run", ALICE, {}, via="socket")
+        self.assertIn(code, (401, 403))
+
+    def test_run_without_login_returns_error_not_crash(self):
+        code, d, _ = self.srv.post("/api/wb/rewards/run", ADMIN, {}, via="socket")
+        self.assertEqual(code, 200)
+        self.assertIn("ok", d)
+        if not d.get("ok"):
+            self.assertIn("未登录", d.get("error", ""))
+
+
+# ============================ 内置 WorkBuddy 未登录提示接口 ============================
+
+class WbNoticeApiTests(ServerCase):
+    """首页 / 参数配置页顶部提示：默认有纪要走 WorkBuddy，未登录应 show=True。"""
+
+    def test_notice_endpoint_shape_and_values(self):
+        code, d, _ = self.srv.get("/api/wb/notice")
+        self.assertEqual(code, 200)
+        for k in ("show", "uses", "labels", "reason", "message",
+                  "authenticated", "cli_present", "node", "expired"):
+            self.assertIn(k, d)
+        self.assertTrue(d["show"])
+        self.assertIn("llm", d["uses"])
+        self.assertTrue(d["reason"])
+        raw = json.dumps(d)
+        for secret in (SECRET_ID, SECRET_KEY, LLM_KEY):
+            self.assertNotIn(secret, raw)
+        code, d2, _ = self.srv.get("/api/wb/notice", ALICE, via="socket")
+        self.assertEqual(code, 200)
+        self.assertEqual(d2["show"], d["show"])
+
+
+class WbNoticeUnusedApiTests(ServerCase):
+    """全部改成非 WorkBuddy 后即使没登录也不提示。"""
+
+    CFG = {"ASR_RT_PROVIDER": "local", "ASR_OFF_PROVIDER": "local",
+           "LLM_PROVIDER": "api"}
+
+    def test_notice_hidden_when_builtin_unused(self):
+        code, d, _ = self.srv.get("/api/wb/notice", ADMIN, via="socket")
+        self.assertEqual(code, 200)
+        self.assertFalse(d["show"])
+        self.assertEqual(d["uses"], [])
+        self.assertEqual(d["message"], "")
 
 
 # ============================ 路由表 ============================

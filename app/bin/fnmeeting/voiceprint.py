@@ -16,7 +16,17 @@ from pathlib import Path
 from .aicalls import ai_bind, log_ai_call
 from .config import UPLOAD_DIR
 from .db import db_connect, kv_get, kv_set
-from .local_ai import _cosine, _emb_floats, local_sv_embed, local_sv_health, vp_local_model, vp_provider, vp_threshold
+from .local_ai import (
+    _cosine,
+    _emb_floats,
+    local_sv_embed,
+    local_sv_health,
+    vp_db_provider,
+    vp_local_like,
+    vp_local_model,
+    vp_provider,
+    vp_threshold,
+)
 from .media import audio_seconds, find_ffmpeg
 from .tc_sign import _api_creds, tc_api
 from .textutil import parse_transcript_lines
@@ -81,7 +91,7 @@ def voiceprint_enroll(group: str, name: str, wav: Path) -> tuple[str, bytes | No
     腾讯模式返回云端给的 VoicePrintId；本地模式生成 lvp_ 前缀的本地 ID，
     向量随行存进 voiceprints.embedding，不调腾讯云。
     """
-    if vp_provider() == "local":
+    if vp_local_like():
         t0 = time.time()
         try:
             emb = local_sv_embed(wav)
@@ -136,7 +146,7 @@ def vp_health(force: bool = False, ttl: int = 600) -> dict:
     结果先落库：成功的 7 天内不再重复探测，失败的 10 分钟后允许重探。
     """
     now = time.time()
-    if vp_provider() == "local":
+    if vp_local_like():
         # 本地声纹：只探 speech-lab 有没有这个模型，不花钱、不用落库
         h = local_sv_health(force=force)
         return {"ts": now if h.get("ok") else 0.0, "checked": True, "running": False,
@@ -238,7 +248,7 @@ def voiceprint_identify(group: str, wav: Path,
     「最后会议 + 当时相似度」，会议追溯也要按模版精确列出用过它的会议。
     owner_uid 非空时严格限定只比对这个人自己名下的声纹（旧项目组里可能混着别人的模版）。
     """
-    if vp_provider() == "local":
+    if vp_local_like():
         t0 = time.time()
         q = _emb_floats(local_sv_embed(wav))
         with db_connect() as conn:
@@ -310,7 +320,7 @@ def auto_identify_speakers(meeting_id: str, audio_path: Path, owner_uid: str,
     provider = vp_provider()
     debug: dict = {"provider": provider, "group": group_id_for_user(owner_uid),
                    "pool": 0, "calls": 0, "scores": {}, "error": ""}
-    if provider == "local":
+    if vp_local_like(provider):
         h = local_sv_health()
         if not h.get("ok"):
             debug["error"] = h.get("error") or "本地声纹服务不可用"
@@ -328,7 +338,7 @@ def auto_identify_speakers(meeting_id: str, audio_path: Path, owner_uid: str,
 
     threshold = vp_threshold()
     vp_bind = ai_bind(meeting_id).push()
-    groups = ([group_id_for_user(owner_uid)] if provider == "local"
+    groups = ([group_id_for_user(owner_uid)] if vp_local_like(provider)
               else vp_groups_for_owner(owner_uid))
     debug["pool"] = len(groups)
     tmp_dir = UPLOAD_DIR / f"{meeting_id}_vp"
@@ -353,7 +363,7 @@ def auto_identify_speakers(meeting_id: str, audio_path: Path, owner_uid: str,
                     except Exception as e:  # noqa: BLE001
                         err = str(e)
                         debug["calls"] = debug.get("calls", 0) + 1
-                        if provider == "local":
+                        if vp_local_like(provider):
                             # 本地没有腾讯那套错误码：连不上/模型异常就记下来换下一段
                             if not debug["error"]:
                                 debug["error"] = err
@@ -421,7 +431,7 @@ def vp_template_count(owner_uid: str, name: str) -> int:
     with db_connect() as conn:
         row = conn.execute(
             "SELECT COUNT(*) c FROM voiceprints WHERE owner_uid=? AND name=?"
-            " AND voiceprint_id<>'' AND provider=?", (owner_uid, name, vp_provider())).fetchone()
+            " AND voiceprint_id<>'' AND provider=?", (owner_uid, name, vp_db_provider())).fetchone()
     return int((row["c"] if row else 0) or 0)
 
 def vp_name_taken(owner_uid: str, name: str) -> bool:
@@ -431,7 +441,7 @@ def vp_name_taken(owner_uid: str, name: str) -> bool:
     with db_connect() as conn:
         row = conn.execute(
             "SELECT 1 FROM voiceprints WHERE owner_uid=? AND name=? AND provider=? LIMIT 1",
-            (owner_uid, name, vp_provider())).fetchone()
+            (owner_uid, name, vp_db_provider())).fetchone()
     return row is not None
 
 def vp_known_names(owner_uid: str, limit: int = 120) -> list[str]:
@@ -589,7 +599,7 @@ def enroll_meeting_speakers(meeting_id: str, audio_path: Path, owner_uid: str, p
     返回 {"ok": 新增模版数, "skip": 跳过数, "full": 是否撞到容量上限, "last": 最后一条说明}。
     """
     out = {"ok": 0, "skip": 0, "full": False, "last": ""}
-    provider = vp_provider()
+    provider = vp_db_provider()
     if provider == "local":
         h = local_sv_health()
         if not h.get("ok"):
@@ -741,7 +751,7 @@ def migrate_voiceprint_owners(force: bool = False) -> dict:
     然后用那场会议的录音重新注册到该用户的组，成功后尽力删掉旧项目组里的那一份，
     避免同一个人留两份声纹。幂等：voiceprints 里已有该用户同名声纹的直接跳过。
     """
-    if vp_provider() == "local":
+    if vp_local_like():
         return {"done": True, "skipped": True, "error": "当前声纹来源是本地库，旧腾讯声纹无需迁移"}
     if not force and kv_get("vp_owner_migration"):
         return {"done": True, "skipped": True}

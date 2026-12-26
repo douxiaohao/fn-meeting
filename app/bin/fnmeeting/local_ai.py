@@ -19,16 +19,16 @@ from .textutil import _ts_label
 
 
 def asr_provider(which: str) -> str:
-    """which: rt=实时识别 / off=整段识别。返回 tencent、local、qwen 或 workbuddy。"""
+    """which: rt=实时识别 / off=整段识别。返回 tencent、local、qwen 或 workbuddy（默认）。"""
     key = "ASR_RT_PROVIDER" if which == "rt" else "ASR_OFF_PROVIDER"
-    v = str(CFG.get(key, "tencent")).strip().lower()
+    v = str(CFG.get(key, "workbuddy") or "workbuddy").strip().lower()
     if v in ("local", "sherpa", "ondevice"):
         return "local"
     if v in ("qwen", "dashscope", "bailian"):
         return "qwen"
-    if v in ("workbuddy", "wb"):
-        return "workbuddy"
-    return "tencent"
+    if v in ("tencent", "tc", "trtc"):
+        return "tencent"
+    return "workbuddy"
 
 def local_asr_base() -> str:
     return str(CFG.get("ASR_LOCAL_URL", "http://127.0.0.1:8099")).rstrip("/")
@@ -53,16 +53,32 @@ def local_asr_post(path: str, body: bytes, timeout: float = 60.0) -> dict:
         raise RuntimeError(f"本地识别请求失败: {e}") from e
 
 def vp_provider() -> str:
-    """声纹来源：tencent=腾讯云，local=本地 speech-lab。"""
-    v = str(CFG.get("VP_PROVIDER", "tencent")).strip().lower()
-    return "local" if v in ("local", "sherpa", "ondevice") else "tencent"
+    """声纹来源：builtin=随包内置模型（默认），local=本地 speech-lab，tencent=腾讯云。"""
+    v = str(CFG.get("VP_PROVIDER", "builtin") or "builtin").strip().lower()
+    if v in ("local", "sherpa", "ondevice"):
+        return "local"
+    if v in ("tencent", "tc"):
+        return "tencent"
+    return "builtin"
 
-def vp_local_model() -> str:
+def vp_local_like(prov: str | None = None) -> bool:
+    """是否「本地系」声纹（speech-lab 或随包内置模型），向量存本地、不产生云端费用。"""
+    return (prov or vp_provider()) in ("local", "builtin")
+
+def vp_db_provider() -> str:
+    """声纹库行里的 provider 值：本地系共用 'local'（内置与 speech-lab 用同一个 wespeaker，
+    向量格式一致，切到内置模型后原有本地声纹库可继续使用）。"""
+    return "local" if vp_local_like() else "tencent"
+
+def vp_local_model(provider: str | None = None) -> str:
+    prov = provider or vp_provider()
+    if prov == "builtin":
+        return "wespeaker"
     return str(CFG.get("VP_LOCAL_MODEL", "wespeaker")).strip() or "wespeaker"
 
 def vp_threshold() -> float:
-    """当前声纹来源的判定阈值，统一 0~100 制（本地是余弦×100）。"""
-    if vp_provider() == "local":
+    """当前声纹来源的判定阈值，统一 0~100 制（本地/内置是余弦×100）。"""
+    if vp_local_like():
         try:
             return float(CFG.get("VP_LOCAL_THRESHOLD", "55") or 55)
         except (TypeError, ValueError):
@@ -72,8 +88,16 @@ def vp_threshold() -> float:
     except (TypeError, ValueError):
         return 70.0
 
-def local_sv_post(path: str, body: bytes, timeout: float = 30.0) -> dict:
-    """把 PCM 推给本地声纹服务（与识别共用 speech-lab 地址）。"""
+def local_sv_post(path: str, body: bytes, timeout: float = 30.0,
+                  provider: str | None = None) -> dict:
+    """把 PCM 推给本地声纹服务：speech-lab 走 HTTP 地址，内置模型走随包声纹引擎。
+
+    provider 可显式指定（后台「检测」在保存前探某一侧时用），缺省按当前配置。
+    """
+    if (provider or vp_provider()) == "builtin":
+        from . import vp_builtin
+        method = "POST" if path.startswith("/api/sv/embed") else "GET"
+        return vp_builtin.request(method, path, body if method == "POST" else b"", timeout=timeout)
     url = local_asr_base() + path
     req = Request(url, data=body or b"", method="POST",
                   headers={"Content-Type": "application/octet-stream"})
@@ -119,13 +143,27 @@ def _cosine(a: tuple, b: tuple) -> float:
 
 _SV_HEALTH = {"at": 0.0, "data": {}}
 
-def local_sv_health(force: bool = False) -> dict:
-    """探一次本地声纹服务（缓存 30 秒），看目标模型是否已部署。"""
+def local_sv_health(force: bool = False, provider: str | None = None) -> dict:
+    """探一次本地声纹服务（缓存 30 秒），看目标模型是否已部署。
+
+    provider 可显式指定 "local"（speech-lab）或 "builtin"（随包内置模型）；
+    指定时不读写缓存，结果反映这一次探测。
+    """
     now = time.time()
-    if not force and now - _SV_HEALTH["at"] < 30:
+    prov = provider or vp_provider()
+    use_cache = provider is None
+    if use_cache and not force and now - _SV_HEALTH["at"] < 30:
         return _SV_HEALTH["data"]
-    out: dict = {"ok": False, "url": local_asr_base(), "model": vp_local_model(),
+    model = vp_local_model(prov)
+    out: dict = {"ok": False, "url": local_asr_base(), "model": model,
                  "models": [], "error": ""}
+    if prov == "builtin":
+        from . import vp_builtin
+        out.update(vp_builtin.health())
+        if use_cache:
+            _SV_HEALTH["at"] = now
+            _SV_HEALTH["data"] = out
+        return out
     try:
         with urlopen(local_asr_base() + "/api/sv/models", timeout=4) as resp:
             d = json.loads(resp.read().decode("utf-8"))
@@ -136,15 +174,16 @@ def local_sv_health(force: bool = False) -> dict:
         elif not names:
             out["error"] = "speech-lab 里没有部署声纹模型"
         else:
-            want = vp_local_model().lower()
+            want = model.lower()
             if not any(want in n.lower() for n in names):
                 out["error"] = f"没有模型 {vp_local_model()}，可选 {', '.join(names)}"
             else:
                 out["ok"] = True
     except Exception as e:  # noqa: BLE001
         out["error"] = str(getattr(e, "reason", "") or e)
-    _SV_HEALTH["at"] = now
-    _SV_HEALTH["data"] = out
+    if use_cache:
+        _SV_HEALTH["at"] = now
+        _SV_HEALTH["data"] = out
     return out
 
 _LOCAL_HEALTH = {"at": 0.0, "data": {}}

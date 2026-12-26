@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from urllib.parse import quote
 
+from .config import wb_mode
 from .local_ai import asr_provider, local_asr_model, local_asr_post
 from .qwen import (
     _QWEN_LIVE,
@@ -77,12 +78,24 @@ class LiveMixin:
             is_wb = sid in _WB_LIVE_SIDS
         if (is_wb or asr_provider("rt") == "workbuddy") and not is_qwen:
             try:
-                d = wb_asr_http("POST", f"/api/v1/asr/live/push?sid={quote(sid)}",
-                                raw=body, timeout=30)
+                if wb_mode() == "internal":
+                    # 内置 CLI：会话就在本进程（wb_internal.asr_live），直接推 PCM
+                    from . import wb_internal
+                    d = wb_internal.live_get(sid).push(body)
+                else:
+                    d = wb_asr_http("POST", f"/api/v1/asr/live/push?sid={quote(sid)}",
+                                    raw=body, timeout=30)
             except Exception as e:  # noqa: BLE001
                 with _WB_LIVE_LOCK:
                     _WB_LIVE_SIDS.discard(sid)
-                return self._send_json({"detail": str(e)}, 502)
+                if wb_mode() == "internal":
+                    try:
+                        from . import wb_internal
+                        wb_internal.live_end(sid)
+                    except Exception:  # noqa: BLE001
+                        pass
+                return self._send_json({"detail": str(e), "ok": False, "error": str(e),
+                                        "lines": [], "text": ""}, 502)
             return self._send_json(d)
         if is_qwen or asr_provider("rt") == "qwen":
             try:
@@ -125,6 +138,13 @@ class LiveMixin:
             is_wb = sid in _WB_LIVE_SIDS
             _WB_LIVE_SIDS.discard(sid)
         if (is_wb or asr_provider("rt") == "workbuddy") and not is_qwen:
+            if wb_mode() == "internal":
+                try:
+                    from . import wb_internal
+                    d = wb_internal.live_end(sid)
+                except Exception as e:  # noqa: BLE001
+                    d = {"ok": False, "detail": str(e), "error": str(e), "lines": [], "text": ""}
+                return self._send_json(d)
             try:
                 d = wb_asr_http("POST", f"/api/v1/asr/live/end?sid={quote(sid)}",
                                 raw=b"", timeout=20)

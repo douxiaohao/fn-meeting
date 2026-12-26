@@ -1,0 +1,833 @@
+{
+  "name": "@genie/agent-cli",
+  "version": "2.176.0",
+  "description": "Use CodeBuddy, Tencent's AI assistant, right from your terminal. CodeBuddy can understand your codebase, edit files, run terminal commands, and handle entire workflows for you.",
+  "main": "lib/node/index.js",
+  "typings": "lib/node/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./lib/node/index.d.ts",
+      "default": "./lib/node/index.js"
+    },
+    "./testing": {
+      "@genie/monorepo": "./src/testing.ts",
+      "types": "./types/codebuddy-code/testing.d.ts",
+      "import": "./lib/testing.js",
+      "require": "./lib/testing.js",
+      "default": "./lib/testing.js"
+    },
+    "./server": {
+      "@genie/monorepo": "./src/node/server/index.ts",
+      "types": "./dist-server/types/node/server/index.d.ts",
+      "import": "./server.mjs",
+      "require": "./server.cjs"
+    },
+    "./src/node/multitask": {
+      "types": "./src/node/multitask/index.ts",
+      "default": "./src/node/multitask/index.ts"
+    },
+    "./node/*": {
+      "types": "./src/node/*.ts",
+      "default": "./src/node/*.ts"
+    },
+    "./src/*": {
+      "types": "./src/*.ts",
+      "default": "./src/*.ts"
+    },
+    "./package.json": "./package.json",
+    "./mods/client": {
+      "types": "./types/mod-client.d.ts"
+    },
+    "./*": "./*"
+  },
+  "license": "SEE LICENSE IN README.md",
+  "bin": {
+    "codebuddy-code": "./bin/codebuddy",
+    "codebuddy": "./bin/codebuddy",
+    "cbc": "./bin/codebuddy",
+    "cbc-prewarm": "./bin/cbc-prewarm",
+    "codebuddy-lowmem": "./bin/codebuddy-lowmem"
+  },
+  "dependencies": {
+    "@a2a-js/sdk": "^1.0.1",
+    "@agentclientprotocol/sdk": "catalog:",
+    "@celljs/core": "3.7.8",
+    "@celljs/express-adapter": "3.7.8",
+    "@celljs/http": "3.7.8",
+    "@celljs/mvc": "3.7.8",
+    "@celljs/web": "3.7.8",
+    "@genie/agent-client-protocol": "workspace:*",
+    "@genie/agent-provider": "workspace:*",
+    "@genie/ai": "workspace:*",
+    "@genie/at-rest-crypto": "workspace:*",
+    "@genie/authentication": "workspace:*",
+    "@genie/cbc-tui": "workspace:*",
+    "@genie/cbc-worker": "workspace:*",
+    "@genie/code-ratio": "workspace:*",
+    "@genie/core": "workspace:*",
+    "@genie/enterprise-policy": "workspace:*",
+    "@genie/product": "workspace:*",
+    "@genie/prompts": "workspace:*",
+    "@genie/runtime": "workspace:*",
+    "@genie/sandbox-cli": "workspace:*",
+    "@genie/telemetry": "workspace:*",
+    "@modelcontextprotocol/sdk": "1.29.0",
+    "@openai/agents": "0.5.2",
+    "@openai/agents-core": "0.5.2",
+    "@opentelemetry/api": "^1.8.0",
+    "@tencent/agentdr-sdk": "^1.0.1",
+    "@tencent/galileo-node-sdk": "0.3.17-beta.5",
+    "@tencent/galileo-semantic-conventions": "^0.2.0",
+    "@tencent/tcaicc": "1.4.0",
+    "@types/diff-match-patch": "^1.0.36",
+    "@types/fuzzy-search": "^2.1.5",
+    "@types/semver": "^7.7.1",
+    "@types/which": "^3.0.4",
+    "@types/yauzl": "^3.4.0",
+    "@xterm/headless": "^5.5.0",
+    "acorn": "^8.11.3",
+    "acorn-walk": "^8.3.4",
+    "ajv": "^8.17.1",
+    "ajv-formats": "^3.0.1",
+    "ansi-escapes": "^7.0.0",
+    "asciichart": "^1.5.25",
+    "async-mutex": "^0.5.0",
+    "centrifuge": "^5.5.3",
+    "chalk": "^5.4.1",
+    "cli-highlight": "^2.1.11",
+    "cli-spinners": "^2.9.2",
+    "cli-table3": "^0.6.5",
+    "cli-truncate": "^4.0.0",
+    "commander": "^11.1.0",
+    "common-tags": "^1.8.2",
+    "diff": "^8.0.2",
+    "diff-match-patch": "^1.0.5",
+    "e2b": "2.3.6",
+    "effect": "catalog:effect4",
+    "fast-deep-equal": "^3.1.3",
+    "fast-glob": "^3.3.2",
+    "figures": "^6.1.0",
+    "fs-extra": "^11.3.3",
+    "fuzzy-search": "^3.2.1",
+    "glob": "^11.0.3",
+    "gradient-string": "^3.0.0",
+    "http-proxy-agent": "^7.0.2",
+    "https-proxy-agent": "^7.0.5",
+    "iconv-lite": "^0.6.3",
+    "ignore": "^7.0.5",
+    "ink": "6.3.1",
+    "ink-spinner": "^5.0.0",
+    "jimp": "^0.22",
+    "jschardet": "^3.1.4",
+    "jsonc-parser": "^3.2.0",
+    "jsonrepair": "^3.13.0",
+    "lru-cache": "^11.1.0",
+    "marked": "^16.1.1",
+    "minimatch": "^10.0.3",
+    "minisearch": "^7.2.0",
+    "nano-spawn": "^0.2.0",
+    "nunjucks": "3.2.4",
+    "openai": "^6.20.0",
+    "picomatch": "^2.3.1",
+    "postinstall-postinstall": "^2.1.0",
+    "qrcode": "^1.5.4",
+    "react": "catalog:react19",
+    "react-test-renderer": "19.1.2",
+    "reflect-metadata": "0.1.14",
+    "reverse-line-reader": "0.2.6",
+    "rxjs": "^6.6.0",
+    "semver": "^7.7.2",
+    "shell-quote": "^1.8.3",
+    "string-width": "^4.2.3",
+    "strip-ansi": "^7.1.0",
+    "tar-stream": "^3.1.7",
+    "terminal-link": "^5.0.0",
+    "turndown": "^7.2.0",
+    "undici": "^6.21.3",
+    "use-context-selector": "^2.0.0",
+    "uuid": "^9.0.1",
+    "uuidv7": "^1.2.1",
+    "vscode-jsonrpc": "^8.2.0",
+    "vscode-languageserver-protocol": "^3.17.5",
+    "vscode-uri": "^3.0.7",
+    "which": "^5.0.0",
+    "ws": "^8.18.3",
+    "yaml": "^2.5.1",
+    "yauzl": "^3.4.0",
+    "zod": "<=3.25.67",
+    "zod-to-json-schema": "^3.24.6"
+  },
+  "optionalDependencies": {
+    "@lydell/node-pty": "1.2.0-beta.14",
+    "@lydell/node-pty-darwin-arm64": "1.2.0-beta.14",
+    "@lydell/node-pty-darwin-x64": "1.2.0-beta.14",
+    "@lydell/node-pty-linux-x64": "1.2.0-beta.14",
+    "@lydell/node-pty-win32-arm64": "1.2.0-beta.14",
+    "@lydell/node-pty-win32-x64": "1.2.0-beta.14",
+    "koffi": "^2.10.1",
+    "@tencent-ai/sandbox-cli-darwin-arm64": "5.11.8",
+    "@tencent-ai/sandbox-cli-darwin-x64": "5.11.8",
+    "@tencent-ai/sandbox-cli-linux-arm64": "5.11.8",
+    "@tencent-ai/sandbox-cli-linux-x64": "5.11.8",
+    "@tencent-ai/sandbox-cli-win32-x64": "5.11.8"
+  },
+  "keywords": [
+    "genie-component",
+    "cell-component",
+    "codebuddy",
+    "ai-assistant",
+    "terminal",
+    "cli"
+  ],
+  "files": [
+    "dist",
+    "dist-server",
+    "server.cjs",
+    "server.mjs",
+    "bin",
+    "vendor",
+    "builtin",
+    "types",
+    "CHANGELOG.md",
+    "product.json",
+    "product.*.json",
+    "!customization.json",
+    "!dist/*.tgz",
+    "!dist/manifest.json"
+  ],
+  "homepage": "https://cnb.cool/codebuddy/codebuddy-code",
+  "bugs": {
+    "url": "https://cnb.cool/codebuddy/codebuddy-code/-/issues"
+  },
+  "publishConfig": {
+    "access": "public",
+    "name": "@tencent-ai/codebuddy-code"
+  },
+  "scripts": {
+    "lint": "genie-lint --increase",
+    "a2a:inbound": "node scripts/manual-a2a-inbound.mjs",
+    "a2a:server": "node --experimental-strip-types scripts/manual-a2a-server.mjs",
+    "a2a:session": "node --experimental-strip-types scripts/manual-a2a-session.mjs",
+    "build:windows-job": "node scripts/build-windows-job.cjs",
+    "build:windows-job:rust": "node scripts/build-windows-job.cjs --rust",
+    "check:windows-job": "node scripts/build-windows-job.cjs --check",
+    "clean": "rimraf lib dist dist-server dist-workbuddy .dist-headless .dist-lite-wb tsconfig.tsbuildinfo",
+    "test:e2e": "vitest run --config vitest.e2e.config.mjs",
+    "test:quality": "node scripts/run-quality-tests.mjs",
+    "quality:list": "node scripts/quality/quality-cli.mjs list",
+    "quality:run": "node scripts/quality/quality-cli.mjs run",
+    "quality:trace": "tsx scripts/quality-trace.ts",
+    "quality:record": "tsx scripts/quality-record.ts",
+    "build:web-ui": "node -e \"const fs=require('fs');fs.rmSync('dist/web-ui',{recursive:true,force:true});fs.cpSync('src/node/remote-gateway/web-ui/dist','dist/web-ui',{recursive:true})\" && node scripts/build-docs.js && node scripts/generate-webui-embed.js",
+    "build:builtin-embed": "node scripts/generate-builtin-embed.js",
+    "patch": "concurrently \"npx genie patch -s ../../build/patches/cli-saas .\" \"npx genie patch -s ../../build/patches/cli-saas/product.internal.json -n product.internal.json .\" \"npx genie patch -s ../../build/patches/cli-saas/product.ioa.json -n product.ioa.json .\" \"npx genie patch -s ../../build/patches/cli-saas/product.cloudhosted.json -n product.cloudhosted.json .\" \"npx genie patch -s ../../build/patches/cli-saas/product.selfhosted.json -n product.selfhosted.json .\"",
+    "package": "node scripts/package-target.js package",
+    "package:headless": "node scripts/package-target.js package:headless",
+    "package:standalone": "pnpm run package && goreleaser release --snapshot --clean",
+    "package:all": "node scripts/package-target.js package:all",
+    "package:standalone-all": "pnpm run package:all && goreleaser release --snapshot --clean",
+    "custom:base": "node scripts/make-base-package.mjs",
+    "custom:package": "tsx scripts/custom-package-builder.mjs",
+    "custom:standalone": "tsx scripts/custom-standalone-builder.mjs",
+    "custom:standalone-all": "tsx scripts/custom-standalone-builder.mjs --all",
+    "dev": "pnpm run patch && cross-env CELL_PROJECT_HOME_PATH=dist cell serve -m externals",
+    "dev-proxy": "cross-env HTTP_PROXY=http://localhost:8899 HTTPS_PROXY=http://localhost:8899 NODE_TLS_REJECT_UNAUTHORIZED=0 pnpm run dev",
+    "start": "node bin/codebuddy",
+    "start-proxy": "pnpm run package && cross-env HTTP_PROXY=http://localhost:8899 HTTPS_PROXY=http://localhost:8899 node bin/codebuddy",
+    "serve": "node bin/codebuddy --serve",
+    "serve:port": "node bin/codebuddy --serve --port 3000",
+    "changeset": "changeset",
+    "changeset:merge": "changeset version && git checkout package.json",
+    "publish:check": "pnpm run package:all && node ../../build/scripts/cli-publish-check.js",
+    "prepublishOnly": "pnpm run package:all && node ../../build/scripts/prepublish.js",
+    "bundle": "cross-env USE_RSPACK=1 CELL_NO_WATCH=1 CELL_PROJECT_HOME_PATH=dist cell build -m externals -p && node scripts/lazy-chunk-transform.mjs && node scripts/lazy-manifest.mjs dist lazy && node scripts/build-job-broker.cjs",
+    "bundle:headless": "pnpm run bundle:headless:build && node scripts/copy-headless-dist.mjs",
+    "bundle:lite-wb": "pnpm run bundle:lite-wb:build && node scripts/copy-lite-wb-dist.mjs",
+    "bundle:server": "node scripts/build-server.cjs",
+    "bundle:headless:build": "cross-env USE_RSPACK=1 CELL_NO_WATCH=1 CELL_PROJECT_HOME_PATH=.dist-headless cell build -m externals,headless -p && node scripts/lazy-chunk-transform.mjs .dist-headless/codebuddy-headless.js lazy-headless && node scripts/lazy-manifest.mjs .dist-headless lazy-headless",
+    "bundle:lite-wb:build": "cross-env USE_RSPACK=1 CELL_NO_WATCH=1 CELL_PROJECT_HOME_PATH=.dist-lite-wb cell build -m externals,headless,lite-wb -p && node scripts/lazy-manifest.mjs .dist-lite-wb lazy-lite-wb",
+    "package:workbuddy": "node scripts/package-target.js package:workbuddy",
+    "gen:repl-worker-source": "node ../cbc-worker/scripts/gen-worker-source.mjs --entry src/node/tools/repl/worker/repl-worker.ts --out src/node/tools/repl/repl-worker-source.generated.ts --const REPL_WORKER_SOURCE",
+    "check:repl-worker-source": "node ../cbc-worker/scripts/gen-worker-source.mjs --entry src/node/tools/repl/worker/repl-worker.ts --out src/node/tools/repl/repl-worker-source.generated.ts --const REPL_WORKER_SOURCE --check",
+    "check:compile-deps": "node scripts/compile-deps.mjs --check",
+    "bundle:server:default": "node scripts/build-server.cjs --preset=default",
+    "gen:mod-types": "node scripts/gen-mod-types.mjs",
+    "check:native-bindings": "node scripts/check-native-bindings.cjs",
+    "test:native-bindings": "node --test scripts/check-native-bindings.test.cjs"
+  },
+  "devDependencies": {
+    "@celljs/cli": "3.7.8",
+    "@celljs/dev-server": "3.7.8",
+    "@changesets/cli": "^2.29.7",
+    "@effect/vitest": "catalog:effect4",
+    "@genie/cbc-testkit": "workspace:*",
+    "@genie/cbc-a2a": "workspace:*",
+    "@genie/cbc-checkpoint": "workspace:*",
+    "@genie/cbc-core": "workspace:*",
+    "@genie/cbc-resource-report": "workspace:*",
+    "@genie/cbc-cron": "workspace:*",
+    "@genie/cbc-daemon": "workspace:*",
+    "@genie/cbc-goal": "workspace:*",
+    "@genie/cbc-plugins": "workspace:*",
+    "@genie/cbc-shared": "workspace:*",
+    "@genie/cbc-update": "workspace:*",
+    "@genie/cbc-workflow": "workspace:*",
+    "@genie/cbc-worktree": "workspace:*",
+    "@genie/cli": "workspace:*",
+    "@genie/style-guide": "workspace:*",
+    "@genie/vitest-config": "workspace:*",
+    "@rsdoctor/rspack-plugin": "^1.6.3",
+    "@rspack/core": "^1.3.0",
+    "@types/acorn": "^4.0.6",
+    "@types/common-tags": "^1.8.4",
+    "@types/express": "^4.17.21",
+    "@types/fs-extra": "^11.0.4",
+    "@types/inquirer": "^9.0.3",
+    "@types/jsonwebtoken": "^9.0.10",
+    "@types/node": "catalog:",
+    "@types/nunjucks": "^3.2.6",
+    "@types/qrcode": "^1.5.5",
+    "@types/react": "catalog:react19",
+    "@types/react-test-renderer": "^19.1.0",
+    "@types/shell-quote": "^1.7.5",
+    "@types/sinon": "^10.0.15",
+    "@types/tar-stream": "^3.1.4",
+    "@types/turndown": "^5.0.5",
+    "@types/uuid": "^9.0.8",
+    "@types/ws": "^8.18.1",
+    "@types/yazl": "^3.3.0",
+    "concurrently": "catalog:",
+    "eslint-plugin-no-unsanitized": "^4.1.4",
+    "express": "^4.21.0",
+    "just-bash": "^3.3.0",
+    "memfs": "^4.49.0",
+    "node-forge": "^1.4.0",
+    "patch-package": "^8.0.0",
+    "playwright-core": "^1.59.1",
+    "react-devtools-core": "^6.1.5",
+    "selfsigned": "^2.4.1",
+    "sinon": "^15.2.0",
+    "tcp-websocket": "^1.0.0",
+    "tsx": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:",
+    "yazl": "^3.3.1",
+    "esbuild": "^0.25.12"
+  },
+  "nx": {
+    "targets": {
+      "dev": {
+        "dependsOn": [
+          "gen:repl-worker-source",
+          "^compile",
+          "patch"
+        ]
+      },
+      "package": {
+        "dependsOn": [
+          "build:web-ui",
+          "gen:mod-types"
+        ],
+        "cache": false,
+        "outputs": [
+          "{projectRoot}/dist",
+          "{projectRoot}/types"
+        ]
+      },
+      "package:all": {
+        "dependsOn": [
+          "build:web-ui",
+          "bundle:headless",
+          "bundle:lite-wb",
+          "bundle:server",
+          "gen:mod-types"
+        ],
+        "cache": false,
+        "outputs": [
+          "{projectRoot}/dist",
+          "{projectRoot}/types"
+        ]
+      },
+      "package:headless": {
+        "dependsOn": [
+          "bundle:headless"
+        ],
+        "cache": false,
+        "outputs": [
+          "{projectRoot}/dist"
+        ]
+      },
+      "test:e2e": {
+        "dependsOn": [
+          "package:all"
+        ]
+      },
+      "test:quality": {
+        "dependsOn": [
+          "package:all"
+        ],
+        "cache": false
+      },
+      "prepublishOnly": {
+        "dependsOn": [
+          "^compile"
+        ]
+      },
+      "serve": {
+        "dependsOn": [
+          "package"
+        ]
+      },
+      "build:windows-job": {
+        "cache": false,
+        "inputs": [
+          "{projectRoot}/native/no-orphans/**/*",
+          "{projectRoot}/scripts/build-windows-job.cjs"
+        ],
+        "outputs": [
+          "{projectRoot}/bin/native/win32-x64/job-object.node",
+          "{projectRoot}/bin/native/win32-arm64/job-object.node",
+          "{projectRoot}/bin/native/job-object.d.ts"
+        ]
+      },
+      "build:builtin-embed": {
+        "dependsOn": [
+          "gen:mod-types"
+        ],
+        "cache": true,
+        "inputs": [
+          "{projectRoot}/scripts/generate-builtin-embed.js",
+          "{projectRoot}/builtin/**/*"
+        ],
+        "outputs": [
+          "{projectRoot}/bun/builtin-embed.js"
+        ]
+      },
+      "patch": {
+        "cache": true,
+        "inputs": [
+          "{workspaceRoot}/build/patches/cli-saas/**/*",
+          "{projectRoot}/product.json"
+        ],
+        "outputs": [
+          "{projectRoot}/product.json",
+          "{projectRoot}/product.internal.json",
+          "{projectRoot}/product.ioa.json",
+          "{projectRoot}/product.cloudhosted.json",
+          "{projectRoot}/product.selfhosted.json"
+        ],
+        "dependsOn": [
+          "@genie/cli:compile"
+        ]
+      },
+      "bundle": {
+        "dependsOn": [
+          "gen:repl-worker-source",
+          "^compile",
+          "build:builtin-embed",
+          "build:windows-job",
+          "patch",
+          "prepare:cell-runtime"
+        ],
+        "cache": true,
+        "inputs": [
+          "production",
+          "^production"
+        ],
+        "outputs": [
+          "{projectRoot}/dist/codebuddy.js",
+          "{projectRoot}/dist/codebuddy-broker.js",
+          "{projectRoot}/dist/lazy"
+        ]
+      },
+      "bundle:headless": {
+        "dependsOn": [
+          "bundle",
+          "bundle:headless:build"
+        ],
+        "cache": true,
+        "inputs": [
+          "{projectRoot}/scripts/copy-headless-dist.mjs",
+          "{projectRoot}/scripts/bundle-artifacts.js",
+          {
+            "dependentTasksOutputFiles": "**/.dist-headless/**/*",
+            "transitive": false
+          }
+        ],
+        "outputs": [
+          "{projectRoot}/dist/codebuddy-headless.js",
+          "{projectRoot}/dist/lazy-headless"
+        ],
+        "executor": "nx:run-commands",
+        "options": {
+          "command": "node scripts/copy-headless-dist.mjs",
+          "cwd": "packages/agent-cli"
+        }
+      },
+      "bundle:lite-wb": {
+        "dependsOn": [
+          "bundle",
+          "bundle:lite-wb:build"
+        ],
+        "cache": true,
+        "inputs": [
+          "{projectRoot}/scripts/copy-lite-wb-dist.mjs",
+          "{projectRoot}/scripts/bundle-artifacts.js",
+          {
+            "dependentTasksOutputFiles": "**/.dist-lite-wb/**/*",
+            "transitive": false
+          }
+        ],
+        "outputs": [
+          "{projectRoot}/dist/codebuddy-lite-wb.mjs",
+          "{projectRoot}/dist/lazy-lite-wb"
+        ],
+        "executor": "nx:run-commands",
+        "options": {
+          "command": "node scripts/copy-lite-wb-dist.mjs",
+          "cwd": "packages/agent-cli"
+        }
+      },
+      "bundle:server": {
+        "dependsOn": [
+          "bundle"
+        ],
+        "cache": true,
+        "inputs": [
+          "production",
+          "^production"
+        ],
+        "outputs": [
+          "{projectRoot}/dist-server"
+        ]
+      },
+      "build:web-ui": {
+        "dependsOn": [
+          "bundle",
+          "@genie/agent-cli-web-ui:build"
+        ],
+        "cache": false,
+        "inputs": [
+          {
+            "dependentTasksOutputFiles": "packages/agent-cli/src/node/remote-gateway/web-ui/dist/**/*",
+            "transitive": false
+          },
+          "{workspaceRoot}/apps/ide/docs/**/*",
+          "{projectRoot}/scripts/build-docs.js",
+          "{projectRoot}/scripts/generate-webui-embed.js"
+        ],
+        "outputs": [
+          "{projectRoot}/dist/web-ui",
+          "{projectRoot}/bun/web-ui-embed.js"
+        ]
+      },
+      "start": {
+        "dependsOn": [
+          "package"
+        ],
+        "cache": false
+      },
+      "prepare:cell-runtime": {
+        "command": "node scripts/prepare-cell-runtime.cjs",
+        "options": {
+          "cwd": "packages/agent-cli"
+        },
+        "dependsOn": [
+          "^compile",
+          "build:builtin-embed",
+          "build:windows-job",
+          "patch"
+        ],
+        "cache": false
+      },
+      "bundle:headless:build": {
+        "dependsOn": [
+          "gen:repl-worker-source",
+          "^compile",
+          "build:builtin-embed",
+          "build:windows-job",
+          "patch",
+          "prepare:cell-runtime"
+        ],
+        "cache": true,
+        "inputs": [
+          "production",
+          "^production",
+          {
+            "dependentTasksOutputFiles": "**/*",
+            "transitive": false
+          },
+          {
+            "env": "CODEBUDDY_DISABLE_LAZY_CHUNKS"
+          },
+          {
+            "env": "CBC_BUNDLE_DUPLICATE_NO_ALIAS"
+          },
+          {
+            "env": "CBC_BUNDLE_DUPLICATE_STRICT"
+          },
+          {
+            "env": "CBC_BUNDLE_DUPLICATE_ALLOW"
+          },
+          {
+            "env": "CBC_BUNDLE_DUPLICATE_REPORT"
+          },
+          {
+            "env": "CBC_LITE_WB_HEAVY_GUARD"
+          },
+          {
+            "env": "CBC_LITE_WB_HEAVY_GUARD_STRICT"
+          },
+          {
+            "env": "CBC_LITE_WB_BUNDLE_STATS"
+          },
+          {
+            "env": "RSDOCTOR"
+          },
+          {
+            "env": "RSDOCTOR_DISABLE_SERVER"
+          }
+        ],
+        "outputs": [
+          "{projectRoot}/.dist-headless"
+        ]
+      },
+      "bundle:lite-wb:build": {
+        "dependsOn": [
+          "gen:repl-worker-source",
+          "^compile",
+          "build:builtin-embed",
+          "build:windows-job",
+          "patch",
+          "prepare:cell-runtime"
+        ],
+        "cache": true,
+        "inputs": [
+          "production",
+          "^production",
+          {
+            "dependentTasksOutputFiles": "**/*",
+            "transitive": false
+          },
+          {
+            "env": "CODEBUDDY_DISABLE_LAZY_CHUNKS"
+          },
+          {
+            "env": "CBC_BUNDLE_DUPLICATE_NO_ALIAS"
+          },
+          {
+            "env": "CBC_BUNDLE_DUPLICATE_STRICT"
+          },
+          {
+            "env": "CBC_BUNDLE_DUPLICATE_ALLOW"
+          },
+          {
+            "env": "CBC_BUNDLE_DUPLICATE_REPORT"
+          },
+          {
+            "env": "CBC_LITE_WB_HEAVY_GUARD"
+          },
+          {
+            "env": "CBC_LITE_WB_HEAVY_GUARD_STRICT"
+          },
+          {
+            "env": "CBC_LITE_WB_BUNDLE_STATS"
+          },
+          {
+            "env": "RSDOCTOR"
+          },
+          {
+            "env": "RSDOCTOR_DISABLE_SERVER"
+          }
+        ],
+        "outputs": [
+          "{projectRoot}/.dist-lite-wb"
+        ]
+      },
+      "package:workbuddy": {
+        "dependsOn": [
+          "bundle:headless:build",
+          "bundle:lite-wb:build"
+        ],
+        "cache": true,
+        "inputs": [
+          "{projectRoot}/scripts/package-target.js",
+          "{projectRoot}/scripts/bundle-artifacts.js",
+          {
+            "dependentTasksOutputFiles": "**/*",
+            "transitive": false
+          }
+        ],
+        "outputs": [
+          "{projectRoot}/dist-workbuddy"
+        ]
+      },
+      "gen:repl-worker-source": {
+        "cache": true,
+        "inputs": [
+          "{projectRoot}/src/node/tools/repl/worker/**/*",
+          "{projectRoot}/src/node/tools/repl/repl-worker-protocol.ts",
+          "{workspaceRoot}/packages/cbc-worker/src/node/**/*",
+          "{workspaceRoot}/packages/cbc-worker/scripts/gen-worker-source.mjs"
+        ],
+        "outputs": [
+          "{projectRoot}/src/node/tools/repl/repl-worker-source.generated.ts"
+        ]
+      },
+      "gen:mod-types": {
+        "cache": true,
+        "inputs": [
+          "{workspaceRoot}/packages/cbc-plugins/vendor/claude-code/index.d.ts",
+          "{workspaceRoot}/packages/cbc-plugins/src/node/mods/types/events.ts",
+          "{projectRoot}/scripts/mod-api-catalog.cjs",
+          "{projectRoot}/scripts/gen-mod-types.mjs",
+          "{projectRoot}/scripts/gen-mod-client-types.mjs",
+          "{projectRoot}/src/node/remote-gateway/web-ui/src/mod-sdk/**/*.ts",
+          "{workspaceRoot}/packages/cbc-shared/src/common/mod-client.ts",
+          "{workspaceRoot}/packages/cbc-shared/src/common/mod-appearance.ts",
+          "{workspaceRoot}/packages/cbc-shared/src/common/agent-browser.ts"
+        ],
+        "outputs": [
+          "{projectRoot}/types/codebuddy-code.d.ts",
+          "{projectRoot}/types/codebuddy-code/testing.d.ts",
+          "{projectRoot}/builtin/mods/host-api.json",
+          "{projectRoot}/types/mod-client.d.ts"
+        ]
+      },
+      "check:repl-worker-source": {
+        "cache": true,
+        "inputs": [
+          "{projectRoot}/src/node/tools/repl/worker/**/*",
+          "{projectRoot}/src/node/tools/repl/repl-worker-protocol.ts",
+          "{workspaceRoot}/packages/cbc-worker/src/node/**/*",
+          "{workspaceRoot}/packages/cbc-worker/scripts/gen-worker-source.mjs",
+          "{projectRoot}/src/node/tools/repl/repl-worker-source.generated.ts"
+        ]
+      },
+      "compile": {
+        "executor": "nx:run-commands",
+        "cache": true,
+        "dependsOn": [
+          "gen:repl-worker-source",
+          "check:native-bindings"
+        ],
+        "outputs": [
+          "{projectRoot}/lib",
+          "{projectRoot}/tsconfig.app.tsbuildinfo"
+        ],
+        "options": {
+          "cwd": "packages/agent-cli",
+          "command": "tsc --build tsconfig.app.json"
+        }
+      },
+      "typecheck": {
+        "dependsOn": [
+          "compile",
+          "^compile"
+        ],
+        "outputs": [],
+        "options": {
+          "cwd": "packages/agent-cli",
+          "command": "tsc -p tsconfig.spec.json --noEmit"
+        }
+      },
+      "test": {
+        "dependsOn": [
+          "gen:repl-worker-source"
+        ]
+      },
+      "lint": {
+        "dependsOn": [
+          "check:repl-worker-source",
+          "check:compile-deps",
+          "check:native-bindings"
+        ]
+      },
+      "check:compile-deps": {
+        "cache": true,
+        "inputs": [
+          "{projectRoot}/tsconfig.app.json",
+          "{projectRoot}/scripts/compile-deps.mjs",
+          "{projectRoot}/package.json",
+          "{workspaceRoot}/packages/*/tsconfig*.json",
+          "{workspaceRoot}/dev-packages/*/tsconfig*.json"
+        ]
+      },
+      "bundle:server:default": {
+        "dependsOn": [
+          "bundle"
+        ],
+        "cache": true,
+        "inputs": [
+          "production",
+          "^production"
+        ],
+        "outputs": [
+          "{projectRoot}/dist-server-default"
+        ]
+      },
+      "check:native-bindings": {
+        "dependsOn": [
+          {
+            "projects": [
+              "@genie/agent-client-protocol",
+              "@genie/agent-core",
+              "@genie/agent-craft",
+              "@genie/agent-craft-core",
+              "@genie/agent-history",
+              "@genie/agent-mcp",
+              "@genie/agent-provider",
+              "@genie/agent-sdk",
+              "@genie/agent-sdk-js",
+              "@genie/ai",
+              "@genie/at-rest-crypto",
+              "@genie/authentication",
+              "@genie/binary-manager",
+              "@genie/cb-chat-ui",
+              "@genie/cbc-core",
+              "@genie/cbc-shared",
+              "@genie/cbc-worker",
+              "@genie/chat-sdk",
+              "@genie/cli",
+              "@genie/code-ratio",
+              "@genie/codebase",
+              "@genie/codebase-codenexus",
+              "@genie/context",
+              "@genie/context-engine",
+              "@genie/context-viewer-components",
+              "@genie/conversation-render",
+              "@genie/core",
+              "@genie/enterprise-policy",
+              "@genie/grammar",
+              "@genie/knowledge-base",
+              "@genie/models",
+              "@genie/monitor",
+              "@genie/product",
+              "@genie/prompts",
+              "@genie/runtime",
+              "@genie/sandbox-cli",
+              "@genie/telemetry",
+              "@genie/wb-components"
+            ],
+            "target": "compile"
+          }
+        ],
+        "cache": true,
+        "inputs": [
+          "production",
+          "^production",
+          "{projectRoot}/scripts/check-native-bindings.cjs",
+          "{workspaceRoot}/pnpm-lock.yaml",
+          {
+            "dependentTasksOutputFiles": "**/*.d.ts",
+            "transitive": true
+          }
+        ]
+      }
+    },
+    "implicitDependencies": [
+      "@genie/agent-cli-web-ui",
+      "@genie/plugin-core"
+    ]
+  }
+}

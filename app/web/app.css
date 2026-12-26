@@ -49,6 +49,8 @@
     }
     .warn .ico { color: var(--warn-ico); flex: none; margin-top: 1px; }
     .warn .txt { flex: 1; }
+    .warn .wb-go { color: inherit; font-weight: 650; margin-left: 4px; white-space: nowrap; text-decoration: underline; }
+    .warn .wb-go.hidden { display: none; }
 
     /* 卡片：大圆角、轻阴影、紧凑内边距 */
     .card {

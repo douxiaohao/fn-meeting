@@ -6,7 +6,7 @@ import json
 import os
 from pathlib import Path
 
-VERSION = "1.17.1"
+VERSION = "1.18.0"
 # 后端目录（app/bin），tmeet 可执行文件等相对它定位
 BIN_DIR = Path(__file__).resolve().parent.parent
 
@@ -105,7 +105,7 @@ def load_config() -> dict:
             pass
     for key in ("TC_SDKAPPID", "TC_SECRETKEY", "TC_API_SECRETID", "TC_API_SECRETKEY",
                 "LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL",
-                "LLM_PROVIDER", "WB_LLM_BASE_URL", "WB_LLM_TOKEN", "WB_LLM_MODEL",
+                "LLM_PROVIDER", "WB_MODE", "WB_LLM_BASE_URL", "WB_LLM_TOKEN", "WB_LLM_MODEL",
                 "TC_ENGINE", "TC_LANGUAGE",
                 "TC_ASR_HOST", "TC_RT_ENGINE", "VP_THRESHOLD",
                 "VP_PROVIDER", "VP_LOCAL_MODEL", "VP_LOCAL_THRESHOLD",
@@ -122,9 +122,12 @@ def load_config() -> dict:
             cfg[key] = val
     cfg.setdefault("LLM_BASE_URL", "https://api.deepseek.com/v1")
     cfg.setdefault("LLM_MODEL", "deepseek-chat")
-    # 纪要来源（1.13.0）：api=OpenAI 兼容的云端接口（原路径），workbuddy=NAS 上常驻登录的
-    # WorkBuddy 客户端中继（/api/v1/llm/completions，复用已有会话、不额外产生 API 费用）
-    cfg.setdefault("LLM_PROVIDER", "api")
+    # 纪要来源（1.13.0）：api=OpenAI 兼容的云端接口（原路径），workbuddy=WorkBuddy（NAS 客户端中继或内置 CLI）。
+    # 1.18.0 起默认 workbuddy + 内置 CLI，装好扫码登录即可用，不需要另配 API Key
+    cfg.setdefault("LLM_PROVIDER", "workbuddy")
+    # WorkBuddy 取用方式（1.18.0）：internal=项目内置的最小化 WorkBuddy CLI（默认，免配中继地址与令牌，后台扫码登录）；
+    # external=外部中继（沿用旧逻辑，兼容已有部署）
+    cfg.setdefault("WB_MODE", "internal")
     cfg.setdefault("WB_LLM_BASE_URL", "http://127.0.0.1:23882")
     cfg.setdefault("WB_LLM_MODEL", "deepseek-v4.1-flash")
     cfg.setdefault("TC_ENGINE", "bigmodel")
@@ -133,10 +136,10 @@ def load_config() -> dict:
     cfg.setdefault("TC_RT_ENGINE", "bigmodel")
     # 实时识别（边录边上屏）总开关，1=开 0=关；关掉后录音只走结束时整段识别，省一笔实时费用
     cfg.setdefault("RT_ENABLED", "1")
-    # 识别服务来源：tencent=腾讯云，local=NAS 上的 sherpa-onnx（speech-lab 容器），
-    # qwen=阿里云百炼 Qwen-Audio-ASR（1.12.0）
-    cfg.setdefault("ASR_RT_PROVIDER", "tencent")
-    cfg.setdefault("ASR_OFF_PROVIDER", "tencent")
+    # 识别服务来源：workbuddy=WorkBuddy（默认，内置 CLI / 外部中继，装好扫码登录即可用），
+    # tencent=腾讯云，local=NAS 上的 sherpa-onnx（speech-lab 容器），qwen=阿里云百炼 Qwen-Audio-ASR（1.12.0）
+    cfg.setdefault("ASR_RT_PROVIDER", "workbuddy")
+    cfg.setdefault("ASR_OFF_PROVIDER", "workbuddy")
     cfg.setdefault("ASR_LOCAL_URL", "http://127.0.0.1:8099")
     cfg.setdefault("ASR_LOCAL_MODEL", "paraformer")
     # Qwen（阿里云百炼）：整段走异步转写（带说话人分离），实时上屏走后端代理的 WebSocket 流式识别
@@ -151,8 +154,9 @@ def load_config() -> dict:
     cfg.setdefault("ASR_LOCAL_DIARIZE", "1")
     cfg.setdefault("ASR_LOCAL_DIARIZE_MODEL", "wespeaker")
     cfg.setdefault("VP_THRESHOLD", "70")
-    # 声纹来源：tencent=腾讯云，local=本地 speech-lab（1.11.5）
-    cfg.setdefault("VP_PROVIDER", "tencent")
+    # 声纹来源：builtin=随应用打包的内置模型（1.18.0，默认，仅 wespeaker，免装 speech-lab），
+    # local=本地 speech-lab（1.11.5），tencent=腾讯云
+    cfg.setdefault("VP_PROVIDER", "builtin")
     cfg.setdefault("VP_LOCAL_MODEL", "wespeaker")
     # 本地阈值用 0~100 制（余弦相似度×100），55 对应 0.55
     cfg.setdefault("VP_LOCAL_THRESHOLD", "55")
@@ -167,3 +171,8 @@ _TRUTHY = {"1", "true", "on", "yes", "y"}
 def rt_enabled() -> bool:
     """实时识别（边录边上屏）是否开启，来源是「设置」里的 RT_ENABLED。"""
     return str(CFG.get("RT_ENABLED", "1")).strip().lower() in _TRUTHY
+
+def wb_mode() -> str:
+    """WorkBuddy 取用方式：internal=内置 CLI（默认），external=外部中继（旧逻辑）。"""
+    v = str(CFG.get("WB_MODE", "internal") or "internal").strip().lower()
+    return "external" if v in ("external", "relay", "http") else "internal"

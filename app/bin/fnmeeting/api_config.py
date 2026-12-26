@@ -9,7 +9,7 @@ from urllib.parse import parse_qs
 
 from .aicalls import ai_price
 from .cloud import llm_provider, wb_llm_base, wb_llm_model, wb_llm_token
-from .config import _TRUTHY, CFG, OVERRIDE_FILE, VERSION, rt_enabled
+from .config import _TRUTHY, CFG, OVERRIDE_FILE, VERSION, rt_enabled, wb_mode
 from .local_ai import (
     _LOCAL_HEALTH,
     _SV_HEALTH,
@@ -20,11 +20,25 @@ from .local_ai import (
     local_diarize_enabled,
     local_diarize_model,
     local_sv_health,
+    vp_local_like,
     vp_local_model,
     vp_provider,
     vp_threshold,
 )
 from .qwen import qwen_api_key, qwen_base_url, qwen_diarize_enabled, qwen_model, qwen_ws_url
+
+
+def _wb_internal_status() -> dict:
+    """内置 WorkBuddy CLI 状态摘要（不拉起子进程，只读登录态与已有网关状态）。"""
+    try:
+        from . import wb_internal
+        st = wb_internal.status(start=False)
+        return {k: st.get(k) for k in ("cli_present", "node", "gateway_ready", "authenticated",
+                                       "nickname", "uid_tail", "expires_at", "expired",
+                                       "refreshable", "error")}
+    except Exception as e:  # noqa: BLE001
+        return {"cli_present": False, "gateway_ready": False, "authenticated": False,
+                "error": str(e)}
 
 
 class ConfigMixin:
@@ -71,7 +85,7 @@ class ConfigMixin:
             "vp_local_model": vp_local_model(),
             "vp_local_threshold": float(CFG.get("VP_LOCAL_THRESHOLD", "55") or 55),
             "vp_local_health": (local_sv_health()
-                                if (vp_provider() == "local" or _SV_HEALTH["at"])
+                                if (vp_local_like() or _SV_HEALTH["at"])
                                 else {"ok": None}),
             # 引擎与模型
             "rt_engine": CFG.get("TC_RT_ENGINE", "bigmodel"),
@@ -103,11 +117,16 @@ class ConfigMixin:
             "llm_model": CFG.get("LLM_MODEL", ""),
             "llm_configured": bool(llm),
             "llm_provider": llm_provider(),
+            # WorkBuddy 取用方式（1.18.0）：internal=内置 CLI（默认），external=外部中继
+            "wb_mode": wb_mode(),
+            "wb_internal": _wb_internal_status(),
             "wb_llm_base_url": wb_llm_base(),
             "wb_llm_model": wb_llm_model(),
-            "wb_llm_configured": bool(wb_llm_token()),
+            "wb_llm_configured": bool(wb_llm_token()) or (wb_mode() == "internal" and bool(_wb_internal_status().get("authenticated"))),
             "wb_llm_token_tail": (wb_llm_token()[-4:] if wb_llm_token() else ""),
-            "llm_active_configured": bool(wb_llm_token() if llm_provider() == "workbuddy" else llm),
+            "llm_active_configured": bool(
+                (wb_llm_token() or (wb_mode() == "internal" and _wb_internal_status().get("authenticated")))
+                if llm_provider() == "workbuddy" else llm),
             # 费用估算单价（元/小时、元/千次、元/百万 token）
             "ai_price": {
                 "asr_hour": ai_price("ASR_HOUR"),
@@ -124,7 +143,7 @@ class ConfigMixin:
             "override_path": str(OVERRIDE_FILE),
             "version": VERSION,
         }
-        data["voiceprint"] = (bool(local_sv_health().get("ok")) if vp_provider() == "local"
+        data["voiceprint"] = (bool(local_sv_health().get("ok")) if vp_local_like()
                               else bool(sid and skey))
         data["threshold"] = vp_threshold()
         if not admin:
@@ -143,7 +162,7 @@ class ConfigMixin:
                    "QWEN_API_KEY", "QWEN_BASE_URL", "QWEN_MODEL_OFF", "QWEN_MODEL_RT",
                    "QWEN_DIARIZE", "QWEN_SPEAKER_COUNT", "QWEN_LANGUAGE",
                    "LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL",
-                   "LLM_PROVIDER", "WB_LLM_BASE_URL", "WB_LLM_TOKEN", "WB_LLM_MODEL",
+                   "LLM_PROVIDER", "WB_MODE", "WB_LLM_BASE_URL", "WB_LLM_TOKEN", "WB_LLM_MODEL",
                    "AI_PRICE_ASR_HOUR", "AI_PRICE_VP_KCALL",
                    "AI_PRICE_LLM_IN", "AI_PRICE_LLM_OUT",
                    "AI_PRICE_QWEN_OFF_IN", "AI_PRICE_QWEN_OFF_OUT",
@@ -215,9 +234,14 @@ class ConfigMixin:
             patch["VP_THRESHOLD"] = str(int(thr)) if thr.is_integer() else str(thr)
         if "VP_PROVIDER" in patch:
             v = patch["VP_PROVIDER"].strip().lower()
-            if v not in ("tencent", "local"):
-                return self._send_json({"detail": "声纹来源只能是 tencent 或 local"}, 400)
+            if v in ("builtin", "embedded", "internal"):
+                v = "builtin"
+            if v not in ("tencent", "local", "builtin"):
+                return self._send_json({"detail": "声纹来源只能是 tencent、local 或 builtin（内置模型）"}, 400)
             patch["VP_PROVIDER"] = v
+            if v == "builtin":
+                patch.setdefault("VP_LOCAL_MODEL", "wespeaker")
+                patch["VP_LOCAL_MODEL"] = "wespeaker"
         if "VP_LOCAL_MODEL" in patch:
             patch["VP_LOCAL_MODEL"] = (re.sub(r"[^A-Za-z0-9._-]", "", patch["VP_LOCAL_MODEL"])
                                        or "wespeaker")
@@ -260,6 +284,14 @@ class ConfigMixin:
                 patch["LLM_PROVIDER"] = "api"
             else:
                 return self._send_json({"detail": "纪要来源只能是 api 或 workbuddy"}, 400)
+        if "WB_MODE" in patch:
+            v = patch["WB_MODE"].strip().lower()
+            if v in ("internal", "builtin", "embedded", "cli", "local"):
+                patch["WB_MODE"] = "internal"
+            elif v in ("external", "relay", "remote"):
+                patch["WB_MODE"] = "external"
+            else:
+                return self._send_json({"detail": "WorkBuddy 取用方式只能是 internal（内置 CLI）或 external（外部中继）"}, 400)
         if "WB_LLM_BASE_URL" in patch:
             u = patch["WB_LLM_BASE_URL"].strip().rstrip("/")
             if not u:
