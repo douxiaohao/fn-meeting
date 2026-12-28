@@ -773,9 +773,10 @@ class ResummarizePromptApiTests(ServerCase):
         # 不能把带说话人分段的逐字稿当纯文本（此前重新生成时先替换姓名，导致误判）
         self.assertNotIn("没有逐句时间戳", sysp)
         self.assertIn("逐字稿每行以 [起始秒,结束秒,spk:xxx] 开头", sysp)
-        # 声纹库姓名参考照常带上
+        # 声纹库姓名参考照常带上，且要求同音错字一律改成名单写法
         self.assertIn("【声纹库姓名参考】", sysp)
         self.assertIn("王小明", sysp)
+        self.assertIn("一律改写", sysp)
         # speaker_map 的姓名/占位称呼已在逐字稿正文里
         self.assertIn("spk:张三", userp)
         self.assertIn("spk:说话人2", userp)

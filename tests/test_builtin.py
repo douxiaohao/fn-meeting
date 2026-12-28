@@ -621,6 +621,37 @@ class NoticeTests(unittest.TestCase):
         self.assertFalse(r["node"])
 
 
+
+class VoiceprintHintTests(unittest.TestCase):
+    """声纹库姓名参考：硬规则（同音/错字一律改成名单写法、全文统一、不加括号说明）。"""
+
+    def test_hint_states_hard_rules(self):
+        from fnmeeting import voiceprint as vp
+        with mock.patch.object(vp, "vp_known_names", return_value=["包忆雯", "刘旖", "陆遥"]):
+            out = vp.with_vp_name_hint("SYS", "1002")
+        self.assertTrue(out.startswith("SYS"))
+        for x in ("【声纹库姓名参考】", "包忆雯", "刘旖", "陆遥", "权威写法",
+                  "一律改写", "写法完全一致", "不要保留错别字", "括号注释"):
+            self.assertIn(x, out)
+        with mock.patch.object(vp, "vp_known_names", return_value=[]):
+            self.assertEqual(vp.with_vp_name_hint("SYS", ""), "SYS")
+
+    def test_known_names_include_more_than_old_120_cap(self):
+        from fnmeeting import voiceprint as vp
+        fake_rows = [{"name": "人%d" % i, "u": 200 - i} for i in range(130)]
+        conn = mock.MagicMock()
+        conn.execute.return_value.fetchall.return_value = fake_rows
+        cm = mock.MagicMock()
+        cm.__enter__.return_value = conn
+        cm.__exit__.return_value = False
+        with mock.patch.object(vp, "db_connect", return_value=cm):
+            names = vp.vp_known_names("1002")
+        self.assertEqual(len(names), 130)
+        sql, params = conn.execute.call_args[0]
+        self.assertIn("LIMIT ?", sql)
+        self.assertGreaterEqual(params[-1], 500)
+
+
 class ResummarizePromptTests(unittest.TestCase):
     """重新生成纪要：带说话人分段的逐字稿要沿用带时间轴提示词，并带上声纹库姓名参考。"""
 
@@ -649,6 +680,8 @@ class ResummarizePromptTests(unittest.TestCase):
         # 声纹库姓名作为纠错参考带进 system prompt
         self.assertIn("【声纹库姓名参考】", c["sys"])
         self.assertIn("王小明", c["sys"])
+        self.assertIn("一律改写", c["sys"])
+        self.assertIn("括号注释", c["sys"])
         # speaker_map 里的姓名/占位称呼进到逐字稿正文
         self.assertIn("spk:张三", c["user"])
         self.assertIn("spk:说话人2", c["user"])
