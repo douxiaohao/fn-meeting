@@ -982,7 +982,8 @@ class RouteTableTests(unittest.TestCase):
     def test_get_and_post_tables_do_not_overlap_unintentionally(self):
         H = self._handler_cls()
         overlap = set(H.GET_ROUTES) & set(H.POST_ROUTES)
-        self.assertEqual(overlap, {"/api/config", "/api/meetings"}, "仅这两个路径允许 GET/POST 并存")
+        self.assertEqual(overlap, {"/api/config", "/api/meetings", "/api/admin/auth-gateway"},
+                         "仅这三个路径允许 GET/POST 并存（后两个/三个均有明确语义）")
 
     def test_unknown_api_path_is_404_for_post(self):
         srv = make_server()

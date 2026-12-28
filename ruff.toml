@@ -7,7 +7,9 @@
 line-length = 120
 target-version = "py39"
 
-exclude = ["dist", "build", ".workbuddy"]
+# exclude：dist/build 打包产物；.workbuddy 工作区；vp-engine/pylib 为随包内置的第三方
+# Linux x86_64 依赖（numpy/sherpa_onnx），不属于本仓库源码，不纳入 lint
+exclude = ["dist", "build", ".workbuddy", "app/bin/vp-engine/pylib"]
 
 [lint]
 # E/W  pycodestyle 的错误与警告；F 未定义/未使用的名字与导入；

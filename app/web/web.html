@@ -44,6 +44,11 @@
     body.web .user .ava { width: 24px; height: 24px; background: #e8f0fe; color: var(--primary); }
     body.web .user .ava svg { width: 13px; height: 13px; }
     body.web .user:has(#whoami:empty) { display: none; }
+    body.web #logoutBtn { display: inline-flex; align-items: center; height: 34px; padding: 0 13px;
+      border-radius: 999px; border: 1px solid var(--line); background: #fff; color: #55657d;
+      font-size: 12.5px; font-weight: 600; cursor: pointer; font-family: inherit; box-shadow: none; }
+    body.web #logoutBtn:hover { background: #f7faff; border-color: #c9d8f5; }
+    body.web #logoutBtn.hidden { display: none !important; }
 
     /* 主体：左右对半 */
     .wwrap { max-width: 1320px; margin: 0 auto; padding: 20px 24px 44px; }
@@ -610,6 +615,7 @@
         </span>
         <span id="whoami"></span>
       </span>
+      <button class="ghost-btn hidden" id="logoutBtn" type="button">退出登录</button>
     </div>
   </div>
 </header>

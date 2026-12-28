@@ -7,6 +7,9 @@ import socket
 import threading
 from http.server import ThreadingHTTPServer
 
+from . import auth as auth_mod
+from . import external as external_mod
+from .api_accounts import AccountsMixin
 from .api_admin import AdminMixin
 from .api_base import BaseHandler
 from .api_config import ConfigMixin
@@ -21,8 +24,17 @@ from .voiceprint import backfill_record_durations, migrate_voiceprint_owners, vp
 from .wb_internal import rewards as wb_rewards
 
 
-class Handler(DispatchMixin, AdminMixin, TmeetMixin, ConfigMixin, LiveMixin, MeetingMixin, BaseHandler):
+class Handler(DispatchMixin, AccountsMixin, AdminMixin, TmeetMixin, ConfigMixin,
+              LiveMixin, MeetingMixin, BaseHandler):
     """fn-meeting HTTP 请求处理：按域拆成多个 mixin，这里组合成一个类。"""
+
+    zone = "gateway"
+
+
+class ExternalHandler(Handler):
+    """外部账号密码登录入口（独立监听端口）：忽略网关身份头，只认会话 Cookie。"""
+
+    zone = "external"
 
 class UnixHTTPServer(ThreadingHTTPServer):
     """监听 Unix Socket 的 HTTP 服务，供飞牛统一网关转发。"""
@@ -61,6 +73,10 @@ def _children_stop():
             mod.stop()
         except Exception:  # noqa: BLE001
             pass
+    try:
+        external_mod.stop()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _install_child_cleanup() -> None:
@@ -102,6 +118,14 @@ def main():
             print(f"fn-meeting unix socket: {SOCKET_PATH}", flush=True)
         except Exception as e:  # noqa: BLE001
             print(f"[warn] unix socket 启动失败: {e}", flush=True)
+
+    # 1.19.0：若之前开启了外部账号密码登录入口，启动时恢复监听（默认关闭不监听）
+    try:
+        gs = auth_mod.gateway_settings()
+        if gs.get("enabled"):
+            external_mod.start(int(gs["port"]), str(gs["bind"]))
+    except Exception as e:  # noqa: BLE001
+        print(f"[external] 启动外部登录入口失败: {e}", flush=True)
 
     print(f"fn-meeting listening on 127.0.0.1:{APP_PORT}, webroot={WEBROOT}", flush=True)
 

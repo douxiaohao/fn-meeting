@@ -21,15 +21,38 @@ function esc(s) {
     { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
+let CSRF_TOKEN = '';
+let EXT_MODE = false;
+
 async function api(path, opt) {
-  const r = await fetch(BASE + path, Object.assign({ credentials: 'same-origin' }, opt || {}));
+  const o = Object.assign({ credentials: 'same-origin' }, opt || {});
+  const method = (o.method || 'GET').toUpperCase();
+  if (method !== 'GET' && method !== 'HEAD') {
+    o.headers = Object.assign({}, o.headers || {});
+    if (CSRF_TOKEN && !o.headers['X-CSRF-Token']) o.headers['X-CSRF-Token'] = CSRF_TOKEN;
+  }
+  const r = await fetch(BASE + path, o);
   const ct = r.headers.get('content-type') || '';
   const data = ct.indexOf('json') >= 0 ? await r.json() : await r.text();
   if (!r.ok) {
+    if (EXT_MODE && r.status === 401 && path !== 'api/auth/login') {
+      location.replace(BASE + 'login.html');
+    }
+    if (r.status === 403 && data && data.code === 'must_change_password') {
+      location.replace(BASE + 'login.html?change=1');
+    }
     const msg = (data && data.detail) || (typeof data === 'string' ? data : '') || ('HTTP ' + r.status);
-    throw new Error(msg);
+    const err = new Error(msg);
+    err.status = r.status;
+    err.data = data;
+    throw err;
   }
   return data;
+}
+
+async function fnLogout() {
+  try { await api('api/auth/logout', { method: 'POST' }); } catch (e) { /* ignore */ }
+  location.replace(BASE + 'login.html');
 }
 
 /* ---------- 纪要渲染 ---------- */
@@ -2600,9 +2623,530 @@ $('logDownload').onclick = () => {
   downloadText(lg.file, lines.map((l) => `${l.t || ''} ${l.lv || 'INFO'} ${l.m || ''}`.trim()).join('\n') + '\n');
 };
 
+/* ---------- 账号管理（1.19.0） ---------- */
+
+const accSt = { items: [], nasUsers: [], gateway: null, editingId: 0 };
+
+function setAccMsg(id, msg, kind) {
+  const el = $(id);
+  if (!el) return;
+  if (!msg) { el.classList.add('hidden'); el.textContent = ''; return; }
+  el.textContent = msg;
+  el.classList.remove('hidden');
+  el.classList.remove('err', 'ok');
+  if (kind) el.classList.add(kind);
+}
+
+function accCountsText(c) {
+  c = c || {};
+  const parts = [];
+  if (c.meetings) parts.push(c.meetings + ' 场会议');
+  if (c.voiceprints) parts.push(c.voiceprints + ' 条声纹');
+  if (c.vp_matches) parts.push(c.vp_matches + ' 条声纹命中');
+  if (c.ai_calls) parts.push(c.ai_calls + ' 条 AI 调用');
+  if (c.tmeet_sync) parts.push(c.tmeet_sync + ' 条腾讯会议同步');
+  return parts.join('、') || '无';
+}
+
+async function loadAccounts() {
+  if (!st.admin) return;
+  try {
+    const [gw, acc, nas] = await Promise.all([
+      api('api/admin/auth-gateway'),
+      api('api/admin/accounts'),
+      api('api/admin/accounts/nas-users'),
+    ]);
+    accSt.gateway = gw;
+    accSt.items = (acc && acc.items) || [];
+    accSt.nasUsers = (nas && nas.items) || [];
+    setAccMsg('accMsg', '');
+    renderGateway();
+    renderAccounts();
+  } catch (e) {
+    setAccMsg('accMsg', '加载账号信息失败：' + e.message, 'err');
+  }
+}
+
+async function reloadGatewayOnly() {
+  try {
+    accSt.gateway = await api('api/admin/auth-gateway');
+    renderGateway();
+  } catch (e) { /* ignore */ }
+}
+
+function renderGateway() {
+  const gw = accSt.gateway;
+  if (!gw) return;
+  const s = gw.settings || {};
+  const srv = gw.server || {};
+  $('agEnabled').checked = !!s.enabled;
+  $('agPort').value = s.port || 12771;
+  const bindSel = $('agBind');
+  let hasOpt = false;
+  Array.from(bindSel.options).forEach((o) => { if (o.value === (s.bind || '127.0.0.1')) hasOpt = true; });
+  if (!hasOpt) {
+    const o = document.createElement('option');
+    o.value = s.bind; o.textContent = s.bind + '（自定义监听地址）';
+    bindSel.appendChild(o);
+  }
+  bindSel.value = s.bind || '127.0.0.1';
+  $('agHttpsOnly').checked = s.https_only !== false;
+  const badge = $('agStatus');
+  const sub = $('agStatusText');
+  if (srv.running) {
+    badge.textContent = '监听中 · ' + srv.bind + ':' + srv.port;
+    badge.className = 'acc-badge on';
+    sub.textContent = '正在监听 ' + srv.bind + ':' + srv.port + '，可通过反代 HTTPS 域名账号密码登录';
+  } else if (s.enabled) {
+    badge.textContent = '已开启但未监听';
+    badge.className = 'acc-badge err';
+    sub.textContent = '启动失败：' + (srv.error || '端口可能被占用，请修改端口后重试');
+  } else {
+    badge.textContent = '已关闭';
+    badge.className = 'acc-badge';
+    sub.textContent = '当前未开启，外部端口不监听';
+  }
+  const warn = $('agWarn');
+  if ((s.bind || '127.0.0.1') !== '127.0.0.1') {
+    warn.textContent = '⚠ 监听地址不是 127.0.0.1：请务必让 Lucky 终止 HTTPS 并传递 X-Forwarded-Proto: https，'
+      + '同时用 NAS 防火墙限制只有 Lucky 所在网段可访问该端口，切勿直接端口映射到公网。';
+    warn.classList.remove('hidden');
+  } else {
+    warn.classList.add('hidden');
+  }
+  const isLoop = (s.bind || '127.0.0.1') === '127.0.0.1';
+  $('agExample').textContent = 'Lucky 反代配置：后端地址 ' + (isLoop ? 'http://127.0.0.1:' : 'http://172.17.0.1:')
+    + (s.port || 12771) + '（' + (isLoop ? 'Lucky 需与 NAS 同机 host 网络' : 'Docker bridge 模式推荐，或 http://NAS局域网IP:' + (s.port || 12771))
+    + '）；子规则切到「定制模式」并开启「追加客户端协议头到指定Header」，Key 填 X-Forwarded-Proto；'
+    + '建议同时开启「追加客户端IP到指定Header」，Key 填 X-Real-IP；前端地址填你的 https:// 域名';
+}
+
+function renderAccounts() {
+  const body = $('accBody');
+  if (!body) return;
+  const items = accSt.items || [];
+  if (!items.length) {
+    body.innerHTML = '<tr><td colspan="7" style="color:#8a9099">还没有本地账号，点击右上角「新增账号」创建。'
+      + '未创建账号前无法开启外部登录入口。</td></tr>';
+    return;
+  }
+  body.innerHTML = items.map((a) => {
+    const role = a.is_admin ? '<span class="acc-role admin">管理员</span>' : '<span class="acc-role">普通用户</span>';
+    let link = '';
+    if (a.linked_uid) {
+      link = `<b>${esc(a.linked_name || a.linked_uid)}</b><div class="acc-sub">NAS uid ${esc(a.linked_uid)}</div>`;
+      const c = a.data_counts || {};
+      const n = (c.meetings || 0) + (c.voiceprints || 0);
+      if (n) link += `<div class="acc-sub">共享数据：${(c.meetings || 0)} 场会议 · ${(c.voiceprints || 0)} 条声纹</div>`;
+    } else {
+      link = '独立账号<div class="acc-sub">ext:' + a.id + '</div>';
+      const c = a.ext_counts || a.data_counts || {};
+      const total = Object.keys(c).reduce((s, k) => s + (Number(c[k]) || 0), 0);
+      if (total) link += `<div class="acc-sub">独立数据：${esc(accCountsText(c))}</div>`;
+    }
+    let state = '';
+    if (!a.enabled) state = '<span class="acc-state off">已停用</span>';
+    else if (a.locked) state = `<span class="acc-state lock">已锁定</span><div class="acc-sub">至 ${esc(fmtTime(a.locked_until))}</div>`;
+    else state = '<span class="acc-state">正常</span>';
+    if (a.must_change_password) state += '<div class="acc-sub">待改初始密码</div>';
+    if (a.locked) state += `<div class="acc-sub">连续失败 ${a.failed_count} 次</div>`;
+    const last = a.last_login_at
+      ? `${esc(fmtTime(a.last_login_at))}<div class="acc-sub">${esc(a.last_login_ip || '')}</div>`
+      : '<span style="color:#9aa1ab">从未登录</span>';
+    const ops = [];
+    ops.push(`<button type="button" class="btn-xs" data-act="edit" data-id="${a.id}">编辑</button>`);
+    ops.push(`<button type="button" class="btn-xs" data-act="pwd" data-id="${a.id}">重置密码</button>`);
+    ops.push(`<button type="button" class="btn-xs" data-act="toggle" data-id="${a.id}">${a.enabled ? '停用' : '启用'}</button>`);
+    if (a.active_sessions) {
+      ops.push(`<button type="button" class="btn-xs" data-act="revoke" data-id="${a.id}">强制下线</button>`);
+    }
+    if (a.locked) ops.push(`<button type="button" class="btn-xs" data-act="unlock" data-id="${a.id}">解锁</button>`);
+    ops.push(`<button type="button" class="btn-xs" data-act="sessions" data-id="${a.id}">会话/审计</button>`);
+    ops.push(`<button type="button" class="btn-xs danger" data-act="delete" data-id="${a.id}">删除</button>`);
+    return `<tr>
+      <td><b>${esc(a.username)}</b><div class="acc-sub">显示名：${esc(a.display_name || a.username)}</div></td>
+      <td>${role}</td>
+      <td>${link}</td>
+      <td>${state}</td>
+      <td>${last}</td>
+      <td><button type="button" class="btn-xs" data-act="sessions" data-id="${a.id}"
+        style="border:1px solid #dfe6f0;border-radius:7px;background:#fff;padding:4px 9px;cursor:pointer;font-size:11.5px;font-family:inherit">${a.active_sessions || 0} 个活跃</button></td>
+      <td><div class="acc-ops">${ops.join('')}</div></td>
+    </tr>`;
+  }).join('');
+}
+
+async function saveGateway() {
+  const gw = accSt.gateway || {};
+  const cur = gw.settings || {};
+  const enabled = $('agEnabled').checked;
+  if (!enabled && cur.enabled && !confirm('关闭外部登录入口会立即停止监听，并吊销全部外部账号的登录会话（需要重新登录）。确定关闭吗？')) {
+    $('agEnabled').checked = true;
+    return;
+  }
+  const port = Number($('agPort').value);
+  const payload = {
+    enabled: enabled,
+    port: port,
+    bind: $('agBind').value,
+    https_only: $('agHttpsOnly').checked,
+  };
+  const btn = $('agSave');
+  btn.disabled = true;
+  setAccMsg('agMsg', enabled ? '正在保存并启动外部监听…' : '正在关闭外部入口…', '');
+  try {
+    const r = await api('api/admin/auth-gateway', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+    });
+    let msg = enabled
+      ? '外部登录入口已开启，监听 ' + r.server.bind + ':' + r.server.port
+      : '外部登录入口已关闭，端口已停止监听，全部外部登录会话已失效';
+    if (r.warning) msg += '\n' + r.warning;
+    setAccMsg('agMsg', msg, 'ok');
+    accSt.gateway = Object.assign({}, gw, { settings: r.settings, server: r.server });
+    renderGateway();
+    renderAccounts();
+    toast(enabled ? '外部登录入口已开启' : '外部登录入口已关闭');
+  } catch (e) {
+    setAccMsg('agMsg', e.message || '保存失败', 'err');
+    $('agEnabled').checked = !!cur.enabled;
+    renderGateway();
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function buildLinkOptions(currentAcc) {
+  const sel = $('accFLink');
+  const curLink = currentAcc ? (currentAcc.linked_uid || '') : '';
+  let html = '<option value="">不关联（独立账号，数据存于独立命名空间）</option>';
+  const seen = new Set();
+  (accSt.nasUsers || []).forEach((u) => {
+    if (!u.uid || seen.has(u.uid)) return;
+    seen.add(u.uid);
+    const occupied = !!u.linked_account_id && (!currentAcc || u.linked_account_id !== currentAcc.id);
+    const owner = occupied ? (accSt.items.find((x) => x.id === u.linked_account_id) || null) : null;
+    const label = (u.name || '未命名') + '（uid ' + u.uid + '）'
+      + (occupied ? ' · 已被 ' + (owner ? owner.username : '其他账号') + ' 关联' : '');
+    html += `<option value="${esc(u.uid)}"${occupied ? ' disabled' : ''}`
+      + `${u.uid === curLink ? ' selected' : ''}>${esc(label)}</option>`;
+  });
+  if (curLink && !seen.has(curLink)) {
+    html += `<option value="${esc(curLink)}" selected>当前关联：${esc(curLink)}</option>`;
+  }
+  html += '<option value="__custom__">手动输入其他 NAS uid…</option>';
+  sel.innerHTML = html;
+  $('accFCustomUid').value = '';
+  $('accFCustomUid').classList.add('hidden');
+}
+
+function openAccModal(acc) {
+  accSt.editingId = acc ? acc.id : 0;
+  $('accModalTitle').textContent = acc ? ('编辑账号 · ' + acc.username) : '新增账号';
+  $('accFUser').value = acc ? acc.username : '';
+  $('accFUser').disabled = !!acc;
+  $('accFName').value = acc ? (acc.display_name || '') : '';
+  $('accFAdmin').checked = !!(acc && acc.is_admin);
+  $('accFMust').checked = acc ? !!acc.must_change_password : true;
+  $('accFPwWrap').classList.toggle('hidden', !!acc);
+  $('accFPw').value = '';
+  buildLinkOptions(acc || null);
+  const err = $('accModalErr');
+  err.classList.add('hidden');
+  err.textContent = '';
+  $('accModal').classList.remove('hidden');
+  setTimeout(() => { try { (acc ? $('accFName') : $('accFUser')).focus(); } catch (e) { /* ignore */ } }, 30);
+}
+
+function closeAccModal() {
+  $('accModal').classList.add('hidden');
+  accSt.editingId = 0;
+}
+
+function showPwdModal(title, who, password, tip) {
+  $('accPwdTitle').textContent = title;
+  $('accPwdWho').textContent = who;
+  $('accPwdVal').textContent = password;
+  $('accPwdTip').textContent = tip;
+  $('accPwdModal').classList.remove('hidden');
+}
+
+async function accSave() {
+  const id = accSt.editingId;
+  const errEl = $('accModalErr');
+  errEl.classList.add('hidden');
+  let link = $('accFLink').value;
+  if (link === '__custom__') link = $('accFCustomUid').value.trim();
+  const base = {
+    display_name: $('accFName').value.trim(),
+    is_admin: $('accFAdmin').checked,
+    linked_uid: link,
+    must_change_password: $('accFMust').checked,
+  };
+  let payload;
+  if (!id) {
+    payload = Object.assign({ username: $('accFUser').value.trim(), password: $('accFPw').value }, base);
+  } else {
+    payload = Object.assign({ id: id }, base);
+  }
+  const btn = $('accModalSave');
+  btn.disabled = true;
+  try {
+    let res;
+    try {
+      res = await api(id ? 'api/admin/accounts/update' : 'api/admin/accounts/create', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+      });
+    } catch (e) {
+      if (e.status === 409 && e.data && e.data.code === 'needs_merge') {
+        const msg = '该账号当前有独立数据：' + accCountsText(e.data.counts) + '。\n'
+          + '关联后这些数据会合并到目标 NAS 账号名下，且该账号当前登录会话会被强制下线，确定合并并关联吗？';
+        if (!confirm(msg)) return;
+        payload.merge_data = true;
+        res = await api('api/admin/accounts/update', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+        });
+      } else {
+        throw e;
+      }
+    }
+    closeAccModal();
+    if (!id && res && res.generated_password && res.initial_password) {
+      showPwdModal('初始密码', '账号「' + payload.username + '」已创建，初始密码如下（只显示一次）：',
+        res.initial_password, '请立即复制并交给用户，关闭后无法再查看。若该账号创建时未关联 NAS 账号，后续仍可在「编辑」中关联。');
+    } else {
+      toast(id ? '账号已更新' : '账号已创建');
+    }
+    await loadAccounts();
+  } catch (e) {
+    errEl.textContent = e.message || '保存失败';
+    errEl.classList.remove('hidden');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function openSessModal(acc) {
+  $('accSessTitle').textContent = '会话与认证记录 · ' + acc.username;
+  const body = $('accSessBody');
+  body.innerHTML = '<div style="color:#8a9099;font-size:12.5px">加载中…</div>';
+  $('accSessModal').classList.remove('hidden');
+  try {
+    const data = await api('api/admin/accounts/sessions?account_id=' + encodeURIComponent(acc.id));
+    const sessions = data.sessions || [];
+    const audit = data.audit || [];
+    const labels = {
+      login_ok: '登录成功', login_fail: '登录失败', lockout: '账号锁定', logout: '退出登录',
+      password_change: '修改密码', password_reset: '重置密码', account_create: '新增账号',
+      account_update: '更新账号', account_disable: '停用账号', account_delete: '删除账号',
+      link_change: '关联变更', gateway_on: '开启外部入口', gateway_off: '关闭外部入口',
+      session_revoke: '强制下线',
+    };
+    let html = `<div class="note" style="margin-bottom:8px"><strong>活跃会话（${sessions.length}）</strong>`;
+    if (sessions.length) {
+      html += ` <button type="button" class="btn" id="accSessRevoke" data-id="${acc.id}"
+        style="padding:4px 10px;font-size:12px;margin-left:8px">全部强制下线</button>`;
+    }
+    html += '</div>';
+    if (!sessions.length) {
+      html += '<div style="color:#8a9099;font-size:12.5px;margin-bottom:12px">当前没有活跃会话。</div>';
+    } else {
+      html += sessions.map((s) => `<div class="acc-sess-item">
+        <b>IP：</b>${esc(s.ip || '—')} <span class="acc-sub">（${esc(s.username || '')}）</span><br>
+        <b>最近活跃：</b>${esc(fmtTime(s.last_seen_at))}
+        <b style="margin-left:10px">登录时间：</b>${esc(fmtTime(s.created_at))}
+        <b style="margin-left:10px">过期：</b>${esc(fmtTime(s.expires_at))}<br>
+        <span class="acc-sub">UA：${esc(s.user_agent || '—')}</span>
+      </div>`).join('');
+    }
+    html += `<div class="note" style="margin:14px 0 6px"><strong>最近认证记录（${audit.length}）</strong></div>`;
+    if (!audit.length) {
+      html += '<div style="color:#8a9099;font-size:12.5px">暂无认证记录。</div>';
+    } else {
+      html += audit.map((r) => `<div class="acc-audit-item">
+        <span class="tm">${esc(fmtTime(r.ts))}</span>
+        <span class="${r.ok ? 'ok' : 'bad'}">${esc(labels[r.action] || r.action)}${r.ok ? '' : '（失败）'}</span>
+        <span>${esc(r.username || '')}</span>
+        <span class="acc-sub">${esc(r.ip || '')}</span>
+        <span class="acc-sub" style="flex-basis:100%">${esc(r.detail || '')}</span>
+      </div>`).join('');
+    }
+    body.innerHTML = html;
+    const rb = $('accSessRevoke');
+    if (rb) {
+      rb.onclick = async () => {
+        if (!confirm('确定强制下线「' + acc.username + '」的全部会话？')) return;
+        try {
+          await api('api/admin/accounts/revoke', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: acc.id }),
+          });
+          toast('已强制下线');
+          await openSessModal(acc);
+          loadAccounts();
+        } catch (e) { toast('操作失败：' + e.message); }
+      };
+    }
+  } catch (e) {
+    body.innerHTML = `<div class="acc-msg err">加载失败：${esc(e.message)}</div>`;
+  }
+}
+
+async function accAct(act, id) {
+  const acc = (accSt.items || []).find((x) => x.id === id);
+  if (!acc) return;
+  try {
+    if (act === 'edit') { openAccModal(acc); return; }
+    if (act === 'sessions') { openSessModal(acc); return; }
+    if (act === 'pwd') {
+      if (!confirm('确定重置「' + acc.username + '」的密码？重置后该账号全部登录会话立即失效。')) return;
+      const r = await api('api/admin/accounts/password', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: id, must_change_password: true }),
+      });
+      showPwdModal('重置密码成功', '账号「' + acc.username + '」的新临时密码如下（只显示一次，登录后需修改）：',
+        r.password, '该账号原有会话已全部失效，请立即复制并交给用户。');
+      await loadAccounts();
+      return;
+    }
+    if (act === 'toggle') {
+      const next = !acc.enabled;
+      if (!next && !confirm('确定停用「' + acc.username + '」？停用后该账号无法登录，现有会话立即失效。')) return;
+      await api('api/admin/accounts/update', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: id, enabled: next }),
+      });
+      toast(next ? '账号已启用' : '账号已停用');
+      await loadAccounts();
+      return;
+    }
+    if (act === 'revoke') {
+      if (!confirm('确定强制「' + acc.username + '」的全部会话下线？')) return;
+      await api('api/admin/accounts/revoke', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: id }),
+      });
+      toast('已强制下线');
+      await loadAccounts();
+      return;
+    }
+    if (act === 'unlock') {
+      await api('api/admin/accounts/unlock', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: id }),
+      });
+      toast('已解除登录锁定');
+      await loadAccounts();
+      return;
+    }
+    if (act === 'delete') {
+      const linked = !!acc.linked_uid;
+      let msg = '确定删除本地账号「' + acc.username + '」？删除后无法用该账号登录。';
+      if (linked) msg += '\n该账号关联了 NAS 账号，删除只会移除本地账号，不会删除 NAS 账号名下的任何数据。';
+      if (!confirm(msg)) return;
+      let payload = { id: id, delete_data: false };
+      try {
+        await api('api/admin/accounts/delete', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+      } catch (e) {
+        if (e.status === 409 && e.data && e.data.code === 'needs_delete_data') {
+          const msg2 = '该账号名下有独立数据：' + accCountsText(e.data.counts) + '。\n'
+            + '继续删除会同时永久删除这些会议、声纹、AI 调用记录与相关录音文件，确定删除吗？';
+          if (!confirm(msg2)) return;
+          payload.delete_data = true;
+          await api('api/admin/accounts/delete', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          });
+        } else {
+          throw e;
+        }
+      }
+      toast('账号已删除');
+      await loadAccounts();
+      return;
+    }
+  } catch (e) {
+    toast('操作失败：' + e.message);
+  }
+}
+
+$('agEnabled').onchange = () => { saveGateway(); };
+$('agSave').onclick = () => { saveGateway(); };
+$('agBind').onchange = () => {
+  const warn = $('agWarn');
+  if ($('agBind').value !== '127.0.0.1') {
+    warn.textContent = '⚠ 监听地址不是 127.0.0.1：请务必让 Lucky 终止 HTTPS 并传递 X-Forwarded-Proto: https，'
+      + '同时用 NAS 防火墙限制只有 Lucky 所在网段可访问该端口，切勿直接端口映射到公网。';
+    warn.classList.remove('hidden');
+  } else {
+    warn.classList.add('hidden');
+  }
+};
+$('agCopy').onclick = async () => {
+  const txt = $('agExample').textContent;
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(txt);
+    } else {
+      const ta = document.createElement('textarea');
+      ta.value = txt; document.body.appendChild(ta); ta.select();
+      document.execCommand('copy'); ta.remove();
+    }
+    toast('配置说明已复制');
+  } catch (e) { toast('复制失败，请手动复制'); }
+};
+$('accAdd').onclick = () => openAccModal(null);
+$('accModalClose').onclick = closeAccModal;
+$('accModalCancel').onclick = closeAccModal;
+$('accModalSave').onclick = accSave;
+$('accModal').addEventListener('click', (e) => { if (e.target === $('accModal')) closeAccModal(); });
+$('accPwdClose').onclick = () => $('accPwdModal').classList.add('hidden');
+$('accPwdModal').addEventListener('click', (e) => { if (e.target === $('accPwdModal')) $('accPwdModal').classList.add('hidden'); });
+$('accPwdCopy').onclick = async () => {
+  const txt = $('accPwdVal').textContent || '';
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) await navigator.clipboard.writeText(txt);
+    else {
+      const range = document.createRange(); range.selectNodeContents($('accPwdVal'));
+      const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(range);
+      document.execCommand('copy');
+    }
+    toast('密码已复制');
+  } catch (e) { toast('复制失败，请手动选择复制'); }
+};
+$('accSessClose').onclick = () => $('accSessModal').classList.add('hidden');
+$('accSessModal').addEventListener('click', (e) => { if (e.target === $('accSessModal')) $('accSessModal').classList.add('hidden'); });
+$('accGenPw').onclick = () => {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789!@#%+-_';
+  let pw = '';
+  const arr = new Uint32Array(16);
+  if (window.crypto && window.crypto.getRandomValues) window.crypto.getRandomValues(arr);
+  for (let i = 0; i < 16; i += 1) {
+    const idx = window.crypto && window.crypto.getRandomValues
+      ? arr[i] % chars.length : Math.floor(Math.random() * chars.length);
+    pw += chars[idx];
+  }
+  $('accFPw').value = pw;
+  $('accFPw').type = 'text';
+  toast('已生成随机密码，请复制保存');
+};
+$('accFLink').onchange = () => {
+  $('accFCustomUid').classList.toggle('hidden', $('accFLink').value !== '__custom__');
+};
+$('accBody').addEventListener('click', (e) => {
+  const btn = e.target.closest('button[data-act]');
+  if (!btn) return;
+  accAct(btn.dataset.act, Number(btn.dataset.id));
+});
+const hdLogoutBtn = $('hdLogout');
+if (hdLogoutBtn) hdLogoutBtn.onclick = fnLogout;
+
 /* ---------- Tab ---------- */
 
-const ALL_TABS = ['history', 'ai', 'config', 'speakers', 'tmeet', 'logs'];
+const ALL_TABS = ['history', 'ai', 'config', 'speakers', 'tmeet', 'accounts', 'logs'];
 const USER_TABS = ['history', 'ai', 'config', 'speakers', 'tmeet'];
 
 function switchTab(tab) {
@@ -2631,6 +3175,7 @@ function switchTab(tab) {
     loadTmeet();
     loadTmeetItems();
   }
+  if (tab === 'accounts') loadAccounts();
   if (tab === 'logs') loadLogs();
   if (tab !== 'logs') stopLogTimer();
   if (tab === 'history') loadList();
@@ -2684,6 +3229,7 @@ function applyUserRole() {
   const cfgNote = $('cfgReadonlyNote');
   if (cfgNote) cfgNote.classList.remove('hidden');
   hide($('cfgHeroNote'));        // 只读时不再提示「保存后生效 / 写入路径」
+  hide(document.querySelector('.tab[data-tab="accounts"]'));  // 账号管理仅管理员可用
   hide(document.querySelector('.tab[data-tab="logs"]'));
   hide($('aiFOwner'));          // 调用明细：普通用户只看到自己发起的调用，无需按用户筛选
   hide($('aiOwnerTh'));         // 调用明细的「用户」列也只给管理员看
@@ -2701,6 +3247,20 @@ function applyUserRole() {
 (async () => {
   try {
     const me = await api('api/me');
+    if (me && (me.auth === 'external' || me.auth === 'session')) EXT_MODE = true;
+    if (EXT_MODE && me.authenticated === false) {
+      location.replace(BASE + 'login.html');
+      return;
+    }
+    if (me && me.auth === 'session') {
+      if (me.must_change_password) { location.replace(BASE + 'login.html?change=1'); return; }
+      try {
+        const sess = await api('api/auth/session');
+        if (sess && sess.csrf_token) CSRF_TOKEN = sess.csrf_token;
+      } catch (e) { /* 忽略 */ }
+      const lo = $('hdLogout');
+      if (lo) lo.classList.remove('hidden');
+    }
     st.admin = !!me.admin;
     $('hdUser').textContent = (me.admin ? '管理员 · ' : '') + (me.name || '');
   } catch (e) { /* 继续：未登录时各接口会分别拦截 */ }
@@ -2712,7 +3272,7 @@ function applyUserRole() {
   loadOverview();
   loadList();
   const hash = (location.hash || '').replace('#', '');
-  const early = st.admin ? ['history', 'config', 'speakers', 'ai', 'tmeet', 'logs']
+  const early = st.admin ? ['history', 'config', 'speakers', 'ai', 'tmeet', 'accounts', 'logs']
     : ['history', 'config', 'ai', 'speakers', 'tmeet'];
   if (early.includes(hash)) switchTab(hash);
 })();

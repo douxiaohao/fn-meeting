@@ -790,13 +790,88 @@ class ConfigUiLayoutTests(unittest.TestCase):
         self.assertIn("https://github.com/douxiaohao/fn-meeting", desc)
         self.assertNotIn("录音与导入", desc, "旧版长介绍应已替换")
         ver = next(line for line in self.manifest.splitlines() if line.startswith("version="))
-        self.assertEqual(ver.strip(), "version=1.18.0")
+        self.assertEqual(ver.strip(), "version=1.19.1")
         cl = next(line for line in self.manifest.splitlines() if line.startswith("changelog="))
-        self.assertIn("主要改造", cl)
-        self.assertIn("每日自动积分任务", cl)
-        self.assertNotIn("1.18.3", cl)
+        self.assertIn("账号管理", cl)
+        self.assertIn("1:1", cl)
+        self.assertIn("Lucky", cl)
+        self.assertIn("数据安全", cl)
+        self.assertIn("CSRF", cl)
         self.assertLess(len(cl), 900, "商店更新说明只保留重点")
 
+
+class AccountUiLayoutTests(unittest.TestCase):
+    """1.19.0 账号管理界面与外部登录页的结构检查。"""
+
+    def setUp(self):
+        self.web = ROOT / "app" / "web"
+        self.admin_html = (self.web / "admin.html").read_text(encoding="utf-8")
+        self.admin_js = (self.web / "admin.js").read_text(encoding="utf-8")
+        self.app_js = (self.web / "app.js").read_text(encoding="utf-8")
+        self.login_html = (self.web / "login.html").read_text(encoding="utf-8")
+        self.login_js = (self.web / "login.js").read_text(encoding="utf-8")
+
+    def test_admin_accounts_tab_markup_and_scripts(self):
+        self.assertIn('data-tab="accounts"', self.admin_html)
+        self.assertIn('id="tab-accounts"', self.admin_html)
+        for x in ('id="agEnabled"', 'id="agPort"', 'id="agBind"', 'id="agHttpsOnly"',
+                  'id="agSave"', 'id="agStatus"', 'id="agMsg"', 'id="agCopy"',
+                  'id="accAdd"', 'id="accBody"', 'id="accModal"', 'id="accFUser"',
+                  'id="accFLink"', 'id="accFCustomUid"', 'id="accPwdModal"',
+                  'id="accSessModal"', 'id="accGenPw"'):
+            self.assertIn(x, self.admin_html, x)
+        self.assertIn("Lucky", self.admin_html)
+        self.assertIn("0.0.0.0", self.admin_html)
+        for x in ("function loadAccounts", "function renderGateway", "function renderAccounts",
+                  "function saveGateway", "function openAccModal", "function accSave",
+                  "function openSessModal", "api/admin/auth-gateway", "api/admin/accounts",
+                  "X-CSRF-Token", "api/auth/logout", "function fnLogout"):
+            self.assertIn(x, self.admin_js, x)
+        # 页签仅管理员可见：ALL_TABS 包含 accounts，USER_TABS 不含
+        self.assertIn("const ALL_TABS = ['history', 'ai', 'config', 'speakers', 'tmeet', 'accounts', 'logs'];",
+                      self.admin_js)
+        self.assertNotIn("USER_TABS = ['history', 'ai', 'config', 'speakers', 'tmeet', 'accounts']", self.admin_js)
+        self.assertIn("hide(document.querySelector('.tab[data-tab=\"accounts\"]'));", self.admin_js)
+
+    def test_external_login_page_and_logout_buttons(self):
+        for x in ('id="loginForm"', 'id="chgForm"', 'id="lgUser"', 'id="lgPass"',
+                  'id="chgOld"', 'id="chgNew"', 'id="lgErr"'):
+            self.assertIn(x, self.login_html, x)
+        self.assertIn('src="login.js"', self.login_html)
+        for x in ("api/auth/login", "api/auth/session", "api/auth/password",
+                  "X-CSRF-Token", "index.html", "location.replace"):
+            self.assertIn(x, self.login_js, x)
+        for rel in ("index.html", "web.html", "admin.html"):
+            h = (self.web / rel).read_text(encoding="utf-8")
+            self.assertTrue('id="logoutBtn"' in h or 'id="hdLogout"' in h, rel)
+        self.assertIn("function fnLogout", self.app_js)
+        self.assertIn("X-CSRF-Token", self.app_js)
+        self.assertIn("must_change_password", self.app_js)
+        self.assertIn("EXT_MODE", self.app_js)
+        # 外部入口在网关侧返回 404 的认证路由与 api_base 隔离逻辑存在
+        dispatch = (ROOT / "app" / "bin" / "fnmeeting" / "api_dispatch.py").read_text(encoding="utf-8")
+        self.assertIn('path.startswith("/api/auth/")', dispatch)
+        base = (ROOT / "app" / "bin" / "fnmeeting" / "api_base.py").read_text(encoding="utf-8")
+        self.assertIn('self._zone() == "external"', base)
+        self.assertIn("LOCAL_DEBUG_ADMIN", base)
+
+    def test_frontend_writes_go_through_api_with_csrf(self):
+        """1.19.1 回归：前端所有写请求都必须走统一 api()，才能带上 X-CSRF-Token。
+
+        之前实时转写音频分片（/api/asr/live）和删除会议（DELETE /api/meetings/<id>）
+        直接用裸 fetch，外部登录入口（Lucky 反代）下会被 CSRF 守卫拦成 403。
+        """
+        # app.js 里的 fetch 只允许出现在 api() 内部（取会话令牌补 CSRF + 正式请求）
+        self.assertEqual(self.app_js.count("fetch("), 2, "app.js 不应再有绕过 api() 的裸 fetch")
+        self.assertIn("async function api(path, opts)", self.app_js)
+        self.assertIn("api('api/asr/live?sid=' + encodeURIComponent(rt.sid)", self.app_js)
+        self.assertIn("await api(`api/meetings/${encodeURIComponent(id)}`, { method: 'DELETE' })",
+                      self.app_js)
+        # 外部模式下写操作前自动补取 CSRF 令牌
+        self.assertIn("EXT_MODE && !CSRF_TOKEN", self.app_js)
+        self.assertIn("api/auth/session", self.app_js)
+        # admin.js 同样只允许 api() 内一处 fetch
+        self.assertEqual(self.admin_js.count("fetch("), 1, "admin.js 不应有绕过 api() 的裸 fetch")
 
 class WsClientTests(unittest.TestCase):
     """共用 WebSocket 客户端的报错应带上调用方 label，避免把 Qwen 写成内置通道。"""

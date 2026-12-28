@@ -9,7 +9,7 @@
 
 [![License](https://img.shields.io/badge/License-Non--Commercial-orange.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-fnOS%20FPK-1f6feb.svg)](https://www.fnnas.com/)
-[![Version](https://img.shields.io/badge/Version-1.18.0-2ea043.svg)](manifest)
+[![Version](https://img.shields.io/badge/Version-1.19.1-2ea043.svg)](manifest)
 [![Backend](https://img.shields.io/badge/Backend-Python%20stdlib-3776AB?logo=python&logoColor=white)](app/bin/server.py)
 [![Frontend](https://img.shields.io/badge/Frontend-Vanilla%20JS-F7DF1E?logo=javascript&logoColor=black)](app/web)
 [![PRs](https://img.shields.io/badge/PRs-Welcome-brightgreen.svg)](#贡献与反馈)
@@ -23,7 +23,35 @@
 
 ---
 
-## 1.18.0 更新亮点
+## 1.19.1 修复（2026-12-28）
+
+> 1.19.0 发布后的紧急小修：只影响经外部登录入口（如 Lucky 反代 HTTPS 域名）访问时的实时转写与删除操作；飞牛网关入口行为不变。
+
+- **实时转写报「CSRF 校验失败」**：外部入口下实时音频分片（`POST /api/asr/live`，WorkBuddy / 本地 / Qwen 通道共用）此前用裸 `fetch` 上传、没有带 `X-CSRF-Token`，被外部入口的写操作守卫拦成 403，界面显示「WorkBuddy 识别中断：CSRF 校验失败…本次不再实时上屏」。现改为走统一 `api()` 封装自动携带令牌。
+- **删除会议记录无提示失败**：`DELETE /api/meetings/<id>` 同样缺少 CSRF 令牌且未检查响应状态，外部入口下会被静默拒绝；现改为 `api()` 调用，失败会正确提示。
+- **写操作自动补取令牌**：外部模式下页面刚打开、会话令牌尚未取到时，首次写请求会先自动补取 CSRF 令牌再发送。
+- **Lucky 配置说明修正**：实测 Lucky 不会默认追加 `X-Forwarded-Proto`，需要在子规则「定制模式（高级设置）」开启「追加客户端协议头到指定Header」（Key 填 `X-Forwarded-Proto`），否则登录页会提示「请通过 HTTPS 访问登录入口」；同时建议开启「追加客户端IP到指定Header」（Key 填 `X-Real-IP`）。Docker bridge 模式下 Lucky 的后端地址推荐 `http://172.17.0.1:12771`。
+
+---
+
+## 1.19.0 更新亮点
+
+> 这一版把登录方式从「只能用飞牛账号」扩展为「飞牛账号 + 自己的 HTTPS 域名账号密码登录」：后台新增**账号管理**，外部入口**默认关闭**，升级后现有飞牛网关登录与全部数据零影响。
+
+| 更新 | 说明 |
+| --- | --- |
+| 🧑‍💼 **账号管理菜单** | 管理后台新增「账号管理」（仅管理员可见）。最上方开关控制是否**对外开放一个独立端口用于账号密码登录**（默认关闭且不监听），可配置端口、监听地址（127.0.0.1 / 0.0.0.0）与是否强制 HTTPS，保存即启停监听 |
+| 🌐 **不依赖飞牛的 URL 登录** | 配合自己的 HTTPS 域名与反向代理（已针对 NAS Docker 内的 **Lucky** 给出配置步骤）使用；外部入口独立监听、只认会话 Cookie，**完全忽略 `X-Trim-*` 身份头**，并自动关闭本机回环免登录管理员（`LOCAL_DEBUG_ADMIN=on` 可恢复本机调试） |
+| 🔗 **本地账号与 NAS 账号 1:1 关联** | 任意新增本地账号（用户名、显示名、管理员、初始密码自动生成 / 指定、首次登录强制改密、启用停用、重置密码、强制下线、解锁）；关联 NAS 账号后，外部登录生效 uid 与 NAS 账号一致，会议 / 声纹 / 腾讯会议等数据与权限天然互通；未关联账号使用 `ext:<id>` 独立命名空间；已有独立数据关联时提示数量并二次确认合并 |
+| 🛡 **数据与登录安全** | scrypt 加盐慢哈希（未知用户也跑假哈希防枚举）、会话令牌 256bit 仅存 SHA-256、HttpOnly + SameSite=Lax + 按 HTTPS 加 Secure、登录/改密轮换会话、空闲 12h / 绝对 7 天过期、连续失败 5 次锁定 15 分钟并递增（管理员可解锁）、按 IP 滑动窗口限流、写操作强制 CSRF 令牌 + Origin/Referer 同源校验、关闭入口吊销全部外部会话、禁止删除 / 停用 / 降级最后一个管理员与当前登录账号、认证审计最多保留 5000 条且不含密码与令牌 |
+| 🧾 **会话与审计可查** | 账号列表可查看活跃会话数、最近登录 IP 与时间；会话/审计弹窗展示活跃会话（IP、UA、最近活跃、到期，可强制下线）与最近认证记录（登录成功/失败、锁定、改密、关联变更、开关入口等） |
+| 🔐 **登录页与退出** | 新增专用登录页 `login.html`：统一错误提示、锁定等待提示、首次登录/被重置后强制改密表单；外部会话登录后首页、工作台、管理后台顶栏显示账号与「退出登录」 |
+
+> 外部账号默认与飞牛普通用户权限一致（管理员需在账号管理中显式勾选）；详细用法与 Lucky 配置见下文[外部账号密码登录与账号管理](#两者兼用外部账号密码登录与账号管理1190)，逐版本记录见 [CHANGELOG.md](CHANGELOG.md)。
+
+---
+
+## 1.18.0 更新亮点（历史）
 
 > 这是 1.17.1 之后改动最多的一版：**WorkBuddy 与声纹模型都随安装包提供，装好后扫码登录即可使用**，不再需要另起中继 / 声纹容器，也不用先填腾讯云或大模型的 API 密钥。
 
@@ -45,7 +73,9 @@
 
 ## 目录
 
-- [1.18.0 更新亮点](#1180-更新亮点)
+- [1.19.1 修复（2026-12-28）](#1191-修复2026-12-28)
+- [1.19.0 更新亮点](#1190-更新亮点)
+- [1.18.0 更新亮点（历史）](#1180-更新亮点历史)
 - [项目简介](#项目简介)
 - [功能特性](#功能特性)
 - [技术路线总览](#技术路线总览)
@@ -63,6 +93,7 @@
 - [本地模型库 speech-lab](#本地模型库-speech-lab)
 - [本地 WorkBuddy 通道 workbuddy-relay](#本地-workbuddy-通道-workbuddy-relay)
 - [内置 WorkBuddy CLI 与内置声纹模型（1.18.0）](#内置-workbuddy-cli-与内置声纹模型1180)
+- [两者兼用：外部账号密码登录与账号管理（1.19.0）](#两者兼用外部账号密码登录与账号管理1190)
 - [配置项参考](#配置项参考)
 - [API 概览](#api-概览)
 - [目录结构](#目录结构)
@@ -89,8 +120,8 @@ fn-meeting 是一个运行在 **飞牛 fnOS** 上的原生 FPK 应用：通过�
   前端是原生 HTML/CSS/JS，没有构建步骤，方便在 NAS 上直接热修；
 - **可观测**：每一次 ASR / 声纹 / 大模型调用都写入 `ai_calls` 流水，能看调用量、耗时、估算费用与失败原因。
 
-> 项目从 1.0.0 迭代到 1.18.0，经历了「腾讯云单引擎 → 本地模型 → Qwen → WorkBuddy 中继 → 管理后台改版 → 安全加固 → 界面焕新（手机 H5 + 电脑 Web 双端）→ 内置化（内置 WorkBuddy CLI + 内置声纹模型）」
-> 多轮演进。这份 README 描述的是 **1.18.0 的完整形态与技术路线**，历史细节见 [更新日志](#更新日志) 与 `manifest`。
+> 项目从 1.0.0 迭代到 1.19.0，经历了「腾讯云单引擎 → 本地模型 → Qwen → WorkBuddy 中继 → 管理后台改版 → 安全加固 → 界面焕新（手机 H5 + 电脑 Web 双端）→ 内置化（内置 WorkBuddy CLI + 内置声纹模型）」
+> 多轮演进。这份 README 描述的是 **1.19.1 的完整形态与技术路线**，历史细节见 [更新日志](#更新日志) 与 `manifest`。
 
 ---
 
@@ -257,9 +288,9 @@ cd fn-meeting
 在飞牛应用中心上传 fpk 安装；或使用 `fnos-cli`：
 
 ```bash
-fnos-cli file upload '/vol2/1000/04_软件与工具' ./dist/fn-meeting-1.18.0.fpk --overwrite replace --yes
+fnos-cli file upload '/vol2/1000/04_软件与工具' ./dist/fn-meeting-1.19.1.fpk --overwrite replace --yes
 
-fnos-cli app install-fpk --remote-path '/vol2/1000/04_软件与工具/fn-meeting-1.18.0.fpk' \
+fnos-cli app install-fpk --remote-path '/vol2/1000/04_软件与工具/fn-meeting-1.19.1.fpk' \
   --volume-id 2 --data-volume-id 2 \
   --custom-parameters '[{"key":"APP_PORT","value":"12770"}]' --yes
 ```
@@ -726,6 +757,59 @@ flowchart LR
 
 ---
 
+---
+
+## 两者兼用：外部账号密码登录与账号管理（1.19.0）
+
+不想依赖飞牛账号体系、或想让没有飞牛账号的人使用会议助手时，可以在管理后台「**账号管理**」里开启外部登录入口，通过自己的 HTTPS 域名（反代）访问。
+
+### 1. 两个入口，一套业务
+
+| 入口 | 身份来源 | 特点 |
+| --- | --- | --- |
+| 飞牛网关 / 本机回环（现状） | `X-Trim-Userid / Username / Isadmin` 请求头 | 完全不受影响；外部入口启用后本机回环免登录管理员会自动关闭（防止反代误指 12770） |
+| 外部监听端口（默认关闭） | 仅 `fnm_sid` 会话 Cookie | 独立 Handler（zone=external），**完全忽略 `X-Trim-*`**、禁用回环免登录；只认本地账号 |
+
+- 新增表 `auth_accounts`（账号、scrypt 密码哈希、1:1 关联 uid、失败计数与锁定）、`auth_sessions`（会话哈希、CSRF 令牌、滑动/绝对过期）、`auth_audit`（认证审计）；旧库启动自动幂等建表，**零迁移**。
+- 生效 uid 映射：已关联 NAS 账号 → 与被关联的 NAS uid 相同（`meetings` / `voiceprints` / `vp_matches` / `ai_calls` / `tmeet_sync` 全部天然互通）；未关联 → `ext:<账号ID>` 独立命名空间。管理员身份需在本地账号上**显式勾选**，不自动继承。
+- 关联变更 / 禁用 / 删除 / 重置密码 / 管理员强制下线 / 关闭入口时吊销相关会话；已有独立数据的账号关联时，接口先返回 409 `needs_merge` 与数据数量，前端二次确认后带 `merge_data=true` 在事务中合并。
+
+### 2. 用 NAS Docker 里的 Lucky 做 HTTPS 反向代理
+
+1. 管理后台 →「账号管理」→「外部登录入口」：
+   - 监听地址选 **`0.0.0.0`**（Lucky 在 Docker 容器里访问不到 NAS 的 `127.0.0.1`），端口例如 `12771`（不能与 `APP_PORT=12770` 相同）；
+   - 保持勾选「仅允许 HTTPS 访问登录」；
+   - 点开关 /「保存并应用」，状态徽标变为「监听中 · 0.0.0.0:12771」。
+2. 登录 Lucky 后台 →「Web 服务」→ 添加反向代理规则：
+   - 前端地址：你的 `https://会议域名`（开启 HTTPS 并选择证书）；
+   - 后端地址：`http://172.17.0.1:12771`（Lucky 在 Docker bridge 模式时，`172.17.0.1` 是 NAS 主机在 docker0 上的网关地址，不受 NAS 局域网 IP 变化影响；也可填 `http://<NAS 局域网 IP>:12771`；**不要指向 12770**）；
+   - 请求头（**必须**）：在子规则里切到「定制模式 / 高级设置」，开启 **「追加客户端协议头到指定Header」**，自定义 Header Key 填 `X-Forwarded-Proto` —— 实测 Lucky 默认**不会**自动带这个头，不开的话登录会提示「请通过 HTTPS 访问登录入口」；建议同时开启「追加客户端IP到指定Header」，Key 填 `X-Real-IP`，否则审计与限流只能看到 Lucky 容器 IP `172.17.0.5`。也可在自定义请求头里写 `proxy_set_header X-Forwarded-Proto https;`。
+3. 在 NAS 防火墙中只放行 Lucky 所在 Docker 网段访问该外部端口，**不要**把端口直接映射到公网。
+4. 打开 `https://会议域名/` 会自动跳转 `login.html`，用管理员创建的账号登录即可。若反代在另一台机器上（或 Lucky 用 host 网络），也可以把监听地址设为 `127.0.0.1`（仅本机）。
+5. 关闭开关：立即停止监听并**吊销全部外部会话**（需要重新登录）；设置保存在数据库 `kv.auth_gateway`，重启应用后自动恢复监听（启动失败会在页面显示原因）。重开入口后需重新登录。
+
+> 本应用不做 TLS，只监听内网/回环地址，由反代终止 TLS；`https_only` 时登录接口会拒绝未携带 HTTPS 标识的非回环请求。
+
+### 3. 安全设计速览
+
+| 类别 | 措施 |
+| --- | --- |
+| 密码 | 标准库 `hashlib.scrypt`（N=16384, r=8, p=1）加 16 字节随机盐，格式 `scrypt$n$r$p$salt$hash`；不存在用户也跑固定假哈希防时序枚举；统一返回「用户名或密码错误」；弱口令表 + 用户名相同禁止；密码绝不回显 / 写日志 |
+| 会话 | 256bit `secrets.token_urlsafe(32)` Cookie（HttpOnly / SameSite=Lax / Path=/，HTTPS 时 Secure）；库中只存 SHA-256；空闲 12h 滑动续期（最多每 5 分钟写库）+ 绝对 7 天；登录与改密轮换令牌 |
+| 防爆破 | 连续失败 5 次锁定 15 分钟 → 30 分钟 → 60 分钟，状态落库重启不丢；管理员可解锁；按 IP 滑动窗口：登录 20 次 / 10 分钟、认证接口 100 次 / 10 分钟；scrypt 并发信号量防内存打满 |
+| CSRF / 跨站 | 外部入口所有 POST / DELETE 校验 `X-CSRF-Token` 且必须同源（`Origin` / `Referer` 域名与 `Host` 匹配，`Origin: null` 拒绝）；开启 `SameSite=Lax`；不开放 CORS；`Cache-Control: no-store` |
+| 权限与防锁死 | 管理员接口后端 `_require_admin()`；禁止删除 / 停用 / 降级最后一个启用管理员；禁止停用 / 降级 / 删除当前登录账号；管理员可重置密码、强制下线、解锁 |
+| 审计 | 登录成功/失败、锁定、退出、改密、账号新增/更新/停用/删除、关联变更、强制下线、外部入口开关均写 `auth_audit`，保留最近 5000 条且不包含密码、哈希、令牌 |
+
+### 4. 账号管理页签功能
+
+- **外部登录入口卡片**：总开关、状态徽标（监听中地址 / 已关闭 / 启动失败）、端口与绑定地址、HTTPS 强制、「保存并应用」、Lucky 配置步骤与可复制说明；无可用账号时禁止开启。
+- **本地账号列表**：用户名 / 显示名、角色徽标、关联 NAS 账号（名称 + uid 或「独立账号 ext:ID」）、数据量、状态（正常 / 已停用 / 已锁定 / 待改初始密码）、最近登录时间与 IP、活跃会话数。
+- **新增 / 编辑弹窗**：用户名（创建后不可改）、显示名、初始密码（可随机生成，留空由后端生成并只显示一次）、管理员勾选、首次登录强制改密、关联 NAS 账号下拉（已占用项置灰，也支持手动输入 uid）；关联已有独立数据时弹窗确认合并数量。
+- **操作**：编辑、重置密码（显示一次性临时密码）、启用/停用、强制下线、解锁、删除（未关联账号有数据时要求二次确认是否一并删除其会议/声纹/录音）、会话/审计弹窗（活跃会话与最近认证记录）。
+
+---
+
 ## 配置项参考
 
 配置来源优先级：环境变量 / 安装向导 → `data/config.override.json`（管理后台保存，0600）→ 代码默认值。
@@ -793,7 +877,31 @@ flowchart LR
 
 ## API 概览
 
-所有接口挂在网关前缀（如 `/app/fn-meeting`）下；身份取自网关注入的 Header。
+飞牛入口的接口挂在网关前缀（如 `/app/fn-meeting`）下，身份取自网关注入的 Header；
+外部登录入口是独立端口（默认 12771，根路径），身份取自 `fnm_sid` 会话 Cookie，写操作需带 `X-CSRF-Token`。
+
+### 外部入口认证（`/api/auth/*`，仅外部端口有效，网关入口返回 404）
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| POST | `/api/auth/login` | `{username,password}` 登录，成功下发 HttpOnly Cookie，返回账号信息、`csrf_token` 与 `must_change_password` |
+| GET | `/api/auth/session` | 当前会话信息与 CSRF 令牌（未登录 `{authenticated:false}`） |
+| POST | `/api/auth/password` | 已登录改密 `{old_password,new_password}`，成功后吊销旧会话并轮换 Cookie |
+| POST | `/api/auth/logout` | 注销当前会话并清 Cookie |
+
+### 账号管理（仅管理员，飞牛入口与外部管理员会话都可用）
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET / POST | `/api/admin/auth-gateway` | 读取 / 更新外部登录入口设置 `{enabled,port,bind,https_only}`，POST 立即启停监听（关闭会吊销全部外部会话） |
+| GET | `/api/admin/accounts` | 本地账号列表（含关联信息、数据量、会话数、锁定状态，不含密码哈希） |
+| GET | `/api/admin/accounts/nas-users` | 可关联的 NAS 账号候选（uid + 名称 + 占用账号） |
+| POST | `/api/admin/accounts/create` | 新建账号（可为空密码自动生成一次性初始密码） |
+| POST | `/api/admin/accounts/update` | 改显示名 / 角色 / 启停 / 关联 uid（`merge_data:true` 确认合并独立数据）/ 强制改密标记 |
+| POST | `/api/admin/accounts/password` | 重置密码（返回一次性临时密码，吊销该账号全部会话） |
+| POST | `/api/admin/accounts/delete` | 删除账号（未关联账号有数据时需带 `delete_data:true` 二次确认） |
+| POST | `/api/admin/accounts/revoke` / `unlock` | 强制下线某账号全部会话 / 解除登录锁定 |
+| GET | `/api/admin/accounts/sessions` | 活跃会话与最近认证审计（可按 `account_id` 过滤，绝不返回令牌全文/密码） |
 
 ### 用户侧（节选）
 
@@ -896,7 +1004,7 @@ workbuddy-relay/             # WorkBuddy 桌面端中继：LLM / ASR / 积分
 
 ## 更新日志
 
-完整逐版本 changelog 已归档到 [`CHANGELOG.md`](CHANGELOG.md)（1.0.0 → 1.18.0）；`manifest` 中只保留最近几个版本用于应用商店展示。主要里程碑：
+完整逐版本 changelog 已归档到 [`CHANGELOG.md`](CHANGELOG.md)（1.0.0 → 1.19.1）；`manifest` 中只保留最近几个版本用于应用商店展示。主要里程碑：
 
 | 版本 | 里程碑 |
 | --- | --- |
@@ -927,6 +1035,8 @@ workbuddy-relay/             # WorkBuddy 桌面端中继：LLM / ASR / 积分
 | 1.17.0 | 安全加固（1.16.6 的说明合并至 1.17.0），版本号升至 1.17.0 |
 | 1.17.1 | 界面焕新：手机端 H5 首页按清爽轻量风格重做（紧凑蓝色渐变头部、大圆角卡片、胶囊开关、渐变按钮）；新增电脑端 Web 首页，宽屏自动切换（左录音+实时转写 / 右历史会议），`?h5=1` 可强制手机版；历史会议默认 3 条（桌面 5 条）+「更多」展开收起；筛选去标签并新增时间段筛选（快捷时间段 + 起止时间），后端 `/api/meetings` 向后兼容新增 `ts_from`/`ts_to`；电脑端会议详情改为宽幅弹窗（顶部信息与回放，左纪要、右说话人与逐字稿），修复说话人复选框选中不可见；管理后台六个菜单同步换用同一视觉风格 |
 | 1.18.0 | 内置化与安装即用：随包内置最小化 WorkBuddy CLI（复用 nodejs_v22，扫码登录、免中继令牌，整段 wb-asr 带说话人分离与积分记录）与 wespeaker 声纹模型，默认均走内置、安装向导不再填写 API 信息；参数配置模型来源重排，WorkBuddy 隐藏外部中继选择与参数面板头部，检测 / 切换登录 / 退出登录 / 查询积分同一行并区分颜色；新增每日自动积分任务（00:10 签到 + 派猫，05:00 补领奖）及手动「签到+派猫」「领奖」按钮与执行记录（含自动任务）；使用内置 WorkBuddy 未登录时首页与参数配置页顶部提示扫码登录；修复内置实时识别无字、沙箱下声纹引擎 `sys.executable` 为空报 Permission denied、切换登录把旧登录态误报为成功等问题 |
+| 1.19.0 | 账号管理与外部账号密码登录：后台新增「账号管理」页签，顶部开关控制对外独立端口（默认关闭不监听，支持 127.0.0.1 / 0.0.0.0 与 HTTPS 强制，适配 Lucky 反代）；任意新增本地账号（显示名 / 管理员 / 强制改密 / 启停 / 重置密码 / 强制下线 / 解锁 / 会话与审计），支持与飞牛 NAS 账号 1:1 关联实现数据与权限互通（未关联用 ext:ID 独立命名空间，已有独立数据关联时二次确认合并）；外部入口忽略 X-Trim-* 并禁用回环免登录管理员，scrypt 密码哈希、会话令牌只存哈希、登录失败锁定、IP 限流、CSRF + Origin 校验、关闭入口吊销全部会话、审计脱敏；新增登录页 login.html 与退出登录 |
+| 1.19.1 | 修复外部登录入口（Lucky 反代）下实时转写音频分片与删除会议未带 CSRF 令牌被拒的问题（前端统一走 `api()` 自动携带 `X-CSRF-Token`，写前缺令牌自动补取） |
 
 ---
 

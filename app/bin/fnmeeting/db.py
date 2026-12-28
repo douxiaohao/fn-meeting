@@ -215,6 +215,65 @@ def init_db() -> None:
         conn.execute("CREATE INDEX IF NOT EXISTS idx_tmeet_start ON tmeet_sync(start_ts)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_tmeet_owner ON tmeet_sync(owner_uid)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_meeting_source ON meetings(source)")
+        # 1.19.0：外部账号密码登录（账号管理）
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS auth_accounts (
+                id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+                username             TEXT NOT NULL COLLATE NOCASE UNIQUE,
+                display_name         TEXT NOT NULL DEFAULT '',
+                password_hash        TEXT NOT NULL DEFAULT '',
+                is_admin             INTEGER NOT NULL DEFAULT 0,
+                linked_uid           TEXT NOT NULL DEFAULT '',
+                enabled              INTEGER NOT NULL DEFAULT 1,
+                must_change_password INTEGER NOT NULL DEFAULT 0,
+                failed_count         INTEGER NOT NULL DEFAULT 0,
+                locked_until         INTEGER NOT NULL DEFAULT 0,
+                created_at           INTEGER NOT NULL DEFAULT 0,
+                updated_at           INTEGER NOT NULL DEFAULT 0,
+                created_by           TEXT NOT NULL DEFAULT '',
+                last_login_at        INTEGER NOT NULL DEFAULT 0,
+                last_login_ip        TEXT NOT NULL DEFAULT ''
+            )
+        """)
+        # 仅非空 linked_uid 参与唯一约束，保证本地账号与 NAS 账号 1:1
+        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_auth_username"
+                     " ON auth_accounts(username COLLATE NOCASE)")
+        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_auth_linked_uid"
+                     " ON auth_accounts(linked_uid) WHERE linked_uid <> ''")
+        # 会话表只存令牌的 SHA-256，不保存明文令牌
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS auth_sessions (
+                token_hash     TEXT PRIMARY KEY,
+                account_id     INTEGER NOT NULL,
+                csrf_token     TEXT NOT NULL DEFAULT '',
+                created_at     INTEGER NOT NULL DEFAULT 0,
+                last_seen_at   INTEGER NOT NULL DEFAULT 0,
+                expires_at     INTEGER NOT NULL DEFAULT 0,
+                idle_expires_at INTEGER NOT NULL DEFAULT 0,
+                ip             TEXT NOT NULL DEFAULT '',
+                user_agent     TEXT NOT NULL DEFAULT '',
+                revoked        INTEGER NOT NULL DEFAULT 0
+            )
+        """)
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_auth_sess_acct"
+                     " ON auth_sessions(account_id)")
+        # 认证审计流水：绝不记录密码、哈希、会话令牌
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS auth_audit (
+                id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts         INTEGER NOT NULL DEFAULT 0,
+                account_id INTEGER NOT NULL DEFAULT 0,
+                username   TEXT NOT NULL DEFAULT '',
+                action     TEXT NOT NULL DEFAULT '',
+                ok         INTEGER NOT NULL DEFAULT 1,
+                ip         TEXT NOT NULL DEFAULT '',
+                ua         TEXT NOT NULL DEFAULT '',
+                detail     TEXT NOT NULL DEFAULT ''
+            )
+        """)
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_auth_audit_ts ON auth_audit(ts)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_auth_audit_acct"
+                     " ON auth_audit(account_id, ts)")
         conn.commit()
 
 def db_connect() -> sqlite3.Connection:

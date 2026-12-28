@@ -124,13 +124,45 @@ function srcBadge(m) {
   return `<span class="badge src ${esc(s)}"${tip}>${SRC_ICON[s] || ''}${esc(srcLabel(m))}</span>`;
 }
 
+let CSRF_TOKEN = '';
+let EXT_MODE = false;
+
 async function api(path, opts) {
-  const r = await fetch(BASE + path, opts);
+  const o = Object.assign({ credentials: 'same-origin' }, opts || {});
+  const method = (o.method || 'GET').toUpperCase();
+  if (method !== 'GET' && method !== 'HEAD') {
+    // 外部模式下写操作都要带 CSRF 令牌；页面刚打开还没取到令牌时先补取一次，避免首次录音/删除误报 CSRF
+    if (EXT_MODE && !CSRF_TOKEN && path !== 'api/auth/login') {
+      try {
+        const r0 = await fetch(BASE + 'api/auth/session', { credentials: 'same-origin' });
+        const s0 = await r0.json();
+        if (s0 && s0.csrf_token) CSRF_TOKEN = s0.csrf_token;
+      } catch (e) { /* 取不到仍按原样发送，由服务端判定 */ }
+    }
+    o.headers = Object.assign({}, o.headers || {});
+    if (CSRF_TOKEN && !o.headers['X-CSRF-Token']) o.headers['X-CSRF-Token'] = CSRF_TOKEN;
+  }
+  const r = await fetch(BASE + path, o);
   let data = null;
   try { data = await r.json(); } catch (e) { data = null; }
-  if (!r.ok) throw new Error((data && data.detail) || `请求失败 ${r.status}`);
+  if (!r.ok) {
+    if (EXT_MODE && r.status === 401 && path !== 'api/auth/login') {
+      location.replace(BASE + 'login.html');
+    }
+    if (r.status === 403 && data && data.code === 'must_change_password') {
+      location.replace(BASE + 'login.html?change=1');
+    }
+    throw new Error((data && data.detail) || `请求失败 ${r.status}`);
+  }
   return data;
 }
+
+async function fnLogout() {
+  try { await api('api/auth/logout', { method: 'POST' }); } catch (e) { /* ignore */ }
+  location.replace(BASE + 'login.html');
+}
+const logoutBtn = document.getElementById('logoutBtn');
+if (logoutBtn) logoutBtn.addEventListener('click', fnLogout);
 
 
 /* 内置 WorkBuddy 未登录提示（首页顶部）：参数配置选了内置 WorkBuddy 但还没登录时显示 */
@@ -580,14 +612,12 @@ async function pumpLocal() {
   rt.busy = true;
   const buf = rt.queue.shift();
   try {
-    const url = BASE + 'api/asr/live?sid=' + encodeURIComponent(rt.sid);
-    const r = await fetch(url, {
+    // 走统一 api()：外部登录入口下会自动带上 X-CSRF-Token，否则会被 CSRF 校验拦掉
+    const d = await api('api/asr/live?sid=' + encodeURIComponent(rt.sid), {
       method: 'POST',
       headers: { 'Content-Type': 'application/octet-stream' },
       body: buf,
     });
-    const d = await r.json().catch(() => null);
-    if (!r.ok) throw new Error((d && d.detail) || ('HTTP ' + r.status));
     applyLocal(d);
   } catch (e) {
     rt.busy = false;
@@ -2614,7 +2644,8 @@ $('detailBody').addEventListener('click', async (e) => {
   if (act === 'delete') {
     if (!confirm('确定删除这条会议记录？录音也会一起删除。')) return;
     try {
-      await fetch(`${BASE}api/meetings/${id}`, { method: 'DELETE' });
+      // 走统一 api()：外部登录入口下需要 X-CSRF-Token，且失败会正确抛错提示
+      await api(`api/meetings/${encodeURIComponent(id)}`, { method: 'DELETE' });
       closeDetail();
       await loadList();
     } catch (err) {
@@ -2799,12 +2830,26 @@ $('rtToggle').addEventListener('change', async (e) => {
   let me = null;
   try {
     me = await api('api/me');
-    const el = $('whoami');
-    if (el && me && me.name) el.textContent = (me.admin ? '管理员 · ' : '') + me.name;
   } catch (e) { /* 忽略 */ }
+  if (me && (me.auth === 'external' || me.auth === 'session')) EXT_MODE = true;
+  if (EXT_MODE && (!me || me.authenticated === false)) {
+    location.replace(BASE + 'login.html');
+    return;
+  }
+  if (me && me.auth === 'session') {
+    if (me.must_change_password) { location.replace(BASE + 'login.html?change=1'); return; }
+    try {
+      const s = await api('api/auth/session');
+      if (s && s.csrf_token) CSRF_TOKEN = s.csrf_token;
+    } catch (e) { /* 忽略 */ }
+    const lb = $('logoutBtn');
+    if (lb) lb.classList.remove('hidden');
+  }
+  const el = $('whoami');
+  if (el && me && me.name) el.textContent = (me.admin ? '管理员 · ' : '') + me.name;
   st.me = me || { admin: false };
   // 登录用户都能进工作台（普通用户可用历史/AI/声纹/腾讯会议与只读参数配置）
-  if (me && (me.uid || me.name || me.admin)) showAdminLink();
+  if (me && me.authenticated !== false && (me.uid || me.name || me.admin)) showAdminLink();
   wbNoticeRefresh();
   try {
     const c = await api('api/caps');

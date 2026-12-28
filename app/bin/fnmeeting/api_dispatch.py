@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 import inspect
 import re
 import traceback
@@ -43,9 +44,59 @@ class DispatchMixin:
         return self._send_json({"ok": True, "service": "fn-meeting", "version": VERSION})
 
     def _me(self):
+        if self._zone() == "external":
+            ctx = self._session_ctx()
+            if not ctx:
+                return self._send_json({
+                    "uid": "", "name": "", "admin": False,
+                    "auth": "external", "authenticated": False,
+                    "linked_uid": "", "headers": [],
+                })
+            acct = ctx["account"]
+            uid = acct.get("linked_uid") or ("ext:%s" % acct["id"])
+            return self._send_json({
+                "uid": uid,
+                "name": acct.get("display_name") or acct.get("username"),
+                "admin": bool(acct.get("is_admin")),
+                "auth": "session",
+                "authenticated": True,
+                "linked_uid": acct.get("linked_uid") or "",
+                "account_id": acct["id"],
+                "account_name": acct["username"],
+                "must_change_password": bool(acct.get("must_change_password")),
+                "headers": [],
+            })
         uid, name, admin = self._identity()
         hkeys = [k for k in self.headers.keys() if k.lower().startswith("x-trim")]
-        return self._send_json({"uid": uid, "name": name, "admin": admin, "headers": hkeys})
+        return self._send_json({
+            "uid": uid, "name": name, "admin": admin, "headers": hkeys,
+            "auth": "local-debug" if uid == "local" else "gateway",
+            "authenticated": uid not in ("", "unknown"),
+            "linked_uid": "",
+        })
+
+    def _external_write_guard(self, path: str) -> bool:
+        """外部入口写操作统一守卫：CSRF 令牌 + Origin 同源 + 强制改密拦截。"""
+        if self._zone() != "external" or path == "/api/auth/login":
+            return True
+        ctx = self._session_ctx()
+        if not ctx:
+            return True     # 未登录交给各接口返回 401，不在此处泄露信息
+        if path not in ("/api/auth/logout", "/api/auth/password"):
+            if ctx["account"].get("must_change_password"):
+                self._send_json({"detail": "请先修改初始密码",
+                                 "code": "must_change_password"}, 403)
+                return False
+        csrf = (self.headers.get("X-CSRF-Token") or "").strip()
+        want = ctx["session"].get("csrf_token") or ""
+        if not csrf or not want or not hmac.compare_digest(csrf, want):
+            self._send_json({"detail": "CSRF 校验失败，请刷新页面后重试",
+                             "code": "csrf"}, 403)
+            return False
+        if not self._origin_ok():
+            self._send_json({"detail": "请求来源校验失败", "code": "origin"}, 403)
+            return False
+        return True
 
     def _caps(self):
         """各能力当前是否可用。不含凭据，未登录也可访问（首页据此决定是否显示录音开关）。"""
@@ -227,6 +278,7 @@ class DispatchMixin:
     GET_ROUTES = {
         "/api/health": "_health",
         "/api/me": "_me",
+        "/api/auth/session": "_auth_session",
         "/api/caps": "_caps",
         "/api/asr/ticket": "_asr_ticket",
         "/api/asr/local/check": "_asr_local_check",   # admin
@@ -244,6 +296,10 @@ class DispatchMixin:
         "/admin.html": "_serve_admin_page",
         "/api/admin/overview": "_admin_overview",
         "/api/admin/meetings": "_admin_meetings",
+        "/api/admin/auth-gateway": "_admin_gateway_get",     # admin
+        "/api/admin/accounts": "_admin_accounts_list",       # admin
+        "/api/admin/accounts/nas-users": "_admin_accounts_nas_users",  # admin
+        "/api/admin/accounts/sessions": "_admin_accounts_sessions",    # admin
         "/api/admin/speakers": "_admin_speakers",
         "/api/admin/speakers/trace": "_admin_speaker_trace",
         "/api/admin/ai-stats": "_admin_ai_stats",
@@ -260,6 +316,16 @@ class DispatchMixin:
 
     # POST：路径 -> 处理方法名
     POST_ROUTES = {
+        "/api/auth/login": "_auth_login",
+        "/api/auth/logout": "_auth_logout",
+        "/api/auth/password": "_auth_password",
+        "/api/admin/auth-gateway": "_admin_gateway_post",        # admin
+        "/api/admin/accounts/create": "_admin_accounts_create",  # admin
+        "/api/admin/accounts/update": "_admin_accounts_update",  # admin
+        "/api/admin/accounts/password": "_admin_accounts_password",  # admin
+        "/api/admin/accounts/delete": "_admin_accounts_delete",  # admin
+        "/api/admin/accounts/revoke": "_admin_accounts_revoke",  # admin
+        "/api/admin/accounts/unlock": "_admin_accounts_unlock",  # admin
         "/api/meetings": "_create_meeting",
         "/api/import/text": "_import_text",
         "/api/import/audio": "_create_meeting",
@@ -321,6 +387,9 @@ class DispatchMixin:
             return
         path, query = self._current_path()
         try:
+            # 外部登录接口只在外部入口有效；飞牛网关入口统一 404
+            if self._zone() == "gateway" and path.startswith("/api/auth/"):
+                return self._send_json({"detail": "Not Found"}, 404)
             if self._call_route(self.GET_ROUTES, path, query):
                 return None
             m = MEETING_ACTION_RE.fullmatch(path)
@@ -349,6 +418,10 @@ class DispatchMixin:
     def do_POST(self):
         path, query = self._current_path()
         try:
+            if self._zone() == "gateway" and path.startswith("/api/auth/"):
+                return self._send_json({"detail": "Not Found"}, 404)
+            if not self._external_write_guard(path):
+                return None
             if self._call_route(self.POST_ROUTES, path, query):
                 return None
             m = MEETING_ACTION_RE.fullmatch(path)
@@ -366,6 +439,8 @@ class DispatchMixin:
     def do_DELETE(self):
         path, _ = self._current_path()
         try:
+            if not self._external_write_guard(path):
+                return None
             m = MEETING_RE.fullmatch(path)
             if m:
                 return self._delete_meeting(m.group(1))

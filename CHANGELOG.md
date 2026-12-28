@@ -1,6 +1,27 @@
 # 更新日志（完整历史）
 
-本文件保留 fn-meeting 1.0.0 → 1.18.0 的逐版本更新说明；应用商店里只展示最近几个版本，完整历史归档于此。
+本文件保留 fn-meeting 1.0.0 → 1.19.1 的逐版本更新说明；应用商店里只展示最近几个版本，完整历史归档于此。
+
+## 1.19.1
+
+修复外部登录入口（Lucky 反代 HTTPS 域名）下两处因缺少 CSRF 令牌导致的写操作失败：
+
+- **实时转写报「CSRF 校验失败」**：外部入口下 `app.js` 的实时音频分片上传（`POST /api/asr/live?sid=…`，WorkBuddy / 本地 / Qwen 三种通道共用）原先用裸 `fetch`，未携带 `X-CSRF-Token`，被外部入口统一写操作守卫拦成 `403 {"code":"csrf"}`，界面提示「WorkBuddy 识别中断：CSRF 校验失败，请刷新页面后重试，本次不再实时上屏，录音结束后统一识别」。现改为走统一 `api()` 封装，自动附带 `X-CSRF-Token`（含音频分片的二进制请求体），错误信息照旧显示在实时识别提示中。
+- **删除会议记录无提示失败**：`DELETE /api/meetings/<id>` 同样走裸 `fetch` 且未检查响应状态——外部入口下被 403 拒绝后界面却当作删除成功。现改为 `api()` 调用，失败会弹出「删除失败：…」。
+- **写操作自动补取 CSRF 令牌**：外部模式下 `api()` 发起写请求时，若页面刚打开、尚未从 `/api/auth/session` 取到令牌，先自动补取一次再发送，避免刚打开页面立刻点录音误报 CSRF；`admin.js` 共用同一逻辑，仅 `api()` 内部允许出现 `fetch`。
+- **文档修正**：Lucky 实测默认不会追加 `X-Forwarded-Proto`，需在子规则「定制模式 / 高级设置」开启「追加客户端协议头到指定Header」（Key 填 `X-Forwarded-Proto`），并建议同时开启「追加客户端IP到指定Header」（Key 填 `X-Real-IP`）；Docker bridge 模式的 Lucky 后端地址推荐 `http://172.17.0.1:12771`。
+- **测试**：`tests/test_external_zone.py` 新增 `test_realtime_asr_live_chunk_requires_csrf`（`/api/asr/live` 不带令牌 403/csrf，带令牌进入接口校验返回 400 缺少 sid）；`tests/test_builtin.py` 新增 `test_frontend_writes_go_through_api_with_csrf`（`app.js` 仅 `api()` 内部允许 `fetch`、`admin.js` 同理，且分片与删除均走 `api()`）；全量 185 项测试通过。
+
+## 1.19.0
+
+账号管理与外部账号密码登录（URL 入口），版本号 1.19.0：
+
+- **新增「账号管理」菜单（仅管理员）**：管理后台在「运行日志」之前加入「账号管理」页签。顶部「外部登录入口」卡片提供总开关（默认关闭、不监听端口）、状态徽标（监听中地址 / 已关闭 / 启动失败原因）、端口（1024~65535 且不能等于内部 `APP_PORT`）、监听地址（`127.0.0.1` 仅本机 / `0.0.0.0` 所有网卡，适配 NAS Docker 内的 Lucky 反代）、「仅允许 HTTPS 访问登录」与「保存并应用」；页面内附 Lucky 反向代理配置步骤与可复制说明，绑定非回环地址时显示风险提示；没有可用账号时禁止开启。
+- **双入口、单应用、身份隔离**：外部入口是独立监听端口（默认 12771，由 `external.py` 动态启停，设置持久化在 `kv.auth_gateway`，重启自动恢复），使用独立 Handler（`ExternalHandler`，`zone=external`），与业务代码完全复用但身份解析强制分流：**完全忽略 `X-Trim-*` 身份头**、**禁用本机回环免登录管理员**（启用外部入口后飞牛入口的回环直连也不再自动成为管理员，需要本机调试时设置 `LOCAL_DEBUG_ADMIN=on`）；外部入口只认本地账号会话 Cookie `fnm_sid`（HttpOnly / SameSite=Lax / Path=/，HTTPS 请求加 Secure）。网关入口 `/api/auth/*` 统一返回 404。
+- **本地账号与 1:1 关联 NAS 账号**：新增 `auth_accounts` / `auth_sessions` / `auth_audit` 三张表（幂等建表，旧库零迁移）。可任意新增 / 编辑 / 启停 / 删除本地账号，设置显示名、管理员（显式勾选，不自动继承飞牛管理员）、首次登录强制改密；初始密码可手填或留空自动生成（只显示一次）；支持随机生成初始密码、管理员重置密码（返回一次性临时密码并吊销会话）、强制下线、解除登录锁定、查看活跃会话与认证审计。`linked_uid` 唯一部分索引保证 1:1；已关联账号的外部登录生效 uid 即被关联的 NAS uid，`meetings` / `voiceprints` / `vp_matches` / `ai_calls` / `tmeet_sync` 等全部天然互通，无需改业务查询与历史数据；未关联账号使用 `ext:<id>` 独立命名空间；未关联账号已有独立数据时关联先返回 409 `needs_merge` 与数量，二次确认后带 `merge_data=true` 事务合并；删除已关联账号只删本地账号不动 NAS 数据，删除未关联且有数据的账号需 `delete_data=true` 二次确认并清理录音文件与关联业务行。关联 / 禁用 / 重置 / 强制下线 / 关闭入口均吊销相关会话。
+- **登录、会话与前端**：新增 `login.html` + `login.js`（统一错误提示、锁定等待提示、初始密码 / 被重置后强制改密表单）；新增 `/api/auth/login`、`/api/auth/logout`、`/api/auth/session`、`/api/auth/password` 与 `/api/admin/auth-gateway`、`/api/admin/accounts`（列表 / nas-users / create / update / password / delete / revoke / unlock / sessions）；`/api/me` 增加 `auth`（`gateway` / `local-debug` / `session` / `external`）、`authenticated`、`linked_uid` 等字段（向后兼容）。首页 `index.html`、工作台 `web.html` 与管理后台顶栏在外部会话登录后显示「退出登录」；`app.js` / `admin.js` 的请求封装统一附带 `X-CSRF-Token`，401 跳转登录页、403 `must_change_password` 跳转改密。
+- **安全设计**：密码标准库 `hashlib.scrypt`（N=16384, r=8, p=1）+ 16 字节随机盐，格式 `scrypt$n$r$p$salt$hash`，支持参数升级自动重算；未知用户跑固定假哈希防时序枚举、统一返回「用户名或密码错误」；弱口令表与用户名相同校验；密码永不回显或写日志。会话令牌 256bit 仅存 SHA-256，空闲 12 小时滑动续期 + 绝对 7 天过期，登录 / 改密轮换令牌；连续失败 5 次锁定 15 分钟并按 30 分钟、60 分钟递增上限 1 小时（管理员可解锁），按 IP 滑动窗口限流（登录 20 次 / 10 分钟、认证接口 100 次 / 10 分钟）与 scrypt 并发信号量；外部入口所有写操作强制校验 `X-CSRF-Token` 与 `Origin`/`Referer` 同源（`Origin: null` 拒绝），不开放 CORS、响应 `Cache-Control: no-store`；`https_only` 下非回环请求未携带受信代理传来的 HTTPS 标识时拒绝登录（仅回环/内网对端的 `X-Forwarded-Proto` 等头被采信，公网直连伪造无效）；禁止删除 / 停用 / 降级最后一个启用管理员与当前登录账号；审计最多保留 5000 条且不含密码、哈希、令牌。
+- **测试**：新增 `tests/test_auth.py`（30 项单元测试：密码哈希与策略、账号 CRUD、会话过期续期轮换、锁定升级与限流、改密、关联合并 / 删除、最后管理员保护、审计脱敏、网关设置）与 `tests/test_external_zone.py`（31 项集成 / 协议测试：入口隔离与回环管理员关闭、外部伪造身份头无效、登录会话 Cookie 与关联数据互通、Lucky 反代域名 + X-Forwarded-Proto 场景、未关联隔离、CSRF 与同源校验、强制改密、退出与轮换、管理员接口权限、锁定解锁与 IP 限流、会话 / 审计不泄密、强制下线、关联冲突与合并、删除保留 NAS 数据、开关监听 / 端口冲突 / 改端口 / 关闭吊销会话 / 回环调试恢复、重启持久化、请求辅助函数），以及界面结构检查 2 项；全量测试 183 项通过。
 
 ## 1.18.0
 

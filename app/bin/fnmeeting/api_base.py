@@ -6,10 +6,12 @@ import ipaddress
 import json
 import os
 import re
+from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
+from . import auth as auth_mod
 from .config import GATEWAY_PREFIX, MAX_BODY_BYTES, UPLOAD_DIR, WEBROOT
 from .db import db_connect
 from .users import _remember_user_name
@@ -43,6 +45,96 @@ class BaseHandler(BaseHTTPRequestHandler):
 
     server_version = "fn-meeting/1.1"
     protocol_version = "HTTP/1.1"
+    # 入口类型：gateway=飞牛网关/内部回环，external=外部账号密码登录端口
+    zone = "gateway"
+
+    def _zone(self) -> str:
+        return getattr(self, "zone", "gateway")
+
+    def _trusted_peer(self) -> bool:
+        """对端是否回环/内网（可采信 X-Forwarded-* 头）。公网直连不采信。"""
+        try:
+            ip = ipaddress.ip_address(self.client_address[0])
+        except (ValueError, TypeError, IndexError):
+            return False
+        return ip.is_loopback or ip.is_private or ip.is_link_local
+
+    def _client_ip(self) -> str:
+        peer = ""
+        try:
+            peer = str(self.client_address[0])
+        except (TypeError, IndexError):
+            peer = ""
+        if self._trusted_peer():
+            xff = (self.headers.get("X-Forwarded-For") or "").strip()
+            if xff:
+                first = xff.split(",")[0].strip()
+                try:
+                    return str(ipaddress.ip_address(first))
+                except ValueError:
+                    pass
+            xri = (self.headers.get("X-Real-IP") or "").strip()
+            if xri:
+                try:
+                    return str(ipaddress.ip_address(xri))
+                except ValueError:
+                    pass
+        return peer
+
+    def _is_https_request(self) -> bool:
+        """是否来自 HTTPS：仅当对端是回环/内网代理时才采信 X-Forwarded-Proto 等头。"""
+        if self._trusted_peer():
+            proto = (self.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
+            if proto == "https":
+                return True
+            if (self.headers.get("X-Forwarded-Scheme") or "").strip().lower() == "https":
+                return True
+            if (self.headers.get("X-Forwarded-Ssl") or "").strip().lower() in ("on", "1", "true"):
+                return True
+            if (self.headers.get("Front-End-Https") or "").strip().lower() in ("on", "1", "true"):
+                return True
+        return False
+
+    def _https_allowed(self) -> bool:
+        """https_only 校验：HTTPS 请求或本机回环调试放行；其余明文拒绝。"""
+        if self._is_https_request():
+            return True
+        try:
+            ip = ipaddress.ip_address(self.client_address[0])
+        except (ValueError, TypeError, IndexError):
+            return False
+        return ip.is_loopback
+
+    def _cookie_token(self) -> str:
+        raw = self.headers.get("Cookie") or ""
+        if not raw:
+            return ""
+        try:
+            c = SimpleCookie()
+            c.load(raw)
+            m = c.get(auth_mod.COOKIE_NAME)
+            return m.value if m else ""
+        except Exception:  # noqa: BLE001
+            return ""
+
+    def _session_ctx(self):
+        """外部入口当前会话上下文（带请求内缓存）；非外部入口或未登录返回 None。"""
+        if hasattr(self, "_ctx_cache_loaded"):
+            return getattr(self, "_ctx_cache", None)
+        ctx = None
+        if self._zone() == "external":
+            token = self._cookie_token()
+            if token:
+                ctx = auth_mod.resolve_session(token)
+                if ctx:
+                    ctx["raw_token"] = token
+        self._ctx_cache_loaded = True
+        self._ctx_cache = ctx
+        return ctx
+
+    def _must_change_password_now(self) -> bool:
+        ctx = self._session_ctx()
+        return bool(ctx and ctx["account"].get("must_change_password"))
 
     def log_message(self, fmt, *args):
         # 标准库在协议级错误（如 501/414/505）会以 HTTPStatus 作为 args[0] 调用这里，
@@ -59,6 +151,15 @@ class BaseHandler(BaseHTTPRequestHandler):
                 safe[k] = "<masked>" if lk in ("cookie", "authorization", "x-trim-token") else v
             print("[headers] %s %s -> %s" % (self.command, self.path,
                                              json.dumps(safe, ensure_ascii=False)), flush=True)
+        if self._zone() == "external":
+            # 外部入口：绝不读取 X-Trim-* 身份头，也不走本机回环免登录管理员
+            ctx = self._session_ctx()
+            if not ctx:
+                return "unknown", "未识别用户", False
+            acct = ctx["account"]
+            uid = acct.get("linked_uid") or ("ext:%s" % acct["id"])
+            name = acct.get("display_name") or acct.get("username") or ("用户" + uid)
+            return uid, name, bool(acct.get("is_admin"))
         uid = self.headers.get("X-Trim-Userid", "").strip()
         name = unquote(self.headers.get("X-Trim-Username", "").strip())
         is_admin = self.headers.get("X-Trim-Isadmin", "").strip().lower() in ("1", "true", "yes")
@@ -79,12 +180,23 @@ class BaseHandler(BaseHTTPRequestHandler):
         1.16.6 之前只看请求头 Host 是否为 localhost，而 Host 是客户端可以随便写的；
         若本应用的端口被转发到局域网，任何人都能借此拿到管理员身份。
         现在改为以服务端看到的对端地址为准，Host 头不再参与判断。
+
+        1.19.0：外部入口彻底禁用；启用外部入口后也会自动关闭本机回环免登录
+        （防止反代误指 12770 把所有人当成管理员），需要本机调试时显式设置
+        环境变量 LOCAL_DEBUG_ADMIN=on 才恢复。
         """
+        if self._zone() != "gateway":
+            return False
         try:
             ip = ipaddress.ip_address(self.client_address[0])
         except (ValueError, TypeError, IndexError):
             return False
-        return ip.is_loopback
+        if not ip.is_loopback:
+            return False
+        if auth_mod.gateway_enabled() and os.environ.get("LOCAL_DEBUG_ADMIN", "").strip().lower() \
+                not in ("1", "on", "true", "yes"):
+            return False
+        return True
 
     def end_headers(self):
         # 1.16.6 安全响应头，所有响应统一带上。
@@ -102,12 +214,14 @@ class BaseHandler(BaseHTTPRequestHandler):
                 return
         self.send_header(name, value)
 
-    def _send_json(self, obj, code: int = 200):
+    def _send_json(self, obj, code: int = 200, headers: dict | None = None):
         payload = json.dumps(obj, ensure_ascii=False).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(payload)))
         self.send_header("Cache-Control", "no-store")
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
         self.end_headers()
         self.wfile.write(payload)
 
@@ -165,6 +279,9 @@ class BaseHandler(BaseHTTPRequestHandler):
         if not uid or uid == "unknown":
             self._send_json({"detail": "请先登录"}, 401)
             return False
+        if self._must_change_password_now():
+            self._send_json({"detail": "请先修改初始密码", "code": "must_change_password"}, 403)
+            return False
         if not admin:
             self._send_json({"detail": "仅管理员可访问"}, 403)
         return admin
@@ -175,7 +292,41 @@ class BaseHandler(BaseHTTPRequestHandler):
         if not uid or uid == "unknown":
             self._send_json({"detail": "请先登录"}, 401)
             return None
+        if self._must_change_password_now():
+            self._send_json({"detail": "请先修改初始密码", "code": "must_change_password"}, 403)
+            return None
         return uid, name, admin
+
+    def _origin_ok(self) -> bool:
+        """外部入口写操作同源校验：Origin / Referer 的域名必须与 Host 一致。"""
+        origin = (self.headers.get("Origin") or "").strip()
+        if origin.lower() == "null":
+            return False
+        src = origin or (self.headers.get("Referer") or "").strip()
+        if not src:
+            return True
+        try:
+            src_host = (urlsplit(src).hostname or "").lower()
+        except Exception:  # noqa: BLE001
+            return False
+        if not src_host:
+            return False
+        hosts = []
+        for key in ("Host", "X-Forwarded-Host", "X-Forwarded-Server"):
+            raw = (self.headers.get(key) or "").strip()
+            if not raw:
+                continue
+            for part in raw.split(","):
+                h = part.strip().lower()
+                if not h:
+                    continue
+                if h.startswith("["):
+                    hn = h.split("]")[0].lstrip("[")
+                else:
+                    hn = h.split(":")[0]
+                if hn:
+                    hosts.append(hn)
+        return src_host in hosts
 
     def _log_denied(self, what: str, uid: str, why: str) -> None:
         print(f"[denied] {what} uid={uid} {why}", flush=True)
