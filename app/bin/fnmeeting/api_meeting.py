@@ -24,7 +24,6 @@ from .qwen import qwen_model, qwen_rt_logged, qwen_token_cost
 from .rt import had_rt_session, take_rt_provider
 from .textutil import apply_transcript_edits, parse_multipart, parse_transcript_lines
 from .voiceprint import (
-    apply_speaker_names,
     auto_identify_speakers,
     enroll_meeting_speakers,
     record_vp_matches,
@@ -512,22 +511,23 @@ class MeetingMixin:
             sm = json.loads(row["speaker_map"] or "{}")
         except Exception:
             sm = {}
-        text = apply_speaker_names(transcript, sm)
 
         with db_connect() as conn:
             conn.execute("UPDATE meetings SET status='summarizing', error='' WHERE id=?", (meeting_id,))
+        # 直接把「原始逐字稿 + 说话人映射」交给 summarize_by_source：
+        # 是否带时间轴/说话人分段必须在替换成姓名之前判断，否则会误用纯文本提示词。
         threading.Thread(target=self._do_resummarize,
-                         args=(meeting_id, text, norm_source(row["source"]),
-                               str(row["owner_uid"] or "")), daemon=True).start()
+                         args=(meeting_id, transcript, norm_source(row["source"]),
+                               str(row["owner_uid"] or ""), sm), daemon=True).start()
         return self._send_json({"ok": True, "status": "summarizing"})
 
     @staticmethod
     def _do_resummarize(meeting_id: str, text: str, source: str = "record",
-                        owner_uid: str = ""):
+                        owner_uid: str = "", speaker_map: dict | None = None):
         with ai_bind(meeting_id):
             try:
                 report = summarize_by_source(text, source, action="重新生成纪要",
-                                             owner_uid=owner_uid)
+                                             owner_uid=owner_uid, speaker_map=speaker_map)
                 with db_connect() as conn:
                     conn.execute("UPDATE meetings SET report=?, report_edited_at=0,"
                                  " status='done' WHERE id=?", (report, meeting_id))

@@ -471,12 +471,17 @@ def summarize(transcript: str, action: str = "生成纪要",
     return llm_complete(sys_prompt, user_msg, action, est_in_chars=len(transcript))
 
 def summarize_by_source(text: str, source: str, action: str = "生成纪要",
-                        owner_uid: str = "") -> str:
-    """按来源选提示词：文本导入的原文不是时间轴逐字稿，要用另一套提示。"""
+                        owner_uid: str = "", speaker_map: dict | None = None) -> str:
+    """按来源选提示词：文本导入的原文不是时间轴逐字稿，要用另一套提示。
+
+    speaker_map 必须传「原始逐字稿」配「发言人映射」：是否带时间轴/说话人分段要在
+    替换成姓名之前判断（重新生成纪要曾先替换成姓名再判断，导致误用纯文本提示词）。
+    """
     if norm_source(source) == "text":
         return summarize(text, action=action, prompt=TEXT_PROMPT, label="导入原文",
                          owner_uid=owner_uid)
-    return summarize_transcript(text, action=action, owner_uid=owner_uid)
+    return summarize_transcript(text, speaker_map=speaker_map, action=action,
+                                owner_uid=owner_uid)
 
 # 1.14.5：逐字稿里没有 [开始,结束,spk:N] 标记时（WorkBuddy 整段识别只有纯文本、
 # 无时间轴无说话人分离）改用这套提示词，否则模型会因「不是带时间轴的逐字稿」拒绝整理。
@@ -491,12 +496,13 @@ PLAIN_TRANSCRIPT_PROMPT = (
 )
 
 def _has_spk_segments(transcript: str) -> bool:
-    return bool(re.search(r"\[\d+:\d+(?:\.\d+)?,\d+:\d+(?:\.\d+)?,\s*spk:\d+\]",
+    # spk: 后面既可能是编号（0/1），也可能是已经替换好的姓名（张三 / 说话人1）
+    return bool(re.search(r"\[\d+:\d+(?:\.\d+)?,\d+:\d+(?:\.\d+)?,\s*spk:[^\]\r\n]+\]",
                           transcript or ""))
 
 def summarize_transcript(transcript: str, speaker_map: dict | None = None,
                          action: str = "生成纪要", owner_uid: str = "") -> str:
-    """逐字稿 → 纪要：有 [开始,结束,spk:N] 分段时走默认提示词；纯文本走 PLAIN_TRANSCRIPT_PROMPT。"""
+    """逐字稿 → 纪要：有 [开始,结束,spk:...] 分段时走默认提示词；纯文本走 PLAIN_TRANSCRIPT_PROMPT。"""
     text = apply_speaker_names(transcript, speaker_map or {})
     if _has_spk_segments(transcript):
         return summarize(text, action=action, owner_uid=owner_uid)

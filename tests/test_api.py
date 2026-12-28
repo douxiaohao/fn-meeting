@@ -690,6 +690,98 @@ class AsyncWorkflowTests(ServerCase):
         self.assertNotIn("TypeError", log)
 
 
+# ============================ 重新生成纪要提示词 ============================
+
+class ResummarizePromptApiTests(ServerCase):
+    """重新生成纪要接口：带说话人分段的逐字稿沿用时间轴提示词，并带上声纹库姓名参考。"""
+
+    @classmethod
+    def setUpClass(cls):
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        cls.captured = []
+        cap = cls.captured
+
+        class _LLM(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                n = int(self.headers.get("Content-Length") or 0)
+                try:
+                    body = json.loads(self.rfile.read(n) or b"{}")
+                except Exception:
+                    body = {}
+                cap.append(body)
+                out = json.dumps({
+                    "choices": [{"message": {"content": "# 测试纪要"}}],
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+                }).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(out)))
+                self.end_headers()
+                self.wfile.write(out)
+
+        cls.llm = ThreadingHTTPServer(("127.0.0.1", 0), _LLM)
+        cls.llm_port = cls.llm.server_address[1]
+        threading.Thread(target=cls.llm.serve_forever, daemon=True).start()
+        cls.CFG = {
+            "LLM_PROVIDER": "api", "LLM_API_KEY": "k",
+            "LLM_BASE_URL": "http://127.0.0.1:%d/v1" % cls.llm_port,
+        }
+        super().setUpClass()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.llm.shutdown()
+        cls.llm.server_close()
+
+    def _seed(self, mid: str, transcript: str, speaker_map: dict, vp_name: str):
+        con = sqlite3.connect(str(self.srv.data_dir / "meetings.db"))
+        try:
+            con.execute(
+                "INSERT INTO meetings (id,title,project,level,created_at,status,audio_file,"
+                "transcript,report,error,owner_uid,owner_name,source,speaker_map)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (mid, "重新生成提示词测试", "", "普通", int(time.time()), "done", "",
+                 transcript, "旧纪要", "", ALICE["X-Trim-Userid"], "alice", "record",
+                 json.dumps(speaker_map, ensure_ascii=False)))
+            con.execute(
+                "INSERT INTO voiceprints (owner_uid,name,project,updated_at,provider)"
+                " VALUES (?,?,?,?,?)",
+                (ALICE["X-Trim-Userid"], vp_name, "", int(time.time()), "local"))
+            con.commit()
+        finally:
+            con.close()
+
+    def test_resummarize_sends_segment_prompt_with_vp_names(self):
+        import uuid
+        mid = str(uuid.uuid4())
+        self._seed(mid, "[0:0.000,0:3.000,spk:0] 大家好，我是张三\n"
+                        "[0:3.000,0:6.000,spk:1] 我是李四，说下进度",
+                   {"0": "张三"}, "王小明")
+        code, d, _ = self.srv.post(f"/api/meetings/{mid}/resummarize", ALICE, {}, via="socket")
+        self.assertEqual(code, 200, d)
+        deadline = time.time() + 10
+        while time.time() < deadline and not self.captured:
+            time.sleep(0.05)
+        self.assertTrue(self.captured, "未收到模型调用")
+        sysp = self.captured[-1]["messages"][0]["content"]
+        userp = self.captured[-1]["messages"][1]["content"]
+        # 不能把带说话人分段的逐字稿当纯文本（此前重新生成时先替换姓名，导致误判）
+        self.assertNotIn("没有逐句时间戳", sysp)
+        self.assertIn("逐字稿每行以 [起始秒,结束秒,spk:xxx] 开头", sysp)
+        # 声纹库姓名参考照常带上
+        self.assertIn("【声纹库姓名参考】", sysp)
+        self.assertIn("王小明", sysp)
+        # speaker_map 的姓名/占位称呼已在逐字稿正文里
+        self.assertIn("spk:张三", userp)
+        self.assertIn("spk:说话人2", userp)
+        self.assertNotIn("纯文本", userp)
+
+
 # ============================ 内置化（1.18.0） ============================
 
 class BuiltinModeApiTests(ServerCase):

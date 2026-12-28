@@ -621,6 +621,69 @@ class NoticeTests(unittest.TestCase):
         self.assertFalse(r["node"])
 
 
+class ResummarizePromptTests(unittest.TestCase):
+    """重新生成纪要：带说话人分段的逐字稿要沿用带时间轴提示词，并带上声纹库姓名参考。"""
+
+    RAW = "[0:0.000,0:3.000,spk:0] 大家好，我是张三\n[0:3.000,0:6.000,spk:1] 我是李四，说下进度"
+    SM = {"0": "张三", "1": "说话人2"}
+
+    def setUp(self):
+        self.calls = []
+        p1 = mock.patch("fnmeeting.wb.llm_complete",
+                        side_effect=lambda sysp, user, action, **kw: self.calls.append(
+                            {"sys": sysp, "user": user, "action": action}) or "# 纪要")
+        p2 = mock.patch("fnmeeting.voiceprint.vp_known_names",
+                        side_effect=lambda uid, limit=120: ["王小明", "赵六"] if uid else [])
+        p1.start()
+        p2.start()
+        self.addCleanup(p1.stop)
+        self.addCleanup(p2.stop)
+
+    def test_resummarize_keeps_segment_prompt_and_names(self):
+        from fnmeeting import wb
+        wb.summarize_by_source(self.RAW, "record", action="重新生成纪要",
+                               owner_uid="1002", speaker_map=self.SM)
+        c = self.calls[-1]
+        self.assertTrue(c["sys"].startswith(wb.SUMMARY_PROMPT), "不能误用纯文本提示词")
+        self.assertNotIn("没有逐句时间戳", c["sys"])
+        # 声纹库姓名作为纠错参考带进 system prompt
+        self.assertIn("【声纹库姓名参考】", c["sys"])
+        self.assertIn("王小明", c["sys"])
+        # speaker_map 里的姓名/占位称呼进到逐字稿正文
+        self.assertIn("spk:张三", c["user"])
+        self.assertIn("spk:说话人2", c["user"])
+        self.assertTrue(c["user"].startswith("会议逐字稿："), c["user"][:20])
+        self.assertNotIn("纯文本", c["user"])
+
+    def test_plain_transcript_still_uses_plain_prompt(self):
+        from fnmeeting import wb
+        wb.summarize_transcript("今天讨论上线计划，下周一发布。", {}, owner_uid="")
+        c = self.calls[-1]
+        self.assertTrue(c["sys"].startswith(wb.PLAIN_TRANSCRIPT_PROMPT))
+        self.assertNotIn("【声纹库姓名参考】", c["sys"])
+        self.assertIn("纯文本", c["user"])
+
+    def test_already_named_segments_are_detected(self):
+        from fnmeeting import wb
+        self.assertTrue(wb._has_spk_segments(self.RAW))
+        self.assertTrue(wb._has_spk_segments("[0:0.000,0:3.000,spk:张三] 你好"))
+        self.assertTrue(wb._has_spk_segments("[0:0.000,0:3.000,spk:说话人1] 你好"))
+        self.assertFalse(wb._has_spk_segments("没有分段的纯文本 0:0.000,0:3.000"))
+        # 已经替换成姓名的逐字稿再进 summarize_transcript 也不能退回纯文本提示
+        wb.summarize_transcript("[0:0.000,0:3.000,spk:张三] 你好", {},
+                                action="重新生成纪要", owner_uid="")
+        self.assertTrue(self.calls[-1]["sys"].startswith(wb.SUMMARY_PROMPT))
+
+    def test_text_import_source_keeps_text_prompt_with_hint(self):
+        from fnmeeting import wb
+        wb.summarize_by_source("张三：今天开会讨论上线。", "text", action="文本导入生成纪要",
+                               owner_uid="1002")
+        c = self.calls[-1]
+        self.assertTrue(c["sys"].startswith(wb.TEXT_PROMPT))
+        self.assertIn("【声纹库姓名参考】", c["sys"])
+        self.assertIn("王小明", c["sys"])
+
+
 class ConfigUiLayoutTests(unittest.TestCase):
     """参数配置页排序、WorkBuddy 按钮行、安装向导与 manifest 文案检查（纯文本断言）。"""
 
