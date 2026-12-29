@@ -790,13 +790,14 @@ class ConfigUiLayoutTests(unittest.TestCase):
         self.assertIn("https://github.com/douxiaohao/fn-meeting", desc)
         self.assertNotIn("录音与导入", desc, "旧版长介绍应已替换")
         ver = next(line for line in self.manifest.splitlines() if line.startswith("version="))
-        self.assertEqual(ver.strip(), "version=1.19.1")
+        self.assertEqual(ver.strip(), "version=1.20.3")
         cl = next(line for line in self.manifest.splitlines() if line.startswith("changelog="))
-        self.assertIn("账号管理", cl)
-        self.assertIn("1:1", cl)
-        self.assertIn("Lucky", cl)
-        self.assertIn("数据安全", cl)
-        self.assertIn("CSRF", cl)
+        self.assertIn("声纹", cl)
+        self.assertIn("乱码", cl)
+        self.assertIn("Apple Watch", cl)
+        self.assertIn("说话人", cl)
+        self.assertIn("外部入口", cl)
+        self.assertIn("只能查看", cl)
         self.assertLess(len(cl), 900, "商店更新说明只保留重点")
 
 
@@ -832,6 +833,14 @@ class AccountUiLayoutTests(unittest.TestCase):
                       self.admin_js)
         self.assertNotIn("USER_TABS = ['history', 'ai', 'config', 'speakers', 'tmeet', 'accounts']", self.admin_js)
         self.assertIn("hide(document.querySelector('.tab[data-tab=\"accounts\"]'));", self.admin_js)
+        # 1.20.0 设备令牌区块与弹窗
+        for x in ('id="tokAdd"', 'id="tokBody"', 'id="tokModal"', 'id="tokFAcc"',
+                  'id="tokFName"', 'id="tokFExp"', 'id="tokExample"', 'id="tokMsg"'):
+            self.assertIn(x, self.admin_html, x)
+        self.assertIn("Authorization: Bearer", self.admin_html)
+        for x in ("function renderTokens", "function openTokModal", "function tokSave",
+                  "api/admin/tokens", "api/admin/tokens/create", "api/admin/tokens/revoke"):
+            self.assertIn(x, self.admin_js, x)
 
     def test_external_login_page_and_logout_buttons(self):
         for x in ('id="loginForm"', 'id="chgForm"', 'id="lgUser"', 'id="lgPass"',
@@ -908,6 +917,37 @@ class AccountUiLayoutTests(unittest.TestCase):
         self.assertIn("api/auth/session", self.app_js)
         # admin.js 同样只允许 api() 内一处 fetch
         self.assertEqual(self.admin_js.count("fetch("), 1, "admin.js 不应有绕过 api() 的裸 fetch")
+
+    def test_admin_external_readonly_ui_and_guard(self):
+        """1.20.3：参数配置与账号管理仅飞牛 NAS 入口可编辑；外部入口管理员只读。"""
+        # 前端：只读提示条元素与文案常量
+        self.assertIn('id="accReadonlyNote"', self.admin_html)
+        self.assertIn("当前通过外部入口访问", self.admin_html)
+        for x in ("CFG_RO_NOTE_NAS", "ACC_RO_NOTE_NAS", "function applyNasViewOnly",
+                  "st.canEdit = st.admin && !EXT_MODE", "if (st.admin && st.canEdit) return;",
+                  "if (!st.canEdit)"):
+            self.assertIn(x, self.admin_js, x)
+        # 外部管理员只读：账号操作按钮按 st.canEdit 渲染、写入口函数均有兜底
+        self.assertIn("const ops = st.canEdit && t.active", self.admin_js)
+        self.assertIn("if (sessions.length && st.canEdit)", self.admin_js)
+        self.assertIn("if (!st.canEdit && act !== 'sessions')", self.admin_js)
+        self.assertIn("applyNasViewOnly();", self.admin_js)
+        # 后端：写路径白名单 + 守卫在 POST 分发前调用 + 审计动作 + 中文标签
+        dispatch = (ROOT / "app" / "bin" / "fnmeeting" / "api_dispatch.py").read_text(encoding="utf-8")
+        for x in ("NAS_ONLY_WRITE_PATHS", "def _nas_only_guard", '"nas_only"',
+                  "nas_write_denied", "if not self._nas_only_guard(path):"):
+            self.assertIn(x, dispatch, x)
+        for p in ('"/api/config"', '"/api/admin/auth-gateway"', '"/api/admin/accounts/create"',
+                  '"/api/admin/accounts/update"', '"/api/admin/accounts/password"',
+                  '"/api/admin/accounts/delete"', '"/api/admin/accounts/revoke"',
+                  '"/api/admin/accounts/unlock"', '"/api/admin/tokens/create"',
+                  '"/api/admin/tokens/revoke"'):
+            self.assertIn(p, dispatch, p)
+        self.assertIn("nas_write_denied: '外部入口修改被拒'", self.admin_js)
+        # 外部入口下管理员仍可读取只读接口（没有把它们加进写路径白名单）
+        for p in ('"/api/admin/accounts"', '"/api/admin/tokens"'):
+            self.assertNotIn(p, dispatch.split("NAS_ONLY_WRITE_PATHS = frozenset({")[1]
+                             .split("})")[0], p)
 
 class WsClientTests(unittest.TestCase):
     """共用 WebSocket 客户端的报错应带上调用方 label，避免把 Qwen 写成内置通道。"""

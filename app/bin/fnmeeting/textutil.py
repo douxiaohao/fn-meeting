@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from urllib.parse import unquote_to_bytes
 
 
 def _ts_label(sec: float) -> str:
@@ -10,6 +11,62 @@ def _ts_label(sec: float) -> str:
     sec = max(0.0, float(sec))
     m = int(sec // 60)
     return f"{m}:{sec - m * 60:06.3f}"
+
+
+def _decode_param(raw: bytes) -> str:
+    """multipart 头参数按原始字节解码。
+
+    浏览器/curl 按 UTF-8 发；Apple 快捷指令（URLSession）也会在
+    filename="..." 里直接塞 UTF-8 原始字节；Windows 客户端可能是 GBK。
+    一律按 UTF-8 → GBK → latin-1 兜底，避免中文文件名变成「å½•éŸ³」。
+    """
+    for enc in ("utf-8", "gbk"):
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("latin-1", "replace")
+
+
+def _disp_param(disp: bytes, key: str) -> str | None:
+    """从 Content-Disposition 原始字节里取参数；优先 RFC 5987 的 key*。"""
+    kb = key.encode()
+    m = re.search(rb"(?:^|[;\s])" + kb + rb"\*\s*=\s*([^;]+)", disp, re.I)
+    if m:
+        val = m.group(1).strip().strip(b'"')
+        try:
+            charset, _lang, encoded = val.split(b"'", 2)
+            return unquote_to_bytes(encoded).decode(
+                charset.decode("ascii", "replace") or "utf-8", "replace")
+        except Exception:  # noqa: BLE001
+            pass
+    m = re.search(rb"(?:^|[;\s])" + kb + rb'\s*=\s*"([^"]*)"', disp, re.I)
+    if m:
+        return _decode_param(m.group(1))
+    m = re.search(rb"(?:^|[;\s])" + kb + rb"\s*=\s*([^;\s]+)", disp, re.I)
+    if m:
+        return _decode_param(m.group(1))
+    return None
+
+
+def fix_mojibake(text: str) -> str:
+    """修复 UTF-8 字节被按 latin-1 / cp1252 解码产生的乱码（如 å½•éŸ³）。"""
+    s = str(text or "")
+    if not s or all(ord(ch) < 0x80 for ch in s):
+        return s
+    for enc in ("latin-1", "cp1252"):
+        try:
+            raw = s.encode(enc)
+        except UnicodeEncodeError:
+            continue
+        try:
+            fixed = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        if fixed != s and "\ufffd" not in fixed:
+            return fixed
+    return s
+
 
 def parse_multipart(body: bytes, content_type: str):
     """极简 multipart/form-data 解析，够用于「若干文本字段 + 一个文件」。"""
@@ -35,15 +92,14 @@ def parse_multipart(body: bytes, content_type: str):
         for line in head.split(b"\r\n"):
             if b":" in line:
                 k, v = line.split(b":", 1)
-                headers[k.strip().lower().decode("latin-1")] = v.strip().decode("latin-1")
-        disp = headers.get("content-disposition", "")
-        nm = re.search(r'name="([^"]*)"', disp)
-        if not nm:
+                headers[k.strip().lower()] = v.strip()
+        disp = headers.get(b"content-disposition", b"")
+        name = _disp_param(disp, "name")
+        if not name:
             continue
-        name = nm.group(1)
-        fn = re.search(r'filename="([^"]*)"', disp)
-        if fn:
-            files[name] = (fn.group(1), data)
+        fname = _disp_param(disp, "filename")
+        if fname is not None:
+            files[name] = (fname, data)
         else:
             fields[name] = data.decode("utf-8", "replace")
     return fields, files

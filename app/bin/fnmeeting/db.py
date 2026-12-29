@@ -5,6 +5,7 @@ from __future__ import annotations
 import sqlite3
 
 from .config import DB_PATH
+from .textutil import fix_mojibake
 
 
 def init_db() -> None:
@@ -274,6 +275,38 @@ def init_db() -> None:
         conn.execute("CREATE INDEX IF NOT EXISTS idx_auth_audit_ts ON auth_audit(ts)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_auth_audit_acct"
                      " ON auth_audit(account_id, ts)")
+        # 1.20.0：设备令牌（Apple Watch 快捷指令 / 脚本等非浏览器客户端）
+        # 只存令牌的 SHA-256；明文仅在创建时返回一次，绝不入库、不入日志
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS api_tokens (
+                id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                account_id   INTEGER NOT NULL,
+                name         TEXT NOT NULL DEFAULT '',
+                token_hash   TEXT NOT NULL UNIQUE,
+                token_prefix TEXT NOT NULL DEFAULT '',
+                scopes       TEXT NOT NULL DEFAULT '',
+                created_at   INTEGER NOT NULL DEFAULT 0,
+                last_used_at INTEGER NOT NULL DEFAULT 0,
+                last_used_ip TEXT NOT NULL DEFAULT '',
+                expires_at   INTEGER NOT NULL DEFAULT 0,
+                revoked      INTEGER NOT NULL DEFAULT 0,
+                created_by   TEXT NOT NULL DEFAULT ''
+            )
+        """)
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_api_tokens_acct"
+                     " ON api_tokens(account_id)")
+        # 1.20.1：旧版 multipart 解析把中文文件名按 latin-1 解码，导致手表/中文名
+        # 上传的会议标题乱码（如「å½•éŸ³ 2026-…」）；启动时自愈修正一次
+        try:
+            rows = conn.execute(
+                "SELECT id, title FROM meetings WHERE title GLOB '*[^ -~]*'").fetchall()
+            for mid, title in rows:
+                new_title = fix_mojibake(title)
+                if new_title and new_title != title:
+                    conn.execute("UPDATE meetings SET title=? WHERE id=?",
+                                 (new_title, mid))
+        except Exception:  # noqa: BLE001
+            pass
         conn.commit()
 
 def db_connect() -> sqlite3.Connection:

@@ -132,9 +132,40 @@ class BaseHandler(BaseHTTPRequestHandler):
         self._ctx_cache = ctx
         return ctx
 
+    def _bearer_header(self) -> str:
+        """解析 Authorization: Bearer <token>；没有则返回空串。"""
+        raw = (self.headers.get("Authorization") or "").strip()
+        if not raw:
+            return ""
+        parts = raw.split(None, 1)
+        if len(parts) == 2 and parts[0].lower() == "bearer":
+            return parts[1].strip()
+        return ""
+
+    def _bearer_ctx(self):
+        """外部入口设备令牌上下文（带请求内缓存）；仅外部入口、有效令牌才返回。"""
+        if hasattr(self, "_bearer_cache_loaded"):
+            return getattr(self, "_bearer_cache", None)
+        ctx = None
+        if self._zone() == "external":
+            tok = self._bearer_header()
+            if tok:
+                try:
+                    ctx = auth_mod.resolve_device_token(tok, ip=self._client_ip())
+                except Exception:  # noqa: BLE001
+                    ctx = None
+                if ctx:
+                    ctx["raw_token"] = tok
+        self._bearer_cache_loaded = True
+        self._bearer_cache = ctx
+        return ctx
+
     def _must_change_password_now(self) -> bool:
         ctx = self._session_ctx()
-        return bool(ctx and ctx["account"].get("must_change_password"))
+        if ctx and ctx["account"].get("must_change_password"):
+            return True
+        b = self._bearer_ctx()
+        return bool(b and b["account"].get("must_change_password"))
 
     def log_message(self, fmt, *args):
         # 标准库在协议级错误（如 501/414/505）会以 HTTPStatus 作为 args[0] 调用这里，
@@ -154,12 +185,20 @@ class BaseHandler(BaseHTTPRequestHandler):
         if self._zone() == "external":
             # 外部入口：绝不读取 X-Trim-* 身份头，也不走本机回环免登录管理员
             ctx = self._session_ctx()
-            if not ctx:
-                return "unknown", "未识别用户", False
-            acct = ctx["account"]
-            uid = acct.get("linked_uid") or ("ext:%s" % acct["id"])
-            name = acct.get("display_name") or acct.get("username") or ("用户" + uid)
-            return uid, name, bool(acct.get("is_admin"))
+            if ctx:
+                acct = ctx["account"]
+                uid = acct.get("linked_uid") or ("ext:%s" % acct["id"])
+                name = acct.get("display_name") or acct.get("username") or ("用户" + uid)
+                return uid, name, bool(acct.get("is_admin"))
+            # 1.20.0：设备令牌（Authorization: Bearer）用于快捷指令/手表等非浏览器客户端。
+            # 设备令牌永不具备管理员权限（即使所属账号是管理员），且受 scope 限制。
+            bctx = self._bearer_ctx()
+            if bctx:
+                acct = bctx["account"]
+                uid = acct.get("linked_uid") or ("ext:%s" % acct["id"])
+                name = acct.get("display_name") or acct.get("username") or ("用户" + uid)
+                return uid, name, False
+            return "unknown", "未识别用户", False
         uid = self.headers.get("X-Trim-Userid", "").strip()
         name = unquote(self.headers.get("X-Trim-Username", "").strip())
         is_admin = self.headers.get("X-Trim-Isadmin", "").strip().lower() in ("1", "true", "yes")

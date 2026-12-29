@@ -61,10 +61,11 @@ _AUDIT_LOCK = threading.Lock()
 _RATE_LOCK = threading.Lock()
 _RATE_BUCKETS: dict[tuple[str, str], deque] = {}
 
-# 每 IP 限流：登录 10 分钟 20 次；认证相关接口 10 分钟 100 次
+# 每 IP 限流：登录 10 分钟 20 次；认证相关接口 10 分钟 100 次；设备令牌 10 分钟 240 次
 RATE_RULES = {
     "login": (20, 600),
     "auth": (100, 600),
+    "device": (240, 600),
 }
 
 
@@ -554,6 +555,8 @@ def update_account(account_id: int, payload: dict, actor: str = "",
              1 if new_must else 0, now, aid))
         if old_enabled and not new_enabled:
             conn.execute("UPDATE auth_sessions SET revoked=1 WHERE account_id=?", (aid,))
+            conn.execute("UPDATE api_tokens SET revoked=1 WHERE account_id=? AND revoked=0",
+                         (aid,))
             revoked = True
     changes = []
     if old_admin != new_admin:
@@ -591,8 +594,12 @@ def reset_password(account_id: int, actor: str = "", must_change: bool = True,
             " failed_count=0, locked_until=0, updated_at=? WHERE id=?",
             (pw_hash, 1 if must_change else 0, now, aid))
         conn.execute("UPDATE auth_sessions SET revoked=1 WHERE account_id=?", (aid,))
+        # 管理员重置密码属于凭据轮换：已配对的设备令牌一并作废，需要重新生成
+        conn.execute("UPDATE api_tokens SET revoked=1 WHERE account_id=? AND revoked=0",
+                     (aid,))
     audit("password_reset", True, aid, acc["username"], ip, ua, f"by={actor}")
     audit("session_revoke", True, aid, acc["username"], ip, ua, "password_reset")
+    audit("token_revoke", True, aid, acc["username"], ip, ua, "password_reset")
     return {"ok": True, "id": aid, "username": acc["username"], "password": pw,
             "must_change_password": bool(must_change)}
 
@@ -629,6 +636,7 @@ def delete_account(account_id: int, delete_data: bool = False, actor: str = "",
                 conn.execute(f"DELETE FROM {table} WHERE owner_uid=?", (uid,))
             deleted_data = counts
         conn.execute("DELETE FROM auth_sessions WHERE account_id=?", (aid,))
+        conn.execute("DELETE FROM api_tokens WHERE account_id=?", (aid,))
         conn.execute("DELETE FROM auth_accounts WHERE id=?", (aid,))
     if files:
         upload_root = UPLOAD_DIR.resolve()
@@ -900,6 +908,188 @@ def change_password(account_id: int, old_password: str, new_password: str,
     audit("password_change", True, acc["id"], acc["username"], ip, ua, "")
     audit("session_revoke", True, acc["id"], acc["username"], ip, ua, "password_change")
     return {"ok": True, "token": token, "csrf_token": csrf}
+
+
+# ---------------------------------------------------------------- 设备令牌（1.20.0）
+#
+# 面向 Apple Watch 快捷指令 / 脚本等非浏览器客户端：
+#   · 令牌格式 fnm_<随机串>，仅创建时返回一次明文，库里只存 SHA-256；
+#   · scope 最小化：upload（创建音频会议）、read（读自己的会议与状态）；
+#   · 设备令牌永不具备管理员权限（即使所属账号是管理员），也不能调用账号管理接口；
+#   · 可单独吊销、可设过期天数；账号停用 / 删除 / 管理员重置密码时自动吊销。
+
+DEVICE_TOKEN_PREFIX = "fnm_"
+DEVICE_TOKEN_SCOPES = ("upload", "read")
+DEVICE_TOKEN_DEFAULT_NAME = "快捷指令"
+DEVICE_TOKEN_TOUCH_INTERVAL = 60
+
+
+def normalize_device_scopes(scopes) -> list[str]:
+    """规范化设备令牌 scope 列表；空表示默认全部最小权限（upload + read）。"""
+    if scopes is None or scopes == "":
+        return list(DEVICE_TOKEN_SCOPES)
+    if isinstance(scopes, str):
+        raw = [s.strip().lower() for s in scopes.split(",") if s.strip()]
+    elif isinstance(scopes, (list, tuple, set)):
+        raw = [str(s).strip().lower() for s in scopes if str(s).strip()]
+    else:
+        raise AuthError("scopes 格式不正确", 400, "bad_scopes")
+    bad = [s for s in raw if s not in DEVICE_TOKEN_SCOPES]
+    if bad:
+        raise AuthError("不支持的权限范围：" + "、".join(bad), 400, "bad_scopes")
+    out = [s for s in DEVICE_TOKEN_SCOPES if s in raw]
+    if not out:
+        raise AuthError("至少需要保留一个权限范围", 400, "bad_scopes")
+    return out
+
+
+def create_device_token(account_id: int, name: str = "", scopes=None,
+                        expires_days: int = 0, actor: str = "", ip: str = "",
+                        ua: str = "") -> dict:
+    """为账号生成设备令牌；返回含明文令牌的字典（仅此一次返回明文）。"""
+    aid = int(account_id)
+    acc = get_account(aid)
+    if not acc:
+        raise AuthError("账号不存在", 404, "not_found")
+    if not int(acc.get("enabled") or 0):
+        raise AuthError("账号已停用，无法生成设备令牌", 400, "account_disabled")
+    sc = normalize_device_scopes(scopes)
+    nm = str(name or "").strip()[:64] or DEVICE_TOKEN_DEFAULT_NAME
+    try:
+        days = int(expires_days or 0)
+    except (TypeError, ValueError) as e:
+        raise AuthError("有效期天数格式不正确", 400, "bad_expires") from e
+    if days < 0 or days > 3650:
+        raise AuthError("有效期需为 0（永不过期）或 1~3650 天", 400, "bad_expires")
+    now = int(time.time())
+    token = DEVICE_TOKEN_PREFIX + secrets.token_urlsafe(32)
+    th = _token_hash(token)
+    expires_at = now + days * 86400 if days else 0
+    with db_connect() as conn:
+        cur = conn.execute(
+            "INSERT INTO api_tokens"
+            " (account_id, name, token_hash, token_prefix, scopes, created_at,"
+            "  last_used_at, last_used_ip, expires_at, revoked, created_by)"
+            " VALUES (?,?,?,?,?,?,0,'',?,0,?)",
+            (aid, nm, th, token[:12], ",".join(sc), now, expires_at,
+             str(actor or "")[:64]))
+        tid = int(cur.lastrowid)
+    audit("token_create", True, aid, acc["username"], ip, ua,
+          f"id={tid} name={nm} scopes={','.join(sc)} days={days}")
+    meta = {
+        "id": tid, "account_id": aid, "account_name": acc["username"],
+        "name": nm, "token_prefix": token[:12], "scopes": sc,
+        "created_at": now, "last_used_at": 0, "expires_at": expires_at,
+        "revoked": False,
+    }
+    return {"token": token, "info": meta}
+
+
+def resolve_device_token(token: str, touch: bool = True, now: int | None = None,
+                         ip: str = ""):
+    """校验设备令牌；有效返回 {token_id, name, scopes, account}，否则 None。"""
+    tok = str(token or "")
+    if not tok or len(tok) > 256 or not tok.startswith(DEVICE_TOKEN_PREFIX):
+        return None
+    now = int(time.time()) if now is None else int(now)
+    th = _token_hash(tok)
+    try:
+        with db_connect() as conn:
+            row = conn.execute(
+                "SELECT t.id, t.account_id, t.name, t.scopes, t.last_used_at,"
+                " t.expires_at, t.revoked, a.username, a.display_name, a.is_admin,"
+                " a.linked_uid, a.enabled, a.must_change_password"
+                " FROM api_tokens t JOIN auth_accounts a ON a.id=t.account_id"
+                " WHERE t.token_hash=?", (th,)).fetchone()
+            if not row:
+                return None
+            if int(row["revoked"] or 0) or not int(row["enabled"] or 0):
+                return None
+            if int(row["expires_at"] or 0) and int(row["expires_at"]) <= now:
+                return None
+            if touch and now - int(row["last_used_at"] or 0) >= DEVICE_TOKEN_TOUCH_INTERVAL:
+                try:
+                    conn.execute(
+                        "UPDATE api_tokens SET last_used_at=?, last_used_ip=? WHERE id=?",
+                        (now, str(ip or "")[:64], int(row["id"])))
+                    conn.commit()
+                except Exception:  # noqa: BLE001
+                    pass
+            try:
+                scopes = normalize_device_scopes(row["scopes"])
+            except AuthError:
+                scopes = []
+            account = {
+                "id": int(row["account_id"]),
+                "username": row["username"],
+                "display_name": row["display_name"] or row["username"],
+                "is_admin": bool(row["is_admin"]),
+                "linked_uid": row["linked_uid"] or "",
+                "must_change_password": bool(row["must_change_password"]),
+            }
+            return {
+                "token_id": int(row["id"]),
+                "name": row["name"] or DEVICE_TOKEN_DEFAULT_NAME,
+                "scopes": scopes,
+                "expires_at": int(row["expires_at"] or 0),
+                "account": account,
+            }
+    except Exception as e:  # noqa: BLE001
+        print(f"[auth] resolve_device_token failed: {e}", flush=True)
+        return None
+
+
+def list_device_tokens(account_id: int | None = None) -> list[dict]:
+    now = int(time.time())
+    sql = ("SELECT t.id, t.account_id, a.username AS account_name, a.display_name,"
+           " t.name, t.token_prefix, t.scopes, t.created_at, t.last_used_at,"
+           " t.last_used_ip, t.expires_at, t.revoked"
+           " FROM api_tokens t LEFT JOIN auth_accounts a ON a.id=t.account_id")
+    args: list = []
+    if account_id:
+        sql += " WHERE t.account_id=?"
+        args.append(int(account_id))
+    sql += " ORDER BY t.revoked ASC, t.id DESC LIMIT 200"
+    with db_connect() as conn:
+        rows = conn.execute(sql, args).fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        try:
+            d["scopes"] = normalize_device_scopes(d.get("scopes"))
+        except AuthError:
+            d["scopes"] = []
+        d["revoked"] = bool(d.get("revoked"))
+        d["expired"] = bool(d.get("expires_at") and int(d["expires_at"]) <= now)
+        d["active"] = (not d["revoked"]) and (not d["expired"])
+        out.append(d)
+    return out
+
+
+def revoke_device_token(token_id: int, actor: str = "", ip: str = "", ua: str = "") -> dict:
+    tid = int(token_id)
+    with db_connect() as conn:
+        row = conn.execute(
+            "SELECT t.id, t.account_id, t.name, a.username FROM api_tokens t"
+            " LEFT JOIN auth_accounts a ON a.id=t.account_id WHERE t.id=?",
+            (tid,)).fetchone()
+        if not row:
+            raise AuthError("设备令牌不存在", 404, "not_found")
+        cur = conn.execute(
+            "UPDATE api_tokens SET revoked=1 WHERE id=? AND revoked=0", (tid,))
+        n = int(cur.rowcount or 0)
+    audit("token_revoke", True, int(row["account_id"] or 0), row["username"] or "",
+          ip, ua, f"id={tid} name={row['name'] or ''} by={actor}")
+    return {"ok": True, "id": tid, "revoked": n}
+
+
+def revoke_account_tokens(account_id: int, actor: str = "", ip: str = "",
+                          ua: str = "") -> int:
+    aid = int(account_id)
+    with db_connect() as conn:
+        cur = conn.execute(
+            "UPDATE api_tokens SET revoked=1 WHERE account_id=? AND revoked=0", (aid,))
+        return int(cur.rowcount or 0)
 
 
 # ---------------------------------------------------------------- 网关设置

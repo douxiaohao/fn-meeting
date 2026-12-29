@@ -1,6 +1,43 @@
 # 更新日志（完整历史）
 
-本文件保留 fn-meeting 1.0.0 → 1.19.1 的逐版本更新说明；应用商店里只展示最近几个版本，完整历史归档于此。
+本文件保留 fn-meeting 1.0.0 → 1.20.3 的逐版本更新说明；应用商店里只展示最近几个版本，完整历史归档于此。
+
+## 1.20.3
+
+安全加固：**「参数配置」与「账号管理」仅允许管理员在通过飞牛 NAS 访问时修改**，其余入口（外部登录端口 / Lucky 反代 HTTPS 域名）即便是管理员账号也只能查看。
+
+- **后端统一守卫**：`api_dispatch.NAS_ONLY_WRITE_PATHS` 列出配置与账号管理的全部写接口（`POST /api/config`、`/api/admin/auth-gateway`、`/api/admin/accounts/{create,update,password,delete,revoke,unlock}`、`/api/admin/tokens/{create,revoke}`、`/api/wb/login/{start,desktop-restart}`、`/api/wb/logout`、`/api/wb/rewards/run`）；`_nas_only_guard()` 在外部入口（`zone=external`）对这些路径直接返回 `403 {"code":"nas_only"}` 并写审计 `nas_write_denied`。只读接口（`GET /api/config`、`/api/admin/accounts*`、`/api/admin/tokens`、`/api/admin/auth-gateway`、`/api/wb/login/status`、`/api/wb/rewards/status`）照常可用；非管理员外部请求仍由各接口按「需要管理员」返回 403；飞牛网关入口（`zone=gateway`，含本机调试）行为不变。
+- **前端只读模式**：`admin.js` 以 `me.auth` 判断入口（`EXT_MODE` 时为外部）：外部管理员 `st.canEdit=false`，参数配置沿用只读锁定（模型卡/输入框/下拉全部禁用，检测、扫码登录、积分任务、保存与重新读取按钮隐藏），顶部显示「当前通过外部入口访问：参数配置仅可查看…」；账号管理禁用外部登录入口开关/端口/监听地址/HTTPS 强制，隐藏「保存并应用」「新增账号」「生成令牌」，账号列表与令牌列表只保留「会话/审计」查看入口，会话弹窗隐藏「全部强制下线」，并显示对应只读提示条；各写操作函数（`saveCfg` / `saveGateway` / `openAccModal` / `accSave` / `accAct` / `openTokModal` / `tokSave` / `revokeToken`）增加 `st.canEdit` 兜底。
+- **审计标签**：会话审计新增 `nas_write_denied` →「外部入口修改被拒」。
+- **测试**：`tests/test_external_zone.py` 调整原「外部管理员可管理账号」的用例为「外部管理员只读 + 网关管理员可管理」（新增对配置/账号/令牌/入口开关/WorkBuddy 登录与积分任务 14 个写接口的 `403 nas_only` 断言、只读接口 200 断言，并验证写尝试未改动数据）；关联/合并/删除/停用/强制下线等用例改经网关管理员操作；`tests/test_auth.py` 补齐 `self_disable` / `self_delete` 服务层断言；`tests/test_builtin.py` 新增只读界面结构断言（`accReadonlyNote`、`st.canEdit`、`applyNasViewOnly`、`_nas_only_guard` 等）并更新 manifest 版本与关键字断言。
+
+## 1.20.2
+
+修复声纹库归属与内置声纹占位记录问题：
+
+- **代改他人会议时声纹模版入错库**：`_update_meeting` 注册声纹（含自动占位行）此前用会议归属人 `row["owner_uid"]`，而会议详情「从声纹库选择」下拉（`/api/speaker-groups`）与后台「声纹库」都按登录账号取。管理员给家人/别人账号录的会议补选自己的名字时，下拉显示的是管理员本人的库，但新增模版被写进了会议归属人的库（`u_<对方>` 分组），本人「本地声纹库」始终只看到原有模版。现改为 `owner_uid = uid or row["owner_uid"]`（操作者本人）。
+- **占位行 provider 标错**：占位插入用 `vp_provider()`（内置模式下为 `builtin`），而列表/比对/`vp_name_taken` 统一按 `vp_db_provider()`（本地系统一 `local`）查询，占位行在「本地声纹库」不可见、pick 校验也会误判名字不存在；现改用 `vp_db_provider()` 并清理未用导入。
+- **测试**：`tests/test_api.py` 新增 `VoiceprintLibraryOwnerTests.test_admin_editing_other_users_meeting_enrolls_into_own_library`（管理员改 alice 的会议，新增的占位/声纹记在管理员 1000 名下、provider=local，管理员 `/api/speaker-groups` 可见、alice 不可见）；全量测试通过。
+
+## 1.20.1
+
+修复 Apple Watch 快捷指令（方案 B）实测暴露的标题乱码问题：
+
+- **中文文件名标题乱码**：`parse_multipart` 此前把 `Content-Disposition` 整行按 latin-1 解码，Apple 快捷指令（URLSession）在 `filename="..."` 里直接发送 UTF-8 原始字节时，标题（默认取文件名去后缀）会显示为 `å½•éŸ³ 2026-12-29 09.45.41` 这类乱码。现改为按原始字节解析参数：优先 RFC 5987 的 `filename*=UTF-8''…`，否则依次按 UTF-8 / GBK / latin-1 解码；`name` 参数同样安全。
+- **旧数据自愈**：`db.init_db()` 启动时扫描 `meetings.title`，对能按 latin-1/cp1252 还原为合法 UTF-8 的乱码标题（`textutil.fix_mojibake`）自动修正，升级后此前两条手表录音的标题自动恢复正常，无需手工处理；正常中文标题不受影响。
+- **测试**：`tests/test_device_tokens.py` 新增 `test_upload_chinese_filename_title_decoded`（走真实服务 Bearer 上传 `filename="录音 2026-12-29 09.45.41.m4a"`，读回标题正确）与 `MultipartDecodeTests` 5 项（UTF-8 文件名与字段、RFC 5987、GBK 回退、`fix_mojibake`、`init_db` 修复旧数据）；全量测试通过。
+
+## 1.20.0
+
+Apple Watch 快捷指令验证版：服务端新增设备令牌（Bearer），让非浏览器客户端也能上传录音并走现有转写 → 声纹 → 纪要流水线。
+
+- **设备令牌（`api_tokens` 表）**：面向 Apple Watch 快捷指令 / 脚本等非浏览器客户端。令牌格式 `fnm_<随机串>`，明文只在创建时返回一次，库里只存 SHA-256 与展示前缀；支持设置有效期（0 = 永不过期或 1~3650 天）、可随时吊销；账号停用 / 删除 / 管理员重置密码时自动吊销。
+- **Bearer 认证接入外部入口**：`Authorization: Bearer <token>` 在 `_identity()` 中解析为所属账号身份（已关联 NAS 账号则与 NAS 数据互通，未关联则 `ext:<id>`）；设备令牌**永不具备管理员权限**（即使所属账号是管理员），也不受信任于网关入口（网关入口只认 `X-Trim-*`）。
+- **最小权限 scope**：`upload`（`POST /api/import/audio`、`POST /api/meetings`）、`read`（`GET /api/me`、`/api/caps`、`/api/meetings`、`/api/meetings/<id>`、`/media/<file>`、`/api/auth/session`）；其余接口（含任何 `/api/admin/*`、删除会议、读写配置）统一 `403 forbidden_scope`；无效 / 过期 / 吊销令牌统一 `401 invalid_token`。Bearer 不依赖 Cookie，跳过 CSRF 与 Origin 校验；仍受按令牌滑动窗口限流（10 分钟 240 次，429 + Retry-After）、强制改密拦截与审计。
+- **管理接口（仅管理员）**：`GET /api/admin/tokens`、`POST /api/admin/tokens/create`、`POST /api/admin/tokens/revoke`；列表不返回明文与哈希。
+- **后台界面**：管理后台「账号管理」新增「设备令牌 · Apple Watch 快捷指令」卡片：令牌列表（名称、所属账号、权限、最近使用时间/IP、有效期、状态）、生成令牌弹窗（选账号 / 名称 / 有效期，生成后用一次性弹窗展示并复制）与吊销，并内置快捷指令配置步骤与说明复制；会话审计补充 `token_create` / `token_revoke` / `token_fail` / `token_denied` 中文标签。
+- **来源标签**：`SOURCE_LABELS` 新增 `watch: "Apple Watch"`；`app.js` / `admin.js` 来源映射与图标、三个页面的来源筛选下拉新增 Apple Watch。
+- **测试**：新增 `tests/test_device_tokens.py`（20 项：令牌创建/列表/吊销/过期/scope 校验，Bearer 认证与永不管理员，Bearer 上传音频并读回 `source=watch` 来源标签，Cookie 会话仍需 CSRF，强制改密拦截，停用/删除/重置密码吊销，审计不含明文令牌，Lucky 反代 HTTPS 头场景）；`tests/test_builtin.py` 更新 manifest 断言并新增设备令牌界面检查；全量测试通过。
 
 ## 1.19.1
 

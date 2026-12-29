@@ -993,3 +993,42 @@ class RouteTableTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+# ============================ 声纹库归属（1.20.2） ============================
+
+class VoiceprintLibraryOwnerTests(ServerCase):
+    """管理员代改别人的会议时，新增说话人的声纹应进操作者自己的声纹库。
+
+    回归：此前入库用会议归属人 row["owner_uid"]，管理员给家人账号录的会议
+    补选自己的名字后，模版落到了对方库里，本人「本地声纹库」看不到新增模版。
+    """
+
+    def test_admin_editing_other_users_meeting_enrolls_into_own_library(self):
+        mid = make_meeting(self.srv, ALICE, "别人录的会议")
+        body = {
+            "speaker_map": {"0": "甄测"},
+            "speaker_enroll": {"0": {"name": "甄测", "mode": "new"}},
+        }
+        code, d, _ = self.srv.post(f"/api/meetings/{mid}/update", ADMIN, body, via="socket")
+        self.assertEqual(code, 200, d)
+        self.assertIn("vp_enroll", d)
+        con = sqlite3.connect(str(self.srv.data_dir / "meetings.db"))
+        try:
+            rows = con.execute(
+                "SELECT owner_uid, provider, group_id FROM voiceprints WHERE name='甄测'"
+            ).fetchall()
+        finally:
+            con.close()
+        self.assertEqual(len(rows), 1, rows)
+        # 记在操作者（管理员 1000）名下，而不是会议归属人 alice（1002）
+        self.assertEqual(rows[0][0], ADMIN["X-Trim-Userid"])
+        # 内置声纹模式下行里也必须记 'local'，否则本地声纹库列表/比对都看不到
+        self.assertEqual(rows[0][1], "local")
+        # 操作者自己的「从声纹库选择」列表能看到它；会议归属人的库里没有
+        code, groups, _ = self.srv.get("/api/speaker-groups", ADMIN, via="socket")
+        self.assertEqual(code, 200, groups)
+        self.assertIn("甄测", [g["name"] for g in groups])
+        code, groups2, _ = self.srv.get("/api/speaker-groups", ALICE, via="socket")
+        self.assertEqual(code, 200, groups2)
+        self.assertNotIn("甄测", [g["name"] for g in groups2])

@@ -17,7 +17,7 @@ from .aiedit import AI_EDIT_PROMPT, guard_ai_edit_instruction, strip_ai_chatter,
 from .cloud import renumber_speakers
 from .config import ALLOWED_EXT, CFG, UPLOAD_DIR, norm_source, source_label
 from .db import db_connect
-from .local_ai import local_asr_model, vp_provider
+from .local_ai import local_asr_model, vp_db_provider
 from .media import audio_levels, audio_seconds, is_silent, level_text, merge_parts
 from .processing import process_meeting
 from .qwen import qwen_model, qwen_rt_logged, qwen_token_cost
@@ -290,7 +290,10 @@ class MeetingMixin:
         # 否则每保存一次就会多一行空模版。占位行没有 voiceprint_id，不参与云端比对。
         if speaker_map:
             project = (payload.get("project") or row["project"] or "").strip()
-            owner_uid = row["owner_uid"] or ""
+            # 声纹库按「登录账号」存：会议详情下拉列的是操作者自己的声纹库，
+            # 入库也必须记到操作者本人名下。此前误用会议归属人 row["owner_uid"]，
+            # 管理员代改别人（如家人账号录的）会议时，新模版会落到对方库里，本人看不到。
+            owner_uid = uid or row["owner_uid"] or ""
             now = int(time.time())
             with db_connect() as conn:
                 for name in speaker_map.values():
@@ -298,7 +301,10 @@ class MeetingMixin:
                     if not name:
                         continue
                     try:
-                        prov = vp_provider()
+                        # 行里的 provider 用 vp_db_provider()（本地系统一 'local'），
+                        # 与声纹库列表/比对查询保持一致；vp_provider() 在内置模式下是
+                        # 'builtin'，会让占位行在「本地声纹库」里不可见、pick 也找不到名字。
+                        prov = vp_db_provider()
                         conn.execute(
                             "INSERT INTO voiceprints (owner_uid, name, project, updated_at, provider)"
                             " SELECT ?,?,?,?,? WHERE NOT EXISTS ("

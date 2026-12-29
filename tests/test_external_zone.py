@@ -480,29 +480,62 @@ class ExternalSecurityTests(unittest.TestCase):
             code, _, _, _ = c.req(method, path, body=body)
             self.assertEqual(code, 403, path)
 
-    def test_admin_session_can_manage_accounts(self):
+    def test_admin_session_can_only_read_accounts(self):
+        """1.20.3：管理员经外部入口只能查看账号/配置，写操作一律 403 nas_only。"""
         c = self._admin_client()
         code, data, _, _ = c.req("GET", "/api/admin/accounts")
         self.assertEqual(code, 200)
         items = {x["username"]: x for x in data["items"]}
         self.assertIn("boss", items)
         self.assertNotIn("password_hash", json.dumps(data))
-        # 创建账号（留空密码自动生成，返回一次性初始密码）
-        code, d, _, _ = c.post("/api/admin/accounts/create",
-                               {"username": "genuser", "password": "", "linked_uid": "3101"})
+        # 账号 / 令牌 / 外部入口开关 / 参数配置 / WorkBuddy 登录与积分任务的写操作全部拒绝
+        for path, body in (
+                ("/api/admin/accounts/create", {"username": "viaext", "password": STRONG_PW}),
+                ("/api/admin/accounts/update", {"id": self.worker["id"], "enabled": False}),
+                ("/api/admin/accounts/password", {"id": self.worker["id"]}),
+                ("/api/admin/accounts/delete", {"id": self.worker["id"]}),
+                ("/api/admin/accounts/revoke", {"id": self.worker["id"]}),
+                ("/api/admin/accounts/unlock", {"id": self.worker["id"]}),
+                ("/api/admin/tokens/create", {"account_id": self.worker["id"], "name": "x"}),
+                ("/api/admin/tokens/revoke", {"id": 1}),
+                ("/api/admin/auth-gateway", {"enabled": False, "port": self.ext_port}),
+                ("/api/config", {"RT_ENABLED": "0"}),
+                ("/api/wb/login/start", {}),
+                ("/api/wb/login/desktop-restart", {}),
+                ("/api/wb/logout", {}),
+                ("/api/wb/rewards/run", {})):
+            code, d, _, _ = c.post(path, body)
+            self.assertEqual(code, 403, (path, d))
+            self.assertEqual(d.get("code"), "nas_only", (path, d))
+        # 外部入口的写尝试没有改动任何数据
+        code, data2, _, _ = c.req("GET", "/api/admin/accounts")
+        names = [x["username"] for x in data2["items"]]
+        self.assertIn("worker", names)
+        self.assertNotIn("viaext", names)
+        self.assertEqual(next(x for x in data2["items"] if x["username"] == "worker")["enabled"], 1)
+        # 只读视图仍可读取：配置 / 令牌 / 外部入口设置
+        for path in ("/api/config", "/api/admin/tokens", "/api/admin/auth-gateway",
+                     "/api/admin/accounts/sessions"):
+            code, d, _, _ = c.req("GET", path)
+            self.assertEqual(code, 200, (path, d))
+        # 通过飞牛 NAS 入口（gateway）管理员仍可管理账号：创建（留空密码自动生成）
+        code, d, _ = self.srv.post("/api/admin/accounts/create", ADMIN,
+                                   {"username": "genuser", "password": "", "linked_uid": "3101"},
+                                   via="socket")
         self.assertEqual(code, 200, d)
         self.assertTrue(d.get("generated_password"))
         gen_pw = d.get("initial_password", "")
         self.assertTrue(len(gen_pw) >= 10)
         # 弱密码 / 重名 / 关联冲突
-        code, d, _, _ = c.post("/api/admin/accounts/create",
-                               {"username": "weak1", "password": "12345678"})
+        code, d, _ = self.srv.post("/api/admin/accounts/create", ADMIN,
+                                   {"username": "weak1", "password": "12345678"}, via="socket")
         self.assertEqual(code, 400)
-        code, d, _, _ = c.post("/api/admin/accounts/create",
-                               {"username": "genuser", "password": STRONG_PW})
+        code, d, _ = self.srv.post("/api/admin/accounts/create", ADMIN,
+                                   {"username": "genuser", "password": STRONG_PW}, via="socket")
         self.assertEqual(code, 409)
-        code, d, _, _ = c.post("/api/admin/accounts/create",
-                               {"username": "duplink", "password": STRONG_PW, "linked_uid": "3101"})
+        code, d, _ = self.srv.post("/api/admin/accounts/create", ADMIN,
+                                   {"username": "duplink", "password": STRONG_PW,
+                                    "linked_uid": "3101"}, via="socket")
         self.assertEqual(code, 409)
         self.assertEqual(d.get("code"), "linked_conflict")
         # 生成的初始密码可登录且要求改密
@@ -510,14 +543,15 @@ class ExternalSecurityTests(unittest.TestCase):
         code, js, _, _ = c2.login("genuser", gen_pw, xff="10.30.0.3")
         self.assertEqual(code, 200, js)
         self.assertTrue(js.get("must_change_password"))
-        # 管理员重置专门账号的密码：旧会话失效，新临时密码可登录且要求改密
+        # 管理员重置专门账号的密码（经网关）：旧会话失效，新临时密码可登录且要求改密
         create_account(self.srv, "resetme")
         w = ExtClient(self.ext_port)
         code, js, _, _ = w.login("resetme", STRONG_PW, xff="10.30.0.4")
         self.assertEqual(code, 200, js)
-        code, lst, _, _ = c.req("GET", "/api/admin/accounts")
+        code, lst, _ = self.srv.get("/api/admin/accounts", ADMIN, via="socket")
         rid = next(x["id"] for x in lst["items"] if x["username"] == "resetme")
-        code, reset, _, _ = c.post("/api/admin/accounts/password", {"id": rid})
+        code, reset, _ = self.srv.post("/api/admin/accounts/password", ADMIN,
+                                       {"id": rid}, via="socket")
         self.assertEqual(code, 200, reset)
         self.assertTrue(reset.get("password"))
         code, me, _, _ = w.req("GET", "/api/me")
@@ -528,23 +562,22 @@ class ExternalSecurityTests(unittest.TestCase):
 
     def test_self_protection_and_last_admin(self):
         c = self._admin_client()
-        # 取消自己的管理员
+        # 外部入口管理员不能修改账号（只读）
         code, d, _, _ = c.post("/api/admin/accounts/update",
                                {"id": self.boss["id"], "is_admin": False})
-        self.assertEqual(code, 400)
-        self.assertEqual(d.get("code"), "self_demote")
-        # 停用自己
-        code, d, _, _ = c.post("/api/admin/accounts/update",
-                               {"id": self.boss["id"], "enabled": False})
-        self.assertEqual(code, 400)
-        self.assertEqual(d.get("code"), "self_disable")
-        # 删除自己
-        code, d, _, _ = c.post("/api/admin/accounts/delete", {"id": self.boss["id"]})
-        self.assertEqual(code, 400)
-        self.assertEqual(d.get("code"), "self_delete")
-        # 经网关管理员操作也不能取消唯一管理员
+        self.assertEqual(code, 403)
+        self.assertEqual(d.get("code"), "nas_only")
+        # 经网关管理员也不能取消 / 停用 / 删除唯一管理员
         code, d, _ = self.srv.post("/api/admin/accounts/update", ADMIN,
                                    {"id": self.boss["id"], "is_admin": False}, via="socket")
+        self.assertEqual(code, 400)
+        self.assertEqual(d.get("code"), "last_admin")
+        code, d, _ = self.srv.post("/api/admin/accounts/update", ADMIN,
+                                   {"id": self.boss["id"], "enabled": False}, via="socket")
+        self.assertEqual(code, 400)
+        self.assertEqual(d.get("code"), "last_admin")
+        code, d, _ = self.srv.post("/api/admin/accounts/delete", ADMIN,
+                                   {"id": self.boss["id"]}, via="socket")
         self.assertEqual(code, 400)
         self.assertEqual(d.get("code"), "last_admin")
 
@@ -587,7 +620,8 @@ class ExternalSecurityTests(unittest.TestCase):
 
     def test_sessions_and_audit_never_expose_secrets(self):
         c = self._admin_client()
-        c.post("/api/admin/accounts/revoke", {"id": self.worker["id"]})
+        self.srv.post("/api/admin/accounts/revoke", ADMIN, {"id": self.worker["id"]},
+                      via="socket")
         code, data, _, _ = c.req(
             "GET", f"/api/admin/accounts/sessions?account_id={self.worker['id']}")
         self.assertEqual(code, 200)
@@ -613,7 +647,11 @@ class ExternalSecurityTests(unittest.TestCase):
         self.assertTrue(me.get("authenticated"))
         lid = me.get("account_id")
         admin = self._admin_client()
+        # 外部入口管理员只读（强制下线也被拒），经网关才能操作
         code, d, _, _ = admin.post("/api/admin/accounts/revoke", {"id": lid})
+        self.assertEqual(code, 403)
+        self.assertEqual(d.get("code"), "nas_only")
+        code, d, _ = self.srv.post("/api/admin/accounts/revoke", ADMIN, {"id": lid}, via="socket")
         self.assertEqual(code, 200, d)
         self.assertEqual(d.get("revoked"), 1)
         code, me, _, _ = c.req("GET", "/api/me")
@@ -626,16 +664,22 @@ class ExternalSecurityTests(unittest.TestCase):
         c = ExtClient(self.ext_port)
         c.login("toggle1", STRONG_PW, xff="10.30.2.2")
         admin = self._admin_client()
+        # 外部入口管理员只读：停用账号被拒
         code, d, _, _ = admin.post("/api/admin/accounts/update",
                                    {"id": acc["id"], "enabled": False})
+        self.assertEqual(code, 403)
+        self.assertEqual(d.get("code"), "nas_only")
+        # 经网关管理员停用：会话立即失效、登录被拒
+        code, d, _ = self.srv.post("/api/admin/accounts/update", ADMIN,
+                                   {"id": acc["id"], "enabled": False}, via="socket")
         self.assertEqual(code, 200, d)
         code, me, _, _ = c.req("GET", "/api/me")
         self.assertFalse(me.get("authenticated"))
         code, js, _, _ = c.login("toggle1", STRONG_PW, xff="10.30.2.3")
         self.assertEqual(code, 401)
         # 重新启用后可登录
-        code, d, _, _ = admin.post("/api/admin/accounts/update",
-                                   {"id": acc["id"], "enabled": True})
+        code, d, _ = self.srv.post("/api/admin/accounts/update", ADMIN,
+                                   {"id": acc["id"], "enabled": True}, via="socket")
         self.assertEqual(code, 200, d)
         code, js, _, _ = c.login("toggle1", STRONG_PW, xff="10.30.2.4")
         self.assertEqual(code, 200, js)
@@ -660,10 +704,11 @@ class AccountLinkAdminTests(unittest.TestCase):
 
     def test_link_conflict_and_merge_ext_data(self):
         a = create_account(self.srv, "linked_a", linked_uid="4100")
-        # 同一 NAS uid 不能被第二个账号关联
-        code, d, _, _ = self._admin_client().post(
-            "/api/admin/accounts/update", {"id": create_account(self.srv, "linked_b")["id"],
-                                            "linked_uid": "4100"})
+        # 同一 NAS uid 不能被第二个账号关联（经网关管理员操作）
+        code, d, _ = self.srv.post(
+            "/api/admin/accounts/update", ADMIN,
+            {"id": create_account(self.srv, "linked_b")["id"], "linked_uid": "4100"},
+            via="socket")
         self.assertEqual(code, 409)
         self.assertEqual(d.get("code"), "linked_conflict")
         # 独立账号有数据时关联：先 409 needs_merge，确认 merge_data 后合并
@@ -674,16 +719,22 @@ class AccountLinkAdminTests(unittest.TestCase):
         code, d, _, _ = c.post("/api/import/text", {"title": "独立数据会议", "text": LONG_TEXT})
         self.assertEqual(code, 200, d)
         admin = self._admin_client()
+        # 外部入口管理员只读：关联变更被拒
         code, d, _, _ = admin.post("/api/admin/accounts/update",
                                    {"id": m["id"], "linked_uid": "4101"})
+        self.assertEqual(code, 403)
+        self.assertEqual(d.get("code"), "nas_only")
+        code, d, _ = self.srv.post("/api/admin/accounts/update", ADMIN,
+                                   {"id": m["id"], "linked_uid": "4101"}, via="socket")
         self.assertEqual(code, 409)
         self.assertEqual(d.get("code"), "needs_merge")
         self.assertGreaterEqual(d.get("counts", {}).get("meetings", 0), 1)
         # 未确认前不应合并
         code, items, _ = self.srv.get("/api/admin/meetings", ADMIN, via="socket")
         self.assertFalse(any(x["title"] == "独立数据会议" for x in items["items"]))
-        code, d, _, _ = admin.post("/api/admin/accounts/update",
-                                   {"id": m["id"], "linked_uid": "4101", "merge_data": True})
+        code, d, _ = self.srv.post("/api/admin/accounts/update", ADMIN,
+                                   {"id": m["id"], "linked_uid": "4101", "merge_data": True},
+                                   via="socket")
         self.assertEqual(code, 200, d)
         self.assertTrue(d.get("merged"))
         # 旧会话已被吊销，重新登录后 uid 为关联的 NAS uid
@@ -723,11 +774,15 @@ class AccountLinkAdminTests(unittest.TestCase):
         self.assertEqual(code, 200, d)
         admin = self._admin_client()
         code, d, _, _ = admin.post("/api/admin/accounts/delete", {"id": u["id"]})
+        self.assertEqual(code, 403)
+        self.assertEqual(d.get("code"), "nas_only")
+        code, d, _ = self.srv.post("/api/admin/accounts/delete", ADMIN,
+                                   {"id": u["id"]}, via="socket")
         self.assertEqual(code, 409)
         self.assertEqual(d.get("code"), "needs_delete_data")
         self.assertGreaterEqual(d.get("counts", {}).get("meetings", 0), 1)
-        code, d, _, _ = admin.post("/api/admin/accounts/delete",
-                                   {"id": u["id"], "delete_data": True})
+        code, d, _ = self.srv.post("/api/admin/accounts/delete", ADMIN,
+                                   {"id": u["id"], "delete_data": True}, via="socket")
         self.assertEqual(code, 200, d)
         self.assertGreaterEqual(d.get("deleted_data", {}).get("meetings", 0), 1)
         # 账号已删，无法再登录

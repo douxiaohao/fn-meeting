@@ -86,6 +86,22 @@ class AccountsMixin:
             return self._send_json({"detail": "Not Found"}, 404)
         ctx = self._session_ctx()
         if not ctx:
+            bctx = self._bearer_ctx()
+            if bctx:
+                acct = bctx["account"]
+                uid = acct.get("linked_uid") or ("ext:%s" % acct["id"])
+                return self._send_json({
+                    "authenticated": True,
+                    "auth": "token",
+                    "uid": uid,
+                    "name": acct.get("display_name") or acct.get("username"),
+                    "admin": False,
+                    "token_name": bctx["name"],
+                    "scopes": bctx["scopes"],
+                    "expires_at": bctx.get("expires_at") or 0,
+                    "csrf_token": "",
+                    "must_change_password": bool(acct.get("must_change_password")),
+                })
             return self._send_json({"authenticated": False, "auth": "external"})
         acct = ctx["account"]
         sess = ctx["session"]
@@ -397,3 +413,59 @@ class AccountsMixin:
             "audit": audit_rows,
             "account_id": aid,
         })
+
+    # ---------- 管理员：设备令牌（1.20.0，快捷指令 / Apple Watch） ----------
+
+    def _admin_tokens_list(self, query: dict):
+        if not self._require_admin():
+            return None
+        aid = 0
+        try:
+            aid = int(str((query.get("account_id") or ["0"])[0] or 0))
+        except ValueError:
+            aid = 0
+        return self._send_json({
+            "items": auth.list_device_tokens(aid or None),
+            "now": int(time.time()),
+            "scopes": list(auth.DEVICE_TOKEN_SCOPES),
+        })
+
+    def _admin_tokens_create(self):
+        if not self._require_admin():
+            return None
+        ip, ua, actor = self._client_ip(), self._ua(), self._actor_label()
+        try:
+            p = self._json_body(4096)
+        except ValueError as e:
+            return self._send_json({"detail": str(e)}, 400)
+        try:
+            aid = int(p.get("account_id") or 0)
+            days = int(p.get("expires_days") or 0)
+        except (TypeError, ValueError) as e:
+            return self._send_json({"detail": f"参数错误：{e}"}, 400)
+        try:
+            res = auth.create_device_token(
+                account_id=aid, name=str(p.get("name") or ""),
+                scopes=p.get("scopes"), expires_days=days,
+                actor=actor, ip=ip, ua=ua)
+        except auth.AuthError as e:
+            return self._auth_fail(e)
+        return self._send_json({
+            "ok": True, "token": res["token"], "info": res["info"],
+            "warning": "令牌明文只显示这一次，请立即复制保存；丢失后只能吊销并重新生成。",
+        })
+
+    def _admin_tokens_revoke(self):
+        if not self._require_admin():
+            return None
+        ip, ua, actor = self._client_ip(), self._ua(), self._actor_label()
+        try:
+            p = self._json_body(4096)
+            tid = int(p.get("id") or 0)
+        except (ValueError, TypeError) as e:
+            return self._send_json({"detail": f"参数错误：{e}"}, 400)
+        try:
+            return self._send_json(auth.revoke_device_token(
+                tid, actor=actor, ip=ip, ua=ua))
+        except auth.AuthError as e:
+            return self._auth_fail(e)

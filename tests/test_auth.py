@@ -144,6 +144,12 @@ class AccountCrudTests(AuthBase):
             auth.update_account(a["id"], {"is_admin": False}, actor_account_id=a["id"])
         self.assertEqual(cm.exception.code, "self_demote")
         with self.assertRaises(auth.AuthError) as cm:
+            auth.update_account(a["id"], {"enabled": False}, actor_account_id=a["id"])
+        self.assertEqual(cm.exception.code, "self_disable")
+        with self.assertRaises(auth.AuthError) as cm:
+            auth.delete_account(a["id"], actor_account_id=a["id"])
+        self.assertEqual(cm.exception.code, "self_delete")
+        with self.assertRaises(auth.AuthError) as cm:
             auth.delete_account(a["id"])
         self.assertEqual(cm.exception.code, "last_admin")
         # 第二个管理员存在后，可以降级第一个

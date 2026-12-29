@@ -12,7 +12,7 @@ const STATUS = {
   done: '已完成', failed: '失败', recording: '录音中',
 };
 
-const st = { page: 1, size: 20, pages: 1, total: 0, overview: null, loaded: {}, admin: false };
+const st = { page: 1, size: 20, pages: 1, total: 0, overview: null, loaded: {}, admin: false, canEdit: false };
 
 /* ---------- 工具 ---------- */
 
@@ -171,7 +171,7 @@ function levelBadge(level) {
   return `<span class="badge" style="color:${color};background:#f5f7fa">${esc(level)}</span>`;
 }
 
-const SRC = { record: '本系统', tmeet: '腾讯会议', audio: '语音导入', text: '文本导入' };
+const SRC = { record: '本系统', tmeet: '腾讯会议', audio: '语音导入', text: '文本导入', watch: 'Apple Watch' };
 
 const TM_LOGO = 'data:image/png;base64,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';
 const SVG_ATTR = 'viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" '
@@ -564,9 +564,14 @@ function cfgProviders() {
     wb: llm === 'workbuddy' || wbRt || wbOff };
 }
 
-/* 普通用户查看「参数配置」：整页只读——模型卡与输入框全部锁定，检测/保存/重新读取按钮隐藏 */
+/* 只读提示文案：普通用户 / 管理员经外部入口访问（配置与账号管理只读） */
+const CFG_RO_NOTE_USER = '当前为只读视图：可以查看识别/纪要模型、声纹来源与费用单价，但不能切换模型或修改配置，如需调整请联系管理员。';
+const CFG_RO_NOTE_NAS = '当前通过外部入口访问：参数配置仅可查看，不能修改或保存；如需调整，请通过飞牛 NAS 访问本应用的「管理后台 → 参数配置」。';
+const ACC_RO_NOTE_NAS = '当前通过外部入口访问：账号管理仅可查看，不能新增/编辑/停用/删除账号、重置密码、切换外部登录入口或管理设备令牌；如需修改，请通过飞牛 NAS 访问本应用的「管理后台 → 账号管理」。';
+
+/* 参数配置只读：普通用户，或管理员经外部入口访问（修改只允许在飞牛 NAS 入口进行） */
 function cfgLockReadonly() {
-  if (st.admin) return;
+  if (st.admin && st.canEdit) return;
   const tab = $('tab-config');
   if (!tab) return;
   tab.querySelectorAll('.cfg-panel input, .cfg-panel select, .cfg-panel textarea').forEach((el) => {
@@ -913,7 +918,9 @@ async function loadCfg() {
   CFG_SAVED = c;
   cfgDirty = false;
   $('cfgMsg').classList.remove('dirty');
-  $('cfgMsg').textContent = c.admin ? '' : '只读视图：参数配置由管理员维护';
+  $('cfgMsg').textContent = c.admin
+    ? (st.canEdit ? '' : '只读视图：外部入口不支持修改参数配置，请通过飞牛 NAS 访问')
+    : '只读视图：参数配置由管理员维护';
   cfgRenderChain();
   cfgRefresh();
 }
@@ -1202,7 +1209,7 @@ function wbIntRenderStatus(wi) {
     login.disabled = blocked;
     login.textContent = ok ? '切换登录' : '扫码登录';
   }
-  if (logout) logout.classList.toggle('hidden', !ok);
+  if (logout) logout.classList.toggle('hidden', !ok || !st.canEdit);
 }
 
 /* 内置 WorkBuddy 未登录提示（参数配置页顶部）：用了内置 WorkBuddy 但没登录时显示，
@@ -1214,16 +1221,19 @@ async function wbNoticeRefresh() {
   try { r = await api('api/wb/notice'); } catch (e) { el.classList.add('hidden'); return; }
   if (!r || !r.show) { el.classList.add('hidden'); return; }
   const needAction = ['not_logged_in', 'expired'].indexOf(r.reason) >= 0;
+  const canFix = st.admin && st.canEdit;
   let msg = r.message || '当前使用内置 WorkBuddy，但内置 CLI 尚未登录。';
   if (needAction) {
-    msg += st.admin ? '请到下方 WorkBuddy 登录块点「扫码登录」。' : '请联系管理员扫码登录。';
+    msg += canFix ? '请到下方 WorkBuddy 登录块点「扫码登录」。'
+      : (st.admin ? '请通过飞牛 NAS 访问后扫码登录。' : '请联系管理员扫码登录。');
   } else {
-    msg += st.admin ? '请查看 WorkBuddy 登录块。' : '请联系管理员处理。';
+    msg += canFix ? '请查看 WorkBuddy 登录块。'
+      : (st.admin ? '请通过飞牛 NAS 访问后查看 WorkBuddy 登录块。' : '请联系管理员处理。');
   }
   const txt = $('wbLoginWarnText');
   if (txt) txt.textContent = msg;
   const go = $('wbLoginWarnGo');
-  if (go) go.classList.toggle('hidden', !st.admin);
+  if (go) go.classList.toggle('hidden', !canFix);
   el.classList.remove('hidden');
 }
 
@@ -1480,6 +1490,7 @@ if ($('wbIntLogout')) $('wbIntLogout').onclick = async () => {
 };
 
 $('saveCfg').onclick = async () => {
+  if (!st.canEdit) { toast('当前只读，请通过飞牛 NAS 访问后修改参数配置'); return; }
   const body = {};
   const put = (k, v) => { if (v) body[k] = v; };
   put('TC_SDKAPPID', $('cSdkappid').value.trim());
@@ -2625,7 +2636,7 @@ $('logDownload').onclick = () => {
 
 /* ---------- 账号管理（1.19.0） ---------- */
 
-const accSt = { items: [], nasUsers: [], gateway: null, editingId: 0 };
+const accSt = { items: [], nasUsers: [], gateway: null, editingId: 0, tokens: [] };
 
 function setAccMsg(id, msg, kind) {
   const el = $(id);
@@ -2651,17 +2662,20 @@ function accCountsText(c) {
 async function loadAccounts() {
   if (!st.admin) return;
   try {
-    const [gw, acc, nas] = await Promise.all([
+    const [gw, acc, nas, tok] = await Promise.all([
       api('api/admin/auth-gateway'),
       api('api/admin/accounts'),
       api('api/admin/accounts/nas-users'),
+      api('api/admin/tokens'),
     ]);
     accSt.gateway = gw;
     accSt.items = (acc && acc.items) || [];
     accSt.nasUsers = (nas && nas.items) || [];
+    accSt.tokens = (tok && tok.items) || [];
     setAccMsg('accMsg', '');
     renderGateway();
     renderAccounts();
+    renderTokens();
   } catch (e) {
     setAccMsg('accMsg', '加载账号信息失败：' + e.message, 'err');
   }
@@ -2754,15 +2768,19 @@ function renderAccounts() {
       ? `${esc(fmtTime(a.last_login_at))}<div class="acc-sub">${esc(a.last_login_ip || '')}</div>`
       : '<span style="color:#9aa1ab">从未登录</span>';
     const ops = [];
-    ops.push(`<button type="button" class="btn-xs" data-act="edit" data-id="${a.id}">编辑</button>`);
-    ops.push(`<button type="button" class="btn-xs" data-act="pwd" data-id="${a.id}">重置密码</button>`);
-    ops.push(`<button type="button" class="btn-xs" data-act="toggle" data-id="${a.id}">${a.enabled ? '停用' : '启用'}</button>`);
-    if (a.active_sessions) {
-      ops.push(`<button type="button" class="btn-xs" data-act="revoke" data-id="${a.id}">强制下线</button>`);
+    if (st.canEdit) {
+      ops.push(`<button type="button" class="btn-xs" data-act="edit" data-id="${a.id}">编辑</button>`);
+      ops.push(`<button type="button" class="btn-xs" data-act="pwd" data-id="${a.id}">重置密码</button>`);
+      ops.push(`<button type="button" class="btn-xs" data-act="toggle" data-id="${a.id}">${a.enabled ? '停用' : '启用'}</button>`);
+      if (a.active_sessions) {
+        ops.push(`<button type="button" class="btn-xs" data-act="revoke" data-id="${a.id}">强制下线</button>`);
+      }
+      if (a.locked) ops.push(`<button type="button" class="btn-xs" data-act="unlock" data-id="${a.id}">解锁</button>`);
     }
-    if (a.locked) ops.push(`<button type="button" class="btn-xs" data-act="unlock" data-id="${a.id}">解锁</button>`);
     ops.push(`<button type="button" class="btn-xs" data-act="sessions" data-id="${a.id}">会话/审计</button>`);
-    ops.push(`<button type="button" class="btn-xs danger" data-act="delete" data-id="${a.id}">删除</button>`);
+    if (st.canEdit) {
+      ops.push(`<button type="button" class="btn-xs danger" data-act="delete" data-id="${a.id}">删除</button>`);
+    }
     return `<tr>
       <td><b>${esc(a.username)}</b><div class="acc-sub">显示名：${esc(a.display_name || a.username)}</div></td>
       <td>${role}</td>
@@ -2776,7 +2794,118 @@ function renderAccounts() {
   }).join('');
 }
 
+/* ---------- 设备令牌（1.20.0） ---------- */
+
+const TOK_SCOPE_LABEL = { upload: '上传音频', read: '读取会议' };
+
+function renderTokens() {
+  const body = $('tokBody');
+  if (!body) return;
+  const items = accSt.tokens || [];
+  if (!items.length) {
+    body.innerHTML = '<tr><td colspan="7" style="color:#8a9099">还没有设备令牌。点击右上角「生成令牌」，'
+      + '按下方步骤配置 Apple Watch 快捷指令即可在手表上录音并自动上传。</td></tr>';
+    return;
+  }
+  body.innerHTML = items.map((t) => {
+    const scopes = (t.scopes || []).map((x) => TOK_SCOPE_LABEL[x] || x).join('、') || '—';
+    const last = t.last_used_at
+      ? `${esc(fmtTime(t.last_used_at))}<div class="acc-sub">${esc(t.last_used_ip || '')}</div>`
+      : '<span style="color:#9aa1ab">从未使用</span>';
+    const exp = t.expires_at ? esc(fmtTime(t.expires_at)) : '<span style="color:#9aa1ab">永不过期</span>';
+    let state = '<span class="acc-state">正常</span>';
+    if (t.revoked) state = '<span class="acc-state off">已吊销</span>';
+    else if (t.expired) state = '<span class="acc-state lock">已过期</span>';
+    const ops = st.canEdit && t.active
+      ? `<button type="button" class="btn-xs danger" data-act="tok-revoke" data-id="${t.id}">吊销</button>`
+      : '';
+    return `<tr>
+      <td><b>${esc(t.name || '')}</b><div class="acc-sub">${esc(t.token_prefix || '')}…（仅存哈希）</div></td>
+      <td>${esc(t.account_name || '')}</td>
+      <td>${esc(scopes)}</td>
+      <td>${last}</td>
+      <td>${exp}<div class="acc-sub">创建：${esc(fmtTime(t.created_at))}</div></td>
+      <td>${state}</td>
+      <td><div class="acc-ops">${ops}</div></td>
+    </tr>`;
+  }).join('');
+}
+
+function openTokModal() {
+  if (!st.canEdit) { toast('当前只读，请通过飞牛 NAS 访问后生成设备令牌'); return; }
+  const sel = $('tokFAcc');
+  const enabled = (accSt.items || []).filter((a) => a.enabled);
+  if (!enabled.length) {
+    setAccMsg('tokMsg', '请先创建并启用一个本地账号，再生成设备令牌。', 'err');
+    return;
+  }
+  sel.innerHTML = enabled.map((a) => `<option value="${a.id}">${esc(a.username)}（${esc(a.display_name || a.username)}）</option>`).join('');
+  $('tokFName').value = 'Apple Watch 快捷指令';
+  $('tokFExp').value = '0';
+  $('tokModalErr').classList.add('hidden');
+  $('tokModal').classList.remove('hidden');
+}
+
+function closeTokModal() {
+  $('tokModal').classList.add('hidden');
+}
+
+async function tokSave() {
+  if (!st.canEdit) return;
+  const errEl = $('tokModalErr');
+  errEl.classList.add('hidden');
+  const payload = {
+    account_id: Number($('tokFAcc').value || 0),
+    name: $('tokFName').value.trim() || 'Apple Watch 快捷指令',
+    expires_days: Number($('tokFExp').value || 0),
+  };
+  const btn = $('tokModalSave');
+  btn.disabled = true;
+  try {
+    const r = await api('api/admin/tokens/create', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    closeTokModal();
+    const accName = (r.info && r.info.account_name) || '';
+    showPwdModal('设备令牌已生成',
+      '账号「' + accName + '」的设备令牌如下（只显示一次，请立即复制到快捷指令的 Authorization 请求头）：',
+      r.token,
+      '请求头写法：Authorization: Bearer ' + r.token + '\n关闭后将无法再次查看，丢失只能吊销后重新生成。',
+      '复制令牌');
+    await loadAccounts();
+  } catch (e) {
+    errEl.textContent = e.message || '生成失败';
+    errEl.classList.remove('hidden');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function revokeToken(id) {
+  if (!st.canEdit) { toast('当前只读，请通过飞牛 NAS 访问后吊销设备令牌'); return; }
+  const t = (accSt.tokens || []).find((x) => x.id === id);
+  if (!confirm('确定吊销设备令牌「' + ((t && t.name) || id) + '」？吊销后使用该令牌的快捷指令/脚本将立即无法上传。')) return;
+  try {
+    await api('api/admin/tokens/revoke', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: id }),
+    });
+    toast('令牌已吊销');
+    await loadAccounts();
+  } catch (e) {
+    toast('操作失败：' + e.message);
+  }
+}
+
 async function saveGateway() {
+  if (!st.canEdit) {
+    const gw = accSt.gateway || {};
+    const cur = gw.settings || {};
+    if ($('agEnabled')) $('agEnabled').checked = !!cur.enabled;
+    toast('当前只读，请通过飞牛 NAS 访问后修改外部登录入口');
+    return;
+  }
   const gw = accSt.gateway || {};
   const cur = gw.settings || {};
   const enabled = $('agEnabled').checked;
@@ -2841,6 +2970,7 @@ function buildLinkOptions(currentAcc) {
 }
 
 function openAccModal(acc) {
+  if (!st.canEdit) { toast('当前只读，请通过飞牛 NAS 访问后编辑账号'); return; }
   accSt.editingId = acc ? acc.id : 0;
   $('accModalTitle').textContent = acc ? ('编辑账号 · ' + acc.username) : '新增账号';
   $('accFUser').value = acc ? acc.username : '';
@@ -2863,15 +2993,17 @@ function closeAccModal() {
   accSt.editingId = 0;
 }
 
-function showPwdModal(title, who, password, tip) {
+function showPwdModal(title, who, password, tip, copyLabel) {
   $('accPwdTitle').textContent = title;
   $('accPwdWho').textContent = who;
   $('accPwdVal').textContent = password;
   $('accPwdTip').textContent = tip;
+  $('accPwdCopy').textContent = copyLabel || '复制密码';
   $('accPwdModal').classList.remove('hidden');
 }
 
 async function accSave() {
+  if (!st.canEdit) return;
   const id = accSt.editingId;
   const errEl = $('accModalErr');
   errEl.classList.add('hidden');
@@ -2941,9 +3073,12 @@ async function openSessModal(acc) {
       account_update: '更新账号', account_disable: '停用账号', account_delete: '删除账号',
       link_change: '关联变更', gateway_on: '开启外部入口', gateway_off: '关闭外部入口',
       session_revoke: '强制下线',
+      token_create: '生成设备令牌', token_revoke: '吊销设备令牌',
+      token_fail: '设备令牌无效', token_denied: '设备令牌越权',
+      nas_write_denied: '外部入口修改被拒',
     };
     let html = `<div class="note" style="margin-bottom:8px"><strong>活跃会话（${sessions.length}）</strong>`;
-    if (sessions.length) {
+    if (sessions.length && st.canEdit) {
       html += ` <button type="button" class="btn" id="accSessRevoke" data-id="${acc.id}"
         style="padding:4px 10px;font-size:12px;margin-left:8px">全部强制下线</button>`;
     }
@@ -2993,6 +3128,10 @@ async function openSessModal(acc) {
 }
 
 async function accAct(act, id) {
+  if (!st.canEdit && act !== 'sessions') {
+    toast('当前只读，请通过飞牛 NAS 访问后修改账号');
+    return;
+  }
   const acc = (accSt.items || []).find((x) => x.id === id);
   if (!acc) return;
   try {
@@ -3114,7 +3253,7 @@ $('accPwdCopy').onclick = async () => {
       const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(range);
       document.execCommand('copy');
     }
-    toast('密码已复制');
+    toast('已复制到剪贴板');
   } catch (e) { toast('复制失败，请手动选择复制'); }
 };
 $('accSessClose').onclick = () => $('accSessModal').classList.add('hidden');
@@ -3141,6 +3280,23 @@ $('accBody').addEventListener('click', (e) => {
   if (!btn) return;
   accAct(btn.dataset.act, Number(btn.dataset.id));
 });
+$('tokAdd').onclick = openTokModal;
+$('tokModalClose').onclick = closeTokModal;
+$('tokModalCancel').onclick = closeTokModal;
+$('tokModalSave').onclick = tokSave;
+$('tokModal').addEventListener('click', (e) => { if (e.target === $('tokModal')) closeTokModal(); });
+$('tokBody').addEventListener('click', (e) => {
+  const btn = e.target.closest('button[data-act]');
+  if (!btn) return;
+  if (btn.dataset.act === 'tok-revoke') revokeToken(Number(btn.dataset.id));
+});
+$('tokCopyExample').onclick = async () => {
+  const txt = $('tokExample').textContent;
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) await navigator.clipboard.writeText(txt);
+    toast('说明已复制');
+  } catch (e) { toast('复制失败，请手动复制'); }
+};
 const hdLogoutBtn = $('hdLogout');
 if (hdLogoutBtn) hdLogoutBtn.onclick = fnLogout;
 
@@ -3227,7 +3383,10 @@ function applyUserRole() {
   const hide = (el) => { if (el) el.classList.add('hidden'); };
   // 参数配置对普通用户开放只读视图：能看到当前链路/模型/单价，但不能切换模型或保存
   const cfgNote = $('cfgReadonlyNote');
-  if (cfgNote) cfgNote.classList.remove('hidden');
+  if (cfgNote) {
+    cfgNote.textContent = CFG_RO_NOTE_USER;
+    cfgNote.classList.remove('hidden');
+  }
   hide($('cfgHeroNote'));        // 只读时不再提示「保存后生效 / 写入路径」
   hide(document.querySelector('.tab[data-tab="accounts"]'));  // 账号管理仅管理员可用
   hide(document.querySelector('.tab[data-tab="logs"]'));
@@ -3242,6 +3401,26 @@ function applyUserRole() {
   const titleEl = document.querySelector('header .atitle');
   if (titleEl) titleEl.textContent = '会议助手 · 工作台';
   document.title = '工作台 · AI 会议助手';
+}
+
+/* 管理员经外部入口（Lucky 反代 / 独立登录端口）访问：参数配置与账号管理只读，
+   只能查看、不能修改；修改必须通过飞牛 NAS 的网关入口进入本应用。 */
+function applyNasViewOnly() {
+  if (!st.admin || st.canEdit) return;
+  const hide = (el) => { if (el) el.classList.add('hidden'); };
+  const cfgNote = $('cfgReadonlyNote');
+  if (cfgNote) {
+    cfgNote.textContent = CFG_RO_NOTE_NAS;
+    cfgNote.classList.remove('hidden');
+  }
+  hide($('cfgHeroNote'));
+  ['agEnabled', 'agPort', 'agBind', 'agHttpsOnly'].forEach((id) => {
+    const el = $(id);
+    if (el) el.disabled = true;
+  });
+  ['agSave', 'accAdd', 'tokAdd'].forEach((id) => { hide($(id)); });
+  const accNote = $('accReadonlyNote');
+  if (accNote) accNote.classList.remove('hidden');
 }
 
 (async () => {
@@ -3262,9 +3441,13 @@ function applyUserRole() {
       if (lo) lo.classList.remove('hidden');
     }
     st.admin = !!me.admin;
+    // 只有通过飞牛 NAS 入口（gateway / 本机调试）访问时管理员才能修改配置与账号；
+    // 外部入口即便管理员账号也只能查看（后端同样以 nas_only 拦截写接口）。
+    st.canEdit = st.admin && !EXT_MODE;
     $('hdUser').textContent = (me.admin ? '管理员 · ' : '') + (me.name || '');
   } catch (e) { /* 继续：未登录时各接口会分别拦截 */ }
   if (!st.admin) applyUserRole();
+  applyNasViewOnly();
   // 顶栏版本号：先由健康检查填上，打开参数配置后 loadCfg 会再刷一次
   api('api/health').then((h) => {
     if (h && h.version) $('hdVersion').textContent = 'v' + h.version;

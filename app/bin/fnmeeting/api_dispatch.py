@@ -9,6 +9,7 @@ import traceback
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 
+from . import auth as auth_mod
 from .cloud import wb_llm_check
 from .config import CFG, GATEWAY_PREFIX, VERSION, rt_enabled, wb_mode
 from .local_ai import (
@@ -37,6 +38,26 @@ from .wb import (
 MEETING_RE = re.compile(r"/api/meetings/([0-9a-f\-]{36})")
 MEETING_ACTION_RE = re.compile(r"/api/meetings/([0-9a-f\-]{36})/(update|resummarize|chunk|finish|live|vp-retry|merge-speakers|ai-edit)")
 
+# 1.20.3：参数配置与账号管理的写操作只允许经飞牛 NAS 入口（gateway）发起；
+# 外部入口（Lucky 反代 / 独立登录端口）即便是管理员账号也只能查看，不能修改。
+NAS_ONLY_WRITE_PATHS = frozenset({
+    "/api/config",
+    "/api/admin/auth-gateway",
+    "/api/admin/accounts/create",
+    "/api/admin/accounts/update",
+    "/api/admin/accounts/password",
+    "/api/admin/accounts/delete",
+    "/api/admin/accounts/revoke",
+    "/api/admin/accounts/unlock",
+    "/api/admin/tokens/create",
+    "/api/admin/tokens/revoke",
+    "/api/wb/login/start",
+    "/api/wb/login/desktop-restart",
+    "/api/wb/logout",
+    "/api/wb/rewards/run",
+})
+
+
 class DispatchMixin:
     """路由表与分发：do_GET/POST/DELETE、健康检查、能力探测与 WorkBuddy 登录接口。"""
 
@@ -47,6 +68,24 @@ class DispatchMixin:
         if self._zone() == "external":
             ctx = self._session_ctx()
             if not ctx:
+                bctx = self._bearer_ctx()
+                if bctx:
+                    acct = bctx["account"]
+                    uid = acct.get("linked_uid") or ("ext:%s" % acct["id"])
+                    return self._send_json({
+                        "uid": uid,
+                        "name": acct.get("display_name") or acct.get("username"),
+                        "admin": False,
+                        "auth": "token",
+                        "authenticated": True,
+                        "linked_uid": acct.get("linked_uid") or "",
+                        "account_id": acct["id"],
+                        "account_name": acct["username"],
+                        "token_name": bctx["name"],
+                        "scopes": bctx["scopes"],
+                        "must_change_password": bool(acct.get("must_change_password")),
+                        "headers": [],
+                    })
                 return self._send_json({
                     "uid": "", "name": "", "admin": False,
                     "auth": "external", "authenticated": False,
@@ -76,8 +115,19 @@ class DispatchMixin:
         })
 
     def _external_write_guard(self, path: str) -> bool:
-        """外部入口写操作统一守卫：CSRF 令牌 + Origin 同源 + 强制改密拦截。"""
+        """外部入口写操作统一守卫：CSRF 令牌 + Origin 同源 + 强制改密拦截。
+
+        设备令牌（Bearer）不依赖浏览器 Cookie，不存在 CSRF 面，跳过 CSRF / Origin 校验，
+        但强制改密拦截与 scope 白名单（见 _token_guard）照旧生效。
+        """
         if self._zone() != "external" or path == "/api/auth/login":
+            return True
+        bctx = self._bearer_ctx()
+        if bctx:
+            if bctx["account"].get("must_change_password"):
+                self._send_json({"detail": "请先修改初始密码",
+                                 "code": "must_change_password"}, 403)
+                return False
             return True
         ctx = self._session_ctx()
         if not ctx:
@@ -95,6 +145,66 @@ class DispatchMixin:
             return False
         if not self._origin_ok():
             self._send_json({"detail": "请求来源校验失败", "code": "origin"}, 403)
+            return False
+        return True
+
+    def _nas_only_guard(self, path: str) -> bool:
+        """配置 / 账号管理的写操作仅允许飞牛 NAS 入口（gateway）；外部入口只读。返回 False 表示已响应。"""
+        if self._zone() == "gateway" or path not in NAS_ONLY_WRITE_PATHS:
+            return True
+        _, _, is_admin = self._identity()
+        if not is_admin:
+            # 未登录 / 非管理员交给各接口按「请先登录 / 仅管理员可访问」拒绝，保持原有错误语义
+            return True
+        ctx = self._session_ctx()
+        acct = ctx["account"] if ctx else {}
+        auth_mod.audit("nas_write_denied", False, int(acct.get("id") or 0),
+                       str(acct.get("username") or ""), self._client_ip(),
+                       (self.headers.get("User-Agent") or "")[:200], "POST " + path[:80])
+        self._send_json({"detail": "参数配置与账号管理仅支持通过飞牛 NAS 访问时修改，外部入口仅可查看",
+                         "code": "nas_only"}, 403)
+        return False
+
+    def _token_route_scope(self, method: str, path: str) -> tuple[bool, str]:
+        """设备令牌允许访问的接口与所需 scope（最小权限白名单）。"""
+        if method == "GET":
+            if path in ("/api/me", "/api/caps", "/api/meetings", "/api/speakers",
+                        "/api/auth/session"):
+                return True, "read"
+            if MEETING_RE.fullmatch(path) or path.startswith("/media/"):
+                return True, "read"
+            return False, "read"
+        if method == "POST" and path in ("/api/import/audio", "/api/meetings"):
+            return True, "upload"
+        return False, ""
+
+    def _token_guard(self, method: str, path: str) -> bool:
+        """外部入口设备令牌守卫：令牌有效性、按令牌限流、scope 白名单。返回 False 表示已响应。"""
+        if self._zone() != "external" or not path.startswith("/api/"):
+            return True
+        if not self._bearer_header():
+            return True
+        ip = self._client_ip()
+        ua = (self.headers.get("User-Agent") or "")[:200]
+        bctx = self._bearer_ctx()
+        if not bctx:
+            auth_mod.audit("token_fail", False, 0, "", ip, ua, f"{method} {path[:80]}")
+            self._send_json({"detail": "设备令牌无效或已过期", "code": "invalid_token"}, 401)
+            return False
+        try:
+            auth_mod.check_rate("token:%d" % bctx["token_id"], "device")
+        except auth_mod.RateLimitError as e:
+            self._send_json({"detail": e.detail, "code": "rate_limited",
+                             "retry_after": e.retry_after}, 429,
+                            {"Retry-After": str(e.retry_after)})
+            return False
+        allowed, need = self._token_route_scope(method, path)
+        if not allowed or need not in (bctx.get("scopes") or []):
+            auth_mod.audit("token_denied", False, bctx["account"]["id"],
+                           bctx["account"]["username"], ip, ua,
+                           f"{method} {path[:80]} need={need or '-'}")
+            self._send_json({"detail": "设备令牌权限不足或该接口不向设备令牌开放",
+                             "code": "forbidden_scope"}, 403)
             return False
         return True
 
@@ -300,6 +410,7 @@ class DispatchMixin:
         "/api/admin/accounts": "_admin_accounts_list",       # admin
         "/api/admin/accounts/nas-users": "_admin_accounts_nas_users",  # admin
         "/api/admin/accounts/sessions": "_admin_accounts_sessions",    # admin
+        "/api/admin/tokens": "_admin_tokens_list",                     # admin
         "/api/admin/speakers": "_admin_speakers",
         "/api/admin/speakers/trace": "_admin_speaker_trace",
         "/api/admin/ai-stats": "_admin_ai_stats",
@@ -326,6 +437,8 @@ class DispatchMixin:
         "/api/admin/accounts/delete": "_admin_accounts_delete",  # admin
         "/api/admin/accounts/revoke": "_admin_accounts_revoke",  # admin
         "/api/admin/accounts/unlock": "_admin_accounts_unlock",  # admin
+        "/api/admin/tokens/create": "_admin_tokens_create",       # admin
+        "/api/admin/tokens/revoke": "_admin_tokens_revoke",       # admin
         "/api/meetings": "_create_meeting",
         "/api/import/text": "_import_text",
         "/api/import/audio": "_create_meeting",
@@ -387,6 +500,8 @@ class DispatchMixin:
             return
         path, query = self._current_path()
         try:
+            if not self._token_guard("GET", path):
+                return None
             # 外部登录接口只在外部入口有效；飞牛网关入口统一 404
             if self._zone() == "gateway" and path.startswith("/api/auth/"):
                 return self._send_json({"detail": "Not Found"}, 404)
@@ -420,7 +535,11 @@ class DispatchMixin:
         try:
             if self._zone() == "gateway" and path.startswith("/api/auth/"):
                 return self._send_json({"detail": "Not Found"}, 404)
+            if not self._token_guard("POST", path):
+                return None
             if not self._external_write_guard(path):
+                return None
+            if not self._nas_only_guard(path):
                 return None
             if self._call_route(self.POST_ROUTES, path, query):
                 return None
@@ -439,6 +558,8 @@ class DispatchMixin:
     def do_DELETE(self):
         path, _ = self._current_path()
         try:
+            if not self._token_guard("DELETE", path):
+                return None
             if not self._external_write_guard(path):
                 return None
             m = MEETING_RE.fullmatch(path)

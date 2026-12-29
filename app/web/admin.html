@@ -871,6 +871,7 @@
             <option value="record">本系统</option>
             <option value="tmeet">腾讯会议</option>
             <option value="audio">语音导入</option>
+            <option value="watch">Apple Watch</option>
             <option value="text">文本导入</option>
           </select>
           <select id="fStatus">
@@ -1727,6 +1728,11 @@
         <span class="desc">管理外部 URL 账号密码登录入口与本地账号，可与飞牛 NAS 账号 1:1 关联实现数据互通</span>
       </div>
 
+      <div id="accReadonlyNote" class="note hidden" style="margin-bottom:12px">
+        当前通过外部入口访问：账号管理仅可查看，不能新增/编辑/停用/删除账号、重置密码、切换外部登录入口或管理设备令牌；
+        如需修改，请通过飞牛 NAS 访问本应用的「管理后台 → 账号管理」。
+      </div>
+
       <div class="card">
         <div class="card-head">
           <div class="cico"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="10" rx="2.5"/><path d="M8 10V7a4 4 0 018 0v3"/></svg></div>
@@ -1793,6 +1799,39 @@
             </thead>
             <tbody id="accBody"><tr><td colspan="7" style="color:#8a9099">加载中…</td></tr></tbody>
           </table>
+        </div>
+      </div>
+
+      <!-- 1.20.0 设备令牌：Apple Watch 快捷指令 / 脚本 -->
+      <div class="card">
+        <div class="card-head">
+          <div class="cico"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="3"/><path d="M9 6l-.6-3.5h7.2L15 6M9 18l-.6 3.5h7.2L15 18"/><path d="M12 10.5v3"/></svg></div>
+          <div><h2>设备令牌 · Apple Watch 快捷指令</h2>
+            <div class="cdesc">给快捷指令 / 脚本等非浏览器客户端生成 API 令牌：在手表上录完音后经 HTTPS 域名自动上传，走现有转写 → 声纹 → 纪要流程。令牌只显示一次，权限仅限「上传音频」与「读自己的会议」，不能调用任何管理接口。</div></div>
+          <div class="cright"><button class="btn primary" id="tokAdd" style="padding:8px 14px;font-size:12.5px">生成令牌</button></div>
+        </div>
+        <div id="tokMsg" class="acc-msg hidden"></div>
+        <div class="acc-table-wrap">
+          <table class="acc-table">
+            <thead>
+              <tr><th>名称</th><th>所属账号</th><th>权限</th><th>最近使用</th><th>有效期</th><th>状态</th><th>操作</th></tr>
+            </thead>
+            <tbody id="tokBody"><tr><td colspan="7" style="color:#8a9099">加载中…</td></tr></tbody>
+          </table>
+        </div>
+        <div class="ag-help">
+          <b>Apple Watch 快捷指令配置步骤（零签名、不用装 Xcode）：</b>
+          <ol>
+            <li>点右上角「生成令牌」，选择归属账号，复制以 <code>fnm_</code> 开头的令牌（只显示一次）；</li>
+            <li>iPhone「快捷指令」新建：<b>录制音频</b> → <b>获取 URL 内容</b>：方法 <code>POST</code>，URL 填 <code>https://你的域名/api/import/audio</code>；请求体选「表单」，加文本字段 <code>source</code> = <code>watch</code>，加文件字段 <code>file</code> = 上一步录制音频；请求头加 <code>Authorization</code> 值为 <code>Bearer fnm_…</code>；</li>
+            <li>在 iPhone 或 Apple Watch 的「快捷指令」App 里运行，或把它放到表盘复杂功能；</li>
+            <li>验收关键：在手表上实际跑一次，回到会议列表看来源标签。来源显示 <b>Apple Watch</b> 且时长正常说明录音来自手表麦克风；若录音时长/内容来自 iPhone，则方案 B 不达标需改原生 App；</li>
+            <li>令牌可随时吊销；账号停用、删除或管理员重置密码后该账号的设备令牌会自动失效。</li>
+          </ol>
+          <div class="ag-copy-row">
+            <code id="tokExample">POST https://你的域名/api/import/audio · Header: Authorization: Bearer fnm_… · 表单字段 source=watch, file=音频</code>
+            <button class="btn" id="tokCopyExample" type="button" style="padding:5px 12px;font-size:12px">复制说明</button>
+          </div>
         </div>
       </div>
     </section>
@@ -1916,6 +1955,35 @@
         <div class="acc-pw-box" id="accPwdVal"></div>
         <div class="note" id="accPwdTip">请立即复制并交给用户，关闭后将无法再次查看。</div>
         <button class="btn primary" id="accPwdCopy" type="button">复制密码</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 生成设备令牌弹窗（1.20.0） -->
+  <div class="modal hidden" id="tokModal">
+    <div class="modal-box" style="width:min(460px,100%)">
+      <div class="modal-head">
+        <h3>生成设备令牌</h3>
+        <button class="btn" id="tokModalClose">关闭</button>
+      </div>
+      <div class="modal-body">
+        <div class="cfg-field"><label>所属账号（上传的会议记到该账号名下）</label>
+          <select id="tokFAcc"></select></div>
+        <div class="cfg-field" style="margin-top:10px"><label>设备名称（便于识别）</label>
+          <input id="tokFName" type="text" maxlength="64" placeholder="例如：Apple Watch 快捷指令" value="Apple Watch 快捷指令"></div>
+        <div class="cfg-field" style="margin-top:10px"><label>有效期</label>
+          <select id="tokFExp">
+            <option value="0">永不过期（适合个人常用设备，可随时吊销）</option>
+            <option value="30">30 天</option>
+            <option value="90">90 天</option>
+            <option value="365">365 天</option>
+          </select></div>
+        <div class="acc-msg err hidden" id="tokModalErr"></div>
+        <div class="note" style="margin-top:10px">权限固定为「上传音频 + 读自己的会议」，不包含任何管理接口；明文令牌只在生成后显示一次。</div>
+        <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px">
+          <button class="btn" id="tokModalCancel">取消</button>
+          <button class="btn primary" id="tokModalSave">生成</button>
+        </div>
       </div>
     </div>
   </div>

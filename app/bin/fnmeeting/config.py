@@ -6,7 +6,7 @@ import json
 import os
 from pathlib import Path
 
-VERSION = "1.19.1"
+VERSION = "1.20.3"
 # 后端目录（app/bin），tmeet 可执行文件等相对它定位
 BIN_DIR = Path(__file__).resolve().parent.parent
 
@@ -65,6 +65,7 @@ SOURCE_LABELS = {
     "tmeet": "腾讯会议",
     "audio": "语音导入",
     "text": "文本导入",
+    "watch": "Apple Watch",
 }
 
 def norm_source(value) -> str:

@@ -93,7 +93,7 @@ function mmss(sec) {
 }
 
 /* 数据来源标识：库里 source 为空的老记录一律当「本系统」 */
-const SRC = { record: '本系统', tmeet: '腾讯会议', audio: '语音导入', text: '文本导入' };
+const SRC = { record: '本系统', tmeet: '腾讯会议', audio: '语音导入', text: '文本导入', watch: 'Apple Watch' };
 
 function srcOf(m) {
   return (m && (m.source || 'record')) || 'record';
@@ -116,6 +116,8 @@ const SRC_ICON = {
   audio: `<svg ${SVG_ATTR}><path d="M3.4 8h.02M5.4 5.4v5.2M8 3.2v9.6M10.6 5.4v5.2M12.6 8h.02"/></svg>`,
   text: `<svg ${SVG_ATTR}><rect x="3.2" y="2.4" width="9.6" height="11.2" rx="1.4"/>`
     + '<path d="M5.6 5.8h4.8M5.6 8h4.8M5.6 10.2h2.8"/></svg>',
+  watch: `<svg ${SVG_ATTR}><rect x="4.4" y="4.4" width="7.2" height="7.2" rx="2"/>`
+    + '<path d="M6.2 4.4 6 2.2h4l-.2 2.2M6.2 11.6 6 13.8h4l-.2-2.2"/></svg>',
 };
 
 function srcBadge(m) {
