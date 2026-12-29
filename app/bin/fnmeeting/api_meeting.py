@@ -21,6 +21,13 @@ from .local_ai import local_asr_model, vp_db_provider
 from .media import audio_levels, audio_seconds, is_silent, level_text, merge_parts
 from .processing import process_meeting
 from .qwen import qwen_model, qwen_rt_logged, qwen_token_cost
+from .report_versions import (
+    get_report_version,
+    list_report_versions,
+    normalize_report,
+    record_report_version,
+    report_version_meta,
+)
 from .rt import had_rt_session, take_rt_provider
 from .textutil import apply_transcript_edits, parse_multipart, parse_transcript_lines
 from .voiceprint import (
@@ -65,6 +72,7 @@ class MeetingMixin:
         data["source"] = norm_source(data.get("source"))
         data["source_label"] = source_label(data["source"])
         data["segments"] = parse_transcript_lines(row["transcript"])
+        data.update(report_version_meta(meeting_id))
         return self._send_json(data)
 
     def _live_state(self, meeting_id: str):
@@ -169,7 +177,7 @@ class MeetingMixin:
         ident = self._require_login()
         if not ident:
             return None
-        uid, _, admin = ident
+        uid, uname, admin = ident
         row = self._fetch(meeting_id)
         if not row:
             return self._send_json({"detail": "会议不存在"}, 404)
@@ -210,6 +218,11 @@ class MeetingMixin:
         # 1.10.0：人工校对。纪要整篇替换；逐字稿支持两种写法——
         # transcript 直接给全文，或 transcript_edits 只给「第几行改成什么/删掉」，
         # 后者更省流量，也不会因为前端重新拼装而丢时间戳。
+        report_saved: str | None = None
+        report_source = str(payload.get("report_source") or "manual").strip().lower()
+        if report_source not in ("manual", "ai_edit"):
+            report_source = "manual"
+        report_note = str(payload.get("report_note") or "").strip()[:80]
         if "report" in payload and payload["report"] is not None:
             if row["status"] in ("pending", "transcribing", "summarizing"):
                 return self._send_json(
@@ -217,8 +230,9 @@ class MeetingMixin:
             report_text = str(payload["report"]).replace("\r\n", "\n")
             if len(report_text) > 200_000:
                 return self._send_json({"detail": "纪要太长（上限 20 万字），请分批修改"}, 400)
+            report_saved = report_text.strip()
             sets.append("report=?")
-            args.append(report_text.strip())
+            args.append(report_saved)
             sets.append("report_edited_at=?")
             args.append(int(time.time()))
 
@@ -249,6 +263,11 @@ class MeetingMixin:
         args.append(meeting_id)
         with db_connect() as conn:
             conn.execute(f"UPDATE meetings SET {', '.join(sets)} WHERE id=?", args)
+
+        # 纪要版本记录：人工保存 / AI 编辑应用后保存都生成新版本（正文没变则自动跳过）
+        if report_saved is not None:
+            record_report_version(meeting_id, report_saved, report_source,
+                                  actor_uid=uid, actor_name=uname, note=report_note)
 
         # 改了说话人名字，纪要里的旧称呼就过期了，稍后重写一遍（先做完声纹注册）
         need_rewrite = False
@@ -319,7 +338,8 @@ class MeetingMixin:
                     {k: v["mode"] for k, v in enroll_req.items()})
 
         if need_rewrite:
-            regenerate_report_async(meeting_id)
+            regenerate_report_async(meeting_id, source="respeaker", actor_uid=uid,
+                                    actor_name=uname, note="说话人修改")
 
         updated = self._fetch(meeting_id)
         data = dict(updated)
@@ -327,6 +347,7 @@ class MeetingMixin:
         if need_rewrite:
             data["rewriting"] = True
         data["vp_enroll"] = vp_enroll
+        data.update(report_version_meta(meeting_id))
         return self._send_json(data)
 
     def _enroll_voiceprints(self, meeting_id: str, owner_uid: str, project: str,
@@ -359,7 +380,7 @@ class MeetingMixin:
         ident = self._require_login()
         if not ident:
             return None
-        uid, _, admin = ident
+        uid, uname, admin = ident
         row = self._fetch(meeting_id)
         if not row:
             return self._send_json({"detail": "会议不存在"}, 404)
@@ -390,7 +411,8 @@ class MeetingMixin:
         # 认出新名字后纪要还是旧的「说话人1」，得跟着重写
         rewritten = speaker_map != before and row["status"] == "done"
         if rewritten:
-            regenerate_report_async(meeting_id)
+            regenerate_report_async(meeting_id, source="respeaker", actor_uid=uid,
+                                    actor_name=uname, note="重新识别声纹")
         # 1.9.0：重识别只补名字和匹配流水，不再顺手加模版——能认出来就说明库里的样本够用。
         # 留痕是给后台「最后会议 / 会议追溯 / 相似度」用的。
         if found:
@@ -410,7 +432,7 @@ class MeetingMixin:
         ident = self._require_login()
         if not ident:
             return None
-        uid, _, admin = ident
+        uid, uname, admin = ident
         row = self._fetch(meeting_id)
         if not row:
             return self._send_json({"detail": "会议不存在"}, 404)
@@ -491,7 +513,8 @@ class MeetingMixin:
                           json.dumps(vp_debug, ensure_ascii=False), meeting_id))
         print(f"[merge] {meeting_id} sources={sources} target={target} "
               f"remap={remap}", flush=True)
-        regenerate_report_async(meeting_id)
+        regenerate_report_async(meeting_id, source="respeaker", actor_uid=uid,
+                                actor_name=uname, note="合并说话人" if sources else "整理说话人编号")
         updated = self._fetch(meeting_id)
         data = dict(updated)
         data["segments"] = parse_transcript_lines(updated["transcript"])
@@ -502,7 +525,7 @@ class MeetingMixin:
         ident = self._require_login()
         if not ident:
             return None
-        uid, _, admin = ident
+        uid, uname, admin = ident
         row = self._fetch(meeting_id)
         if not row:
             return self._send_json({"detail": "会议不存在"}, 404)
@@ -524,12 +547,13 @@ class MeetingMixin:
         # 是否带时间轴/说话人分段必须在替换成姓名之前判断，否则会误用纯文本提示词。
         threading.Thread(target=self._do_resummarize,
                          args=(meeting_id, transcript, norm_source(row["source"]),
-                               str(row["owner_uid"] or ""), sm), daemon=True).start()
+                               str(row["owner_uid"] or ""), sm, uid, uname), daemon=True).start()
         return self._send_json({"ok": True, "status": "summarizing"})
 
     @staticmethod
     def _do_resummarize(meeting_id: str, text: str, source: str = "record",
-                        owner_uid: str = "", speaker_map: dict | None = None):
+                        owner_uid: str = "", speaker_map: dict | None = None,
+                        actor_uid: str = "", actor_name: str = ""):
         with ai_bind(meeting_id):
             try:
                 report = summarize_by_source(text, source, action="重新生成纪要",
@@ -537,6 +561,8 @@ class MeetingMixin:
                 with db_connect() as conn:
                     conn.execute("UPDATE meetings SET report=?, report_edited_at=0,"
                                  " status='done' WHERE id=?", (report, meeting_id))
+                record_report_version(meeting_id, report, "resummarize",
+                                      actor_uid=actor_uid, actor_name=actor_name)
             except Exception as e:  # noqa: BLE001
                 with db_connect() as conn:
                     conn.execute("UPDATE meetings SET status='failed', error=? WHERE id=?",
@@ -815,12 +841,13 @@ class MeetingMixin:
                 " VALUES (?,?,?,?,?,?,'',?,'','',?,?,?,?)",
                 (meeting_id, title, project, level, int(time.time()), "summarizing",
                  text, uid, name, source, origin))
-        threading.Thread(target=self._do_import_text, args=(meeting_id, text, source, uid),
+        threading.Thread(target=self._do_import_text, args=(meeting_id, text, source, uid, name),
                          daemon=True).start()
         return self._send_json({"id": meeting_id, "status": "summarizing"})
 
     @staticmethod
-    def _do_import_text(meeting_id: str, text: str, source: str, owner_uid: str = ""):
+    def _do_import_text(meeting_id: str, text: str, source: str, owner_uid: str = "",
+                        actor_name: str = ""):
         with ai_bind(meeting_id):
             try:
                 report = summarize_by_source(text, source, action="文本导入生成纪要",
@@ -829,9 +856,90 @@ class MeetingMixin:
                     conn.execute("UPDATE meetings SET report=?, report_edited_at=0,"
                                  " status='done', error='' WHERE id=?",
                                  (report, meeting_id))
+                record_report_version(meeting_id, report, "initial",
+                                      actor_uid=owner_uid, actor_name=actor_name)
             except Exception as e:  # noqa: BLE001
                 print(f"[import_text] {meeting_id} failed: {e}", flush=True)
                 traceback.print_exc()
                 with db_connect() as conn:
                     conn.execute("UPDATE meetings SET status='failed', error=? WHERE id=?",
                                  (str(e), meeting_id))
+
+    # ---------- 纪要版本记录（1.21.0） ----------
+
+    def _report_versions(self, meeting_id: str):
+        """纪要版本列表（不含正文，按版本号倒序）：查看变更记录与回退入口。"""
+        ident = self._require_login()
+        if not ident:
+            return None
+        uid, _, admin = ident
+        row = self._fetch(meeting_id)
+        if not row:
+            return self._send_json({"detail": "会议不存在"}, 404)
+        if not self._can_access(row, uid, admin):
+            return self._send_json({"detail": "无权查看该会议"}, 403)
+        items = list_report_versions(meeting_id)
+        return self._send_json({
+            "items": items,
+            "current_version": items[0]["version"] if items else 0,
+            "current_report": row["report"] or "",
+        })
+
+    def _report_version_get(self, meeting_id: str, version: int):
+        """单个历史版本的正文与元信息（用于预览、与当前版本对比）。"""
+        ident = self._require_login()
+        if not ident:
+            return None
+        uid, _, admin = ident
+        row = self._fetch(meeting_id)
+        if not row:
+            return self._send_json({"detail": "会议不存在"}, 404)
+        if not self._can_access(row, uid, admin):
+            return self._send_json({"detail": "无权查看该会议"}, 403)
+        v = get_report_version(meeting_id, version)
+        if not v:
+            return self._send_json({"detail": "版本不存在"}, 404)
+        # 当前版本以库里最新正文为准，避免前端缓存过期导致对比基准不对
+        cur = normalize_report(row["report"] or "")
+        v["current"] = bool(cur) and normalize_report(v["report"]) == cur
+        return self._send_json(v)
+
+    def _report_version_revert(self, meeting_id: str, version: int):
+        """回退纪要：把指定版本的正文写回当前纪要，并追加一个新版本（回退本身也可再回退）。"""
+        ident = self._require_login()
+        if not ident:
+            return None
+        uid, uname, admin = ident
+        row = self._fetch(meeting_id)
+        if not row:
+            return self._send_json({"detail": "会议不存在"}, 404)
+        if not self._can_access(row, uid, admin):
+            return self._send_json({"detail": "无权修改该会议"}, 403)
+        if row["status"] in ("pending", "transcribing", "summarizing"):
+            return self._send_json(
+                {"detail": "正在识别/生成纪要，等它跑完再回退，不然会被覆盖"}, 409)
+        v = get_report_version(meeting_id, version)
+        if not v:
+            return self._send_json({"detail": "版本不存在"}, 404)
+        target = normalize_report(v["report"])
+        if not target:
+            return self._send_json({"detail": "该版本内容为空，无法回退"}, 400)
+        if normalize_report(row["report"] or "") == target:
+            return self._send_json(
+                {"detail": f"当前纪要已经是 v{version} 的内容，无需回退"}, 400)
+        now = int(time.time())
+        # 这一版正文是否属于「人工改过」决定了回退后的「已人工修改」标签
+        edited_at = now if v.get("edited") else 0
+        with db_connect() as conn:
+            conn.execute("UPDATE meetings SET report=?, report_edited_at=? WHERE id=?",
+                         (target, edited_at, meeting_id))
+        new_v = record_report_version(meeting_id, target, "revert",
+                                      actor_uid=uid, actor_name=uname,
+                                      note=f"回退到 v{version}")
+        updated = self._fetch(meeting_id)
+        data = dict(updated)
+        data["segments"] = parse_transcript_lines(updated["transcript"])
+        data.update(report_version_meta(meeting_id))
+        data["reverted_to"] = int(version)
+        data["version_created"] = new_v
+        return self._send_json(data)

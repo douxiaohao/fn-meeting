@@ -34,13 +34,14 @@ const st = {
   poll: null,
   currentId: null,
   current: null,
+  segPlay: null,
   mime: 'audio/mp4',
   ext: 'm4a',
   caps: { realtime: false, voiceprint: false },
 };
 
 /* 纪要 AI 编辑（方案 A 行内指令条）：只改编辑框里的纪要文本，diff 预览后人工应用，保存才落盘 */
-const aiEdit = { busy: false, pending: null, undo: [] };
+const aiEdit = { busy: false, pending: null, undo: [], lastIns: '' };
 
 /* 实时转写：腾讯云走 WebSocket 直连；本地模型走「分片 POST 回本应用」 */
 const rt = {
@@ -1374,6 +1375,7 @@ function aiApply() {
   }
   aiEdit.undo.push(el.ta.value);
   el.ta.value = p.after;
+  aiEdit.lastIns = p.ins || '';
   aiEdit.pending = null;
   el.pv.classList.add('hidden');
   aiAutoSize(el.ta);
@@ -1388,6 +1390,7 @@ function aiUndo() {
   const el = aiEls();
   if (!el.ta || !aiEdit.undo.length) return;
   el.ta.value = aiEdit.undo.pop();
+  aiEdit.lastIns = '';
   if (el.done) el.done.classList.add('hidden');
   aiAutoSize(el.ta);
   toast('已撤销这次 AI 修改');
@@ -1412,6 +1415,218 @@ async function aiClick(aiEl) {
   }
   if (act === 'apply') { aiApply(); return; }
   if (act === 'undo') { aiUndo(); }
+}
+
+/* ---------- 纪要版本记录（1.21.0）：查看历次修改、与当前对比、按版本回退 ---------- */
+const rv = { items: [], v: 0, detail: null, cache: {}, mode: 'diff', busy: false, currentReport: '' };
+
+function rvWhen(ts) {
+  if (!ts) return '';
+  const d = new Date(Number(ts) * 1000);
+  if (isNaN(d.getTime())) return '';
+  const p = (n) => String(n).padStart(2, '0');
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+function rvEnsureMask() {
+  let mask = document.getElementById('rvMask');
+  if (mask) return mask;
+  mask = document.createElement('div');
+  mask.id = 'rvMask';
+  mask.className = 'rv-mask hidden';
+  mask.innerHTML = `<div class="rv-dialog" role="dialog" aria-modal="true" aria-label="纪要版本记录">
+    <div class="rv-head">
+      <h3>纪要版本记录</h3>
+      <span class="rv-sub" id="rvSub"></span>
+      <span class="rv-sp"></span>
+      <button class="rv-close" type="button" data-rv="close" aria-label="关闭" title="关闭">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <div class="rv-body">
+      <div class="rv-list" id="rvList"></div>
+      <div class="rv-pane" id="rvPane"></div>
+    </div>
+  </div>`;
+  document.body.appendChild(mask);
+  mask.addEventListener('click', (e) => {
+    // 点遮罩空白处关闭
+    if (e.target === mask) { closeReportVersions(); return; }
+    if (e.target.closest('[data-rv="close"]')) { closeReportVersions(); return; }
+    const revBtn = e.target.closest('[data-rv-revert]');
+    if (revBtn) { rvRevert(revBtn); return; }
+    const modeBtn = e.target.closest('[data-rv-mode]');
+    if (modeBtn) {
+      rv.mode = modeBtn.dataset.rvMode === 'text' ? 'text' : 'diff';
+      rvRenderPane();
+      return;
+    }
+    const item = e.target.closest('.rv-item');
+    if (item) rvSelect(Number(item.dataset.rvV));
+  });
+  return mask;
+}
+
+function closeReportVersions() {
+  const mask = document.getElementById('rvMask');
+  if (mask) mask.classList.add('hidden');
+  rv.busy = false;
+}
+
+async function openReportVersions() {
+  if (!st.currentId) return;
+  const mask = rvEnsureMask();
+  rv.items = [];
+  rv.v = 0;
+  rv.detail = null;
+  rv.cache = {};
+  rv.mode = 'diff';
+  rv.busy = false;
+  mask.classList.remove('hidden');
+  $('rvSub').textContent = '加载中…';
+  $('rvList').innerHTML = '<div class="rv-empty">正在读取版本记录…</div>';
+  $('rvPane').innerHTML = '';
+  try {
+    const r = await api(`api/meetings/${st.currentId}/versions`);
+    rv.items = r.items || [];
+    rv.currentReport = r.current_report != null ? r.current_report
+      : ((st.current && st.current.report) || '');
+    const cur = r.current_version || (rv.items[0] && rv.items[0].version) || 0;
+    $('rvSub').textContent = rv.items.length
+      ? `共 ${rv.items.length} 个版本 · 当前 v${cur}` : '暂无版本记录';
+    rvRenderList();
+    // 默认选中「上一个版本」直接看它与当前版本的差异；只有一个版本时选中它看正文
+    const pick = rv.items.length > 1 ? rv.items[1].version
+      : (rv.items[0] ? rv.items[0].version : 0);
+    if (pick) await rvSelect(pick);
+    else $('rvPane').innerHTML = '<div class="rv-empty">这条会议还没有纪要版本记录。</div>';
+  } catch (e) {
+    $('rvSub').textContent = '';
+    $('rvList').innerHTML = `<div class="rv-empty">加载失败：${esc((e && e.message) || e)}</div>`;
+  }
+}
+
+function rvRenderList() {
+  const box = $('rvList');
+  if (!box) return;
+  if (!rv.items.length) {
+    box.innerHTML = '<div class="rv-empty">还没有版本记录。</div>';
+    return;
+  }
+  box.innerHTML = rv.items.map((it) => `
+    <button class="rv-item${it.version === rv.v ? ' sel' : ''}${it.current ? ' cur' : ''}" type="button" data-rv-v="${it.version}">
+      <span class="rv-ver">v${it.version}</span>
+      <span class="rv-info">
+        <span class="rv-line1"><b>${esc(it.source_label || '修改')}</b>${it.current ? '<em class="rv-cur">当前</em>' : ''}</span>
+        <span class="rv-meta">${esc(rvWhen(it.created_at))}${it.actor_name ? ' · ' + esc(it.actor_name) : ''} · ${Number(it.chars || 0).toLocaleString()} 字</span>
+        <span class="rv-prev">${esc(it.preview || '（无预览）')}</span>
+      </span>
+    </button>`).join('');
+}
+
+async function rvSelect(v) {
+  rv.v = v;
+  rvRenderList();
+  const pane = $('rvPane');
+  if (!pane) return;
+  if (!rv.cache[v]) {
+    pane.innerHTML = `<div class="rv-loading">正在读取 v${v} 的内容…</div>`;
+    try {
+      const d = await api(`api/meetings/${st.currentId}/versions/${v}`);
+      rv.cache[v] = d;
+    } catch (e) {
+      if (rv.v === v) pane.innerHTML = `<div class="rv-empty">读取失败：${esc((e && e.message) || e)}</div>`;
+      return;
+    }
+  }
+  if (rv.v !== v) return;   // 期间又点了别的版本
+  rv.detail = rv.cache[v];
+  rvRenderPane();
+}
+
+function rvRenderPane() {
+  const pane = $('rvPane');
+  const d = rv.detail;
+  if (!pane) return;
+  if (!d) {
+    pane.innerHTML = '<div class="rv-empty">选择左侧版本查看内容与差异</div>';
+    return;
+  }
+  const curText = st.current ? (st.current.report || '') : rv.currentReport || '';
+  const isCur = !!d.current;
+  const mode = isCur ? 'text' : rv.mode;
+  const stt = isCur ? { add: 0, del: 0, changed: false } : diffStat(d.report, curText);
+  const html = [];
+  html.push(`<div class="rv-vhead">
+      <span class="rv-ver big">v${d.version}</span>
+      <div class="rv-vmeta">
+        <b>${esc(d.source_label || '修改')}</b>
+        <span>${esc(rvWhen(d.created_at))}${d.actor_name ? ' · ' + esc(d.actor_name) : ''} · ${Number(d.chars || 0).toLocaleString()} 字</span>
+      </div>
+      <span class="rv-sp"></span>
+      ${isCur
+        ? '<span class="rv-cur">当前版本</span>'
+        : `<span class="rv-modes">
+             <button type="button" class="rv-mbtn${mode === 'diff' ? ' on' : ''}" data-rv-mode="diff">与当前对比</button>
+             <button type="button" class="rv-mbtn${mode === 'text' ? ' on' : ''}" data-rv-mode="text">版本内容</button>
+           </span>
+           <button type="button" class="rv-revert" data-rv-revert="${d.version}">回退到此版本</button>`}
+    </div>`);
+  if (isCur) {
+    html.push('<div class="rv-note">这是当前纪要正在使用的版本。</div>');
+    html.push(`<div class="rv-content report">${mdRender(d.report)}</div>`);
+  } else if (mode === 'diff') {
+    html.push(`<div class="rv-dstat">从 v${d.version} 到当前版本：修改 ${Math.max(stt.add, stt.del)} 行（<span class="add">+${stt.add}</span> <span class="del">−${stt.del}</span>）</div>`);
+    html.push(stt.changed
+      ? `<div class="rv-diff diff">${diffHtml(d.report, curText)}</div>`
+      : '<div class="rv-note">这个版本与当前纪要内容完全一致。</div>');
+  } else {
+    html.push(`<div class="rv-content report">${mdRender(d.report)}</div>`);
+  }
+  pane.innerHTML = html.join('');
+  pane.scrollTop = 0;
+}
+
+async function rvRevert(btn) {
+  const v = Number(btn.dataset.rvRevert);
+  const d = rv.cache[v];
+  if (!d || rv.busy) return;
+  const ok = confirm(`确定把会议纪要回退到 v${v}（${d.source_label || '修改'} ${rvWhen(d.created_at)}）吗？\n\n`
+    + '当前内容会留在版本记录里，回退本身也会生成一个新版本，随时可以再退回去。'
+    + (st.editing === 'report' ? '\n\n注意：编辑框里尚未保存的修改会被丢弃。' : ''));
+  if (!ok) return;
+  rv.busy = true;
+  btn.disabled = true;
+  const old = btn.textContent;
+  btn.textContent = '回退中…';
+  try {
+    const m = await api(`api/meetings/${st.currentId}/versions/${v}/revert`, { method: 'POST' });
+    rv.busy = false;
+    closeReportVersions();
+    st.editing = '';
+    aiEdit.busy = false;
+    aiEdit.pending = null;
+    aiEdit.undo = [];
+    aiEdit.lastIns = '';
+    st.current = m;
+    renderDetail(m);
+    flashNote(`已回退到 v${v}，本次操作记为 v${m.report_version || ''}；原内容仍可在版本记录里找到。`, 9000);
+  } catch (e) {
+    rv.busy = false;
+    btn.disabled = false;
+    btn.textContent = old;
+    alert('回退失败：' + ((e && e.message) || e));
+  }
+}
+
+/* 纪要头部的「版本记录」按钮：带当前版本号 / 版本总数，无记录时不显示 */
+function reportVersionBtn(m) {
+  if (!m || !m.report) return '';
+  const n = Number(m.report_version_count || 0);
+  const cur = Number(m.report_version || 0);
+  const label = n ? `版本记录 (${n})` : '版本记录';
+  return `<button class="btn-sm" type="button" data-act="report-versions"`
+    + ` title="查看纪要历次修改记录，可对比差异或回退（当前 v${cur || 1}）">${label}</button>`;
 }
 
 /* 桌面版详情弹层（方案 E）：顶部会议信息，下方左纪要 / 右说话人 + 逐字稿，底部删除。
@@ -1543,6 +1758,7 @@ function renderDetailWeb(m) {
         ${m.report_edited_at ? '<span class="edited-tag">已人工修改</span>' : ''}
         <span class="spacer"></span>
         ${isText ? '<button class="btn-sm" type="button" data-act="resummarize">重新生成纪要</button>' : ''}
+        ${reportVersionBtn(m)}
         ${editable ? '<button class="btn-sm" type="button" data-act="edit-report" id="editReportBtn">编辑纪要</button>' : ''}
       </div>
       <div class="pbody report-body">
@@ -1706,7 +1922,7 @@ function renderDetailWeb(m) {
           + `<div class="txt" style="color:var(--muted)">${esc(s.text)}</div></div>`;
       }
       return `<div class="seg">
-        <div class="who">${esc(speakerName(sm, s.spk))}<div class="tm">${mmss(s.start)}</div></div>
+        <div class="who"><span class="wn">${esc(speakerName(sm, s.spk))}</span><div class="tm"><span>${mmss(s.start)}</span>${segPlayBtn(s, !!m.audio_file)}</div></div>
         <div class="txt">${esc(s.text)}</div>
       </div>`;
     }).join('');
@@ -1751,6 +1967,7 @@ function renderDetailWeb(m) {
 
   loadSpeakerOptions();
   bindDetailAudio();
+  bindSegPlayback();
   bindSpkCollapse();
 }
 
@@ -1808,6 +2025,71 @@ function bindSpkCollapse() {
   });
 }
 
+/* 逐字稿逐行回放：每行旁边的小按钮把录音跳到这句的起始时间，播到结束时间自动停 */
+function segPlayBtn(seg, hasAudio) {
+  if (!hasAudio || seg.start == null || seg.end == null) return '';
+  const a = Number(seg.start), b = Number(seg.end);
+  if (!isFinite(a) || !isFinite(b) || b <= a) return '';
+  return `<button class="seg-play" type="button" data-act="seg-play" data-start="${a}" data-end="${b}"`
+    + ` title="播放这一句（${mmss(a)}–${mmss(b)}）" aria-label="播放这一句">`
+    + '<svg class="ico-play" width="10" height="10" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5z"/></svg>'
+    + '<svg class="ico-pause" width="10" height="10" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>'
+    + '</button>';
+}
+
+function clearSegPlay() {
+  st.segPlay = null;
+  document.querySelectorAll('#detailBody .seg-play.on').forEach((b) => b.classList.remove('on'));
+  document.querySelectorAll('#detailBody .seg.playing').forEach((r) => r.classList.remove('playing'));
+}
+
+function playSegLine(btn) {
+  const audio = $('detailAudio');
+  if (!audio) return;
+  const start = Number(btn.dataset.start);
+  const end = Number(btn.dataset.end);
+  if (!isFinite(start) || !isFinite(end) || end <= start) return;
+  // 再点一次正在播放的这一句 = 暂停
+  if (st.segPlay && st.segPlay.btn === btn && !audio.paused) {
+    audio.pause();
+    clearSegPlay();
+    return;
+  }
+  clearSegPlay();
+  st.segPlay = { start, end, btn };
+  btn.classList.add('on');
+  const row = btn.closest('.seg');
+  if (row) row.classList.add('playing');
+  const begin = () => {
+    try { audio.currentTime = Math.max(0, start); } catch (e) { /* ignore */ }
+    const p = audio.play();
+    if (p && p.catch) p.catch(() => clearSegPlay());
+  };
+  if (audio.readyState >= 1) begin();
+  else {
+    audio.addEventListener('loadedmetadata', begin, { once: true });
+    try { audio.load(); } catch (e) { /* ignore */ }
+  }
+}
+
+function bindSegPlayback() {
+  const audio = $('detailAudio');
+  if (!audio) return;
+  audio.addEventListener('timeupdate', () => {
+    const sp = st.segPlay;
+    if (!sp) return;
+    if (audio.currentTime >= sp.end - 0.03) {
+      audio.pause();
+      clearSegPlay();
+    }
+  });
+  audio.addEventListener('pause', () => {
+    // 手动暂停（系统播放器控件 / 顶部播放键）后清掉行高亮
+    if (st.segPlay && audio.paused) clearSegPlay();
+  });
+  audio.addEventListener('ended', clearSegPlay);
+}
+
 /* 详情弹层顶部的自绘录音回放条：播放/暂停、进度、点击跳转 */
 function bindDetailAudio() {
   const audio = $('detailAudio');
@@ -1845,6 +2127,7 @@ function bindDetailAudio() {
     track.addEventListener('click', (e) => {
       const tt = total();
       if (!tt) return;
+      clearSegPlay();
       const r = track.getBoundingClientRect();
       const ratio = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
       try { audio.currentTime = ratio * tt; } catch (err) { /* ignore */ }
@@ -1855,6 +2138,7 @@ function bindDetailAudio() {
 }
 
 function renderDetail(m) {
+  clearSegPlay();
   if (IS_WEB) { renderDetailWeb(m); return; }
   $('detailHeading').textContent = m.title;
   let sm = {};
@@ -1931,7 +2215,7 @@ function renderDetail(m) {
     const src = `${BASE}media/${encodeURIComponent(m.audio_file)}`;
     html += `<div class="divider"></div>
       <label>录音回放</label>
-      <audio controls preload="metadata" src="${src}"></audio>
+      <audio id="detailAudio" controls preload="metadata" src="${src}"></audio>
       <div class="row wrap" style="margin-top:6px">
         <a class="btn-sm" href="${src}?download=1" download>下载录音</a>
         ${m.report ? '<button class="btn-sm" data-act="dl-report">下载会议纪要</button>' : ''}
@@ -1944,6 +2228,7 @@ function renderDetail(m) {
     html += `<div class="divider"></div>
       <div class="sec-head">
         <h2>会议纪要</h2>
+        ${reportVersionBtn(m)}
         ${editable ? '<button class="btn-sm" data-act="edit-report">编辑纪要</button>' : ''}
         ${m.report_edited_at ? `<span class="edited-tag" title="AI 生成后又被人工修改过">已人工修改 ${fmtWhen(m.report_edited_at)}</span>` : ''}
       </div>
@@ -2096,7 +2381,7 @@ function renderDetail(m) {
           + `<div class="txt" style="color:var(--muted)">${esc(s.text)}</div></div>`;
       }
       return `<div class="seg">
-        <div class="who">${esc(speakerName(sm, s.spk))}<div class="tm">${mmss(s.start)}</div></div>
+        <div class="who"><span class="wn">${esc(speakerName(sm, s.spk))}</span><div class="tm"><span>${mmss(s.start)}</span>${segPlayBtn(s, !!m.audio_file)}</div></div>
         <div class="txt">${esc(s.text)}</div>
       </div>`;
     }).join('');
@@ -2136,6 +2421,7 @@ function renderDetail(m) {
 
   // 载入本人声纹库里的人名，供输入框联想（1.5.0 起按登录账号存，不分项目）
   loadSpeakerOptions();
+  bindSegPlayback();
 }
 
 /* 详情页临时提示（几秒后自己消失）；桌面版弹层里直接走底部浮层，避免插进弹窗顶部破坏布局 */
@@ -2294,6 +2580,8 @@ $('detailBody').addEventListener('click', async (e) => {
   const id = st.currentId;
 
   if (act === 'close-detail') { closeDetail(); return; }
+  if (act === 'seg-play') { playSegLine(btn); return; }
+  if (act === 'report-versions') { openReportVersions(); return; }
 
   if (act === 'save-meta') {
     btn.disabled = true;
@@ -2334,6 +2622,7 @@ $('detailBody').addEventListener('click', async (e) => {
     aiEdit.busy = false;
     aiEdit.pending = null;
     aiEdit.undo = [];
+    aiEdit.lastIns = '';
     ta.value = st.current.report || '';
     view.classList.add('hidden');
     box.classList.remove('hidden');
@@ -2355,18 +2644,26 @@ $('detailBody').addEventListener('click', async (e) => {
       alert('纪要不能存成空的；如果不想要这份纪要，先点「取消」。');
       return;
     }
+    // 应用了 AI 修改再保存的，记成「AI 编辑」并把指令一起记入版本记录
+    const body = { report: text };
+    if (aiEdit.lastIns) {
+      body.report_source = 'ai_edit';
+      body.report_note = String(aiEdit.lastIns).slice(0, 80);
+    }
     btn.disabled = true;
     btn.textContent = '保存中…';
     try {
       const m = await api(`api/meetings/${id}/update`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ report: text }),
+        body: JSON.stringify(body),
       });
       st.editing = '';
+      aiEdit.lastIns = '';
       st.current = m;
       renderDetail(m);
-      flashNote('纪要已保存（人工修改）。下载会议纪要拿到的也是这一版。');
+      const v = Number(m.report_version || 0);
+      flashNote(`纪要已保存（${v ? `第 v${v} 版` : '人工修改'}）。下载会议纪要拿到的也是这一版；可在「版本记录」里查看历史或回退。`);
     } catch (err) {
       alert('保存失败：' + err.message);
       btn.disabled = false;
@@ -2682,6 +2979,9 @@ function closeDetail() {
   aiEdit.busy = false;
   aiEdit.pending = null;
   aiEdit.undo = [];
+  aiEdit.lastIns = '';
+  clearSegPlay();
+  closeReportVersions();
   const audio = $('detailAudio');
   if (audio) { try { audio.pause(); } catch (e) { /* ignore */ } }
   st.currentId = null;
@@ -2750,7 +3050,15 @@ document.addEventListener('click', (e) => {
   setSpkOpen(false);
 });
 document.addEventListener('keydown', (e) => {
-  if (!IS_WEB || e.key !== 'Escape') return;
+  if (e.key !== 'Escape') return;
+  // 版本记录弹层打开时，Esc 只关它，不连带关闭详情（桌面端 web.html 的 Esc 处理器在 app.js 之后注册）
+  const rvMask = document.getElementById('rvMask');
+  if (rvMask && !rvMask.classList.contains('hidden')) {
+    e.stopImmediatePropagation();
+    closeReportVersions();
+    return;
+  }
+  if (!IS_WEB) return;
   const pane = $('spkPane');
   if (pane && pane.classList.contains('open')) {
     e.stopImmediatePropagation();

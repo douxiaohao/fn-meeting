@@ -307,6 +307,33 @@ def init_db() -> None:
                                  (new_title, mid))
         except Exception:  # noqa: BLE001
             pass
+        # 1.21.0：会议纪要版本记录。每次纪要正文变化存一份快照（版本号从 1 递增），
+        # 支持查看历史版本、与当前版本对比差异，以及按版本回退（回退本身也记一个新版本）。
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS report_versions (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                meeting_id  TEXT NOT NULL,
+                version     INTEGER NOT NULL,
+                report      TEXT NOT NULL DEFAULT '',
+                preview     TEXT NOT NULL DEFAULT '',
+                chars       INTEGER NOT NULL DEFAULT 0,
+                source      TEXT NOT NULL DEFAULT '',
+                note        TEXT NOT NULL DEFAULT '',
+                actor_uid   TEXT NOT NULL DEFAULT '',
+                actor_name  TEXT NOT NULL DEFAULT '',
+                edited      INTEGER NOT NULL DEFAULT 0,
+                created_at  INTEGER NOT NULL DEFAULT 0,
+                UNIQUE(meeting_id, version)
+            )
+        """)
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_rv_meeting"
+                     " ON report_versions(meeting_id, version DESC)")
+        # 老库升级：已有纪要先补一个 v1（「历史版本」），之后的修改才会从 v2 开始递增
+        try:
+            from .report_versions import backfill_report_versions
+            backfill_report_versions(conn)
+        except Exception as e:  # noqa: BLE001
+            print(f"[db] report_versions backfill failed: {e}", flush=True)
         conn.commit()
 
 def db_connect() -> sqlite3.Connection:

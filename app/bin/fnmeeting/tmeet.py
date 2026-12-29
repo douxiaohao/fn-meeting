@@ -15,6 +15,7 @@ from pathlib import Path
 
 from .config import BIN_DIR, CFG, DATA_DIR
 from .db import db_connect, kv_get, kv_set
+from .report_versions import record_report_version
 
 # 官方 tmeet CLI 自带各平台原生二进制，这里随包分发 Linux 版，
 # 由服务进程直接以子进程方式调用，不依赖任何外部中转。
@@ -847,6 +848,9 @@ def _tmeet_sync_impl(days: int, trigger: str, uid: str, name: str,
                 " VALUES (?,?,?,?,?,?,'ok','',?,?)",
                 (sync_key, code, minute_id, subject, start_ts, mid, int(time.time()), owner_uid))
             conn.commit()
+        # 纪要版本记录：腾讯会议同步进来的纪要同样留版本（正文没变不会重复记）
+        record_report_version(mid, report, "tmeet", actor_uid=owner_uid,
+                              actor_name=owner_name)
 
     _tset(uid, "last_sync", time.strftime("%Y-%m-%d %H:%M:%S"))
     if trigger == "auto":

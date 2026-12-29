@@ -37,6 +37,8 @@ from .wb import (
 
 MEETING_RE = re.compile(r"/api/meetings/([0-9a-f\-]{36})")
 MEETING_ACTION_RE = re.compile(r"/api/meetings/([0-9a-f\-]{36})/(update|resummarize|chunk|finish|live|vp-retry|merge-speakers|ai-edit)")
+# 纪要版本记录：GET 列表 / GET 单版本 / POST 回退
+VERSIONS_RE = re.compile(r"/api/meetings/([0-9a-f\-]{36})/versions(?:/(\d+))?(?:/(revert))?")
 
 # 1.20.3：参数配置与账号管理的写操作只允许经飞牛 NAS 入口（gateway）发起；
 # 外部入口（Lucky 反代 / 独立登录端口）即便是管理员账号也只能查看，不能修改。
@@ -172,6 +174,8 @@ class DispatchMixin:
                         "/api/auth/session"):
                 return True, "read"
             if MEETING_RE.fullmatch(path) or path.startswith("/media/"):
+                return True, "read"
+            if VERSIONS_RE.fullmatch(path):
                 return True, "read"
             return False, "read"
         if method == "POST" and path in ("/api/import/audio", "/api/meetings"):
@@ -507,6 +511,11 @@ class DispatchMixin:
                 return self._send_json({"detail": "Not Found"}, 404)
             if self._call_route(self.GET_ROUTES, path, query):
                 return None
+            mv = VERSIONS_RE.fullmatch(path)
+            if mv:
+                if mv.group(2):
+                    return self._report_version_get(mv.group(1), int(mv.group(2)))
+                return self._report_versions(mv.group(1))
             m = MEETING_ACTION_RE.fullmatch(path)
             if m and m.group(2) == "live":
                 return self._live_state(m.group(1))
@@ -548,6 +557,9 @@ class DispatchMixin:
                 name = self.MEETING_ACTIONS.get(m.group(2))
                 if name:
                     return getattr(self, name)(m.group(1))
+            mv = VERSIONS_RE.fullmatch(path)
+            if mv and mv.group(2) and mv.group(3) == "revert":
+                return self._report_version_revert(mv.group(1), int(mv.group(2)))
             return self._send_json({"detail": "Not Found"}, 404)
         except ValueError as e:
             return self._send_json({"detail": str(e)}, 400)

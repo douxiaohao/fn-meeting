@@ -24,6 +24,7 @@ from .local_ai import (
 )
 from .media import audio_levels, audio_seconds, find_ffmpeg, is_silent, level_text
 from .qwen import qwen_api_key, qwen_base_url, qwen_diarize_enabled, transcribe_qwen
+from .report_versions import record_report_version
 from .voiceprint import auto_identify_speakers, group_id_for_user, record_vp_matches
 from .wb import summarize_transcript, transcribe_workbuddy, wb_asr_status, workbuddy_separates_speakers
 
@@ -228,6 +229,8 @@ def process_meeting(meeting_id: str, audio_path: Path) -> None:
         report = summarize_transcript(transcript, speaker_map, owner_uid=owner_uid)
         set_status("UPDATE meetings SET report=?, report_edited_at=0, status='done'"
                    " WHERE id=?", (report, meeting_id))
+        # 纪要版本记录：首次生成存为 v1（正文与当前版本相同则自动跳过，不会重复记）
+        record_report_version(meeting_id, report, "initial", actor_uid=owner_uid)
 
         # 1.9.0：自动命中只留痕（供后台「最后会议 / 会议追溯 / 相似度」），不再追加模版。
         # 都能认出来了，再存一份只是白占云端名额；模版只由人工命名 / 从声纹库选择产生。

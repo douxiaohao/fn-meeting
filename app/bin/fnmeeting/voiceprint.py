@@ -28,6 +28,7 @@ from .local_ai import (
     vp_threshold,
 )
 from .media import audio_seconds, find_ffmpeg
+from .report_versions import record_report_version
 from .tc_sign import _api_creds, tc_api
 from .textutil import parse_transcript_lines
 
@@ -969,10 +970,12 @@ def apply_speaker_names(transcript: str, speaker_map: dict) -> str:
         text = re.sub(r"Speaker\s+(\d+)", lambda m: _name(m.group(1)), text)
     return text
 
-def regenerate_report(meeting_id: str) -> bool:
+def regenerate_report(meeting_id: str, source: str = "respeaker",
+                      actor_uid: str = "", actor_name: str = "", note: str = "") -> bool:
     """按库里当前的 speaker_map 重写纪要。
 
     说话人改名（手动补名字或声纹命中）后必须重跑，否则纪要里还是旧的「说话人1」。
+    每次重写的结果都会记入纪要版本记录（source 默认按说话人重写）。
     """
     with db_connect() as conn:
         row = conn.execute("SELECT transcript, speaker_map, owner_uid FROM meetings WHERE id=?",
@@ -993,9 +996,12 @@ def regenerate_report(meeting_id: str) -> bool:
         # AI 重写完就是「机器版」了，人工修改标记要清掉
         conn.execute("UPDATE meetings SET report=?, report_edited_at=0, status='done',"
                      " error='' WHERE id=?", (report, meeting_id))
+    record_report_version(meeting_id, report, source, actor_uid=actor_uid,
+                          actor_name=actor_name, note=note)
     return True
 
-def regenerate_report_async(meeting_id: str) -> None:
+def regenerate_report_async(meeting_id: str, source: str = "respeaker",
+                            actor_uid: str = "", actor_name: str = "", note: str = "") -> None:
     """后台重写纪要，不阻塞请求。"""
     def _run() -> None:
         with ai_bind(meeting_id):
@@ -1003,7 +1009,8 @@ def regenerate_report_async(meeting_id: str) -> None:
                 with db_connect() as conn:
                     conn.execute("UPDATE meetings SET status='summarizing', error='' WHERE id=?",
                                  (meeting_id,))
-                regenerate_report(meeting_id)
+                regenerate_report(meeting_id, source=source, actor_uid=actor_uid,
+                                  actor_name=actor_name, note=note)
             except Exception as e:  # noqa: BLE001
                 print(f"[report] regenerate {meeting_id} failed: {e}", flush=True)
                 with db_connect() as conn:

@@ -1,6 +1,27 @@
 # 更新日志（完整历史）
 
-本文件保留 fn-meeting 1.0.0 → 1.20.4 的逐版本更新说明；应用商店里只展示最近几个版本，完整历史归档于此。
+本文件保留 fn-meeting 1.0.0 → 1.22.0 的逐版本更新说明；应用商店里只展示最近几个版本，完整历史归档于此。
+
+## 1.22.0
+
+新增：**会议纪要版本记录**——每次修改生成一个版本号（v1、v2…），可查看变更记录、对比差异与回退。
+
+- **版本生成规则**：版本号按会议从 1 递增，同一会议内唯一；只有纪要正文真的变化才生成新版本（与最新版本逐字比较，重复保存 / 重新生成结果一词不差时不会产生空版本）。
+- **记录的来源**：首次生成（`initial`）、重新生成（`resummarize`）、按说话人重写（`respeaker`：说话人改名 / 合并 / 重排编号 / 重新识别声纹）、人工编辑（`manual`）、AI 编辑应用后保存（`ai_edit`，备注记录 AI 指令）、回退（`revert`，备注「回退到 vN」）、腾讯会议同步（`tmeet`）、老库升级回填（`legacy`，标为「历史版本」并保留原有人工修改状态）。
+- **数据表**：新增 `report_versions`（`meeting_id` + `version` 唯一；存正文 `report`、首行预览 `preview`、字数 `chars`、`source`、`note`、`actor_uid`/`actor_name`、`edited`、`created_at`）。`db.init_db()` 建表并为已有纪要回填 v1（幂等，重启不会重复）。
+- **后端接口**：`GET /api/meetings/{id}/versions`（列表，不含正文，带 `current_version` 与 `current_report`）、`GET /api/meetings/{id}/versions/{n}`（单版本正文，`current` 按库中当前纪要实时判断）、`POST /api/meetings/{id}/versions/{n}/revert`（把该版本正文写回 `meetings.report` 并追加一个「回退到 vN」新版本；内容与当前一致返回 400；识别/生成中返回 409）。鉴权与会议一致（未登录 401、非本人 403、不存在 404）；外部入口写操作照常走 CSRF/Origin 校验；设备令牌 `read` 可读版本列表与内容，回退不在令牌白名单内（403）。
+- **前端**：`app.js` 新增版本记录弹层（`rvEnsureMask` / `openReportVersions` / `rvSelect` / `rvRenderPane` / `rvRevert` / `closeReportVersions`），纪要头部新增「版本记录 (N)」按钮（桌面端与手机端）；右侧支持「与当前对比」（复用 `diffHtml`/`diffStat` 行级 diff）与「版本内容」（`mdRender`）两种视图，选中历史版本可「回退到此版本」；保存纪要时把是否应用过 AI 指令作为 `report_source`/`report_note` 提交；Esc 只关版本弹层不连带关详情；`app.css` 新增 `.rv-*` 弹层样式（窄屏底部抽屉式）。
+- **测试**：新增 `tests/test_report_versions.py`（模块单元测试 + 接口集成测试）；`tests/test_builtin.py` 新增 `test_report_version_history_ui` 结构与样式断言。
+
+## 1.21.0
+
+新增：**逐字稿支持逐行回放**。
+
+- **交互**：逐字稿每一段（桌面端与手机端）姓名/时间下方新增小圆形播放按钮；点击后录音跳到该段起始时间并播放，播到该段结束时间自动暂停；再点一次暂停；播放中的按钮变为暂停图标，整行淡蓝高亮。
+- **实现**：`app/web/app.js` 新增 `segPlayBtn()`（按 `start`/`end` 渲染 `data-act="seg-play"` 按钮）、`playSegLine()`（复用 `#detailAudio` 跳转播放，复用手机端原生 `<audio>` 并补上 `id="detailAudio"`）、`bindSegPlayback()`（`timeupdate` 到 `end-0.03s` 自动暂停，`pause`/`ended` 同步清高亮）、`clearSegPlay()`；点回放进度条 seek、关闭详情、重绘详情时都会退出逐行播放状态。无录音的记录（文本导入、腾讯会议）不显示按钮。
+- **样式**：`app/web/app.css` 新增 `.seg .seg-play`、`.seg-play.on`、`.seg.playing`。
+- **后端**：无需改动，`/media/<file>` 已支持 HTTP Range（206），浏览器可直接 seek 到任意秒。
+- **测试**：`tests/test_builtin.py` 新增 `test_transcript_line_playback_controls`（函数、事件委托、桌面/手机两端按钮、`detailAudio` id、样式选择器）。
 
 ## 1.20.4
 

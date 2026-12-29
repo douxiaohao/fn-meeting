@@ -816,7 +816,7 @@ class ConfigUiLayoutTests(unittest.TestCase):
         self.assertIn("https://github.com/douxiaohao/fn-meeting", desc)
         self.assertNotIn("录音与导入", desc, "旧版长介绍应已替换")
         ver = next(line for line in self.manifest.splitlines() if line.startswith("version="))
-        self.assertEqual(ver.strip(), "version=1.20.4")
+        self.assertEqual(ver.strip(), "version=1.22.0")
         cl = next(line for line in self.manifest.splitlines() if line.startswith("changelog="))
         self.assertIn("声纹", cl)
         self.assertIn("乱码", cl)
@@ -826,6 +826,9 @@ class ConfigUiLayoutTests(unittest.TestCase):
         self.assertIn("只能查看", cl)
         self.assertIn("窦晓浩", cl)
         self.assertIn("邓晓浩", cl)
+        self.assertIn("逐行", cl)
+        self.assertIn("版本记录", cl)
+        self.assertIn("回退", cl)
         self.assertLess(len(cl), 900, "商店更新说明只保留重点")
 
 
@@ -945,6 +948,66 @@ class AccountUiLayoutTests(unittest.TestCase):
         self.assertIn("api/auth/session", self.app_js)
         # admin.js 同样只允许 api() 内一处 fetch
         self.assertEqual(self.admin_js.count("fetch("), 1, "admin.js 不应有绕过 api() 的裸 fetch")
+
+    def test_transcript_line_playback_controls(self):
+        """1.21.0：逐字稿每行带小播放按钮，点击播放该句对应的录音片段，播完自动停。"""
+        js = self.app_js
+        for x in ("function segPlayBtn", "function playSegLine", "function bindSegPlayback",
+                  "function clearSegPlay", 'data-act="seg-play"', "data-start=", "data-end=",
+                  "st.segPlay", "if (act === 'seg-play')", "bindSegPlayback();"):
+            self.assertIn(x, js, x)
+        # 桌面端与手机端逐字稿行都带按钮；手机端音频也要有 id 供逐行播放控制
+        self.assertIn('id="detailAudio"', js)
+        self.assertGreaterEqual(js.count("segPlayBtn(s, !!m.audio_file)"), 2)
+        self.assertIn("audio.currentTime >= sp.end", js)
+        self.assertIn("audio.currentTime = Math.max(0, start)", js)
+        css = (self.web / "app.css").read_text(encoding="utf-8")
+        for sel in (".seg .seg-play", ".seg .seg-play.on", ".seg.playing"):
+            self.assertIn(sel, css)
+
+    def test_report_version_history_ui(self):
+        """1.22.0：会议纪要版本记录按钮、弹层、对比/回退入口与样式。"""
+        js = self.app_js
+        for x in ("function rvEnsureMask", "function openReportVersions", "function rvSelect",
+                  "function rvRenderPane", "function rvRevert", "function closeReportVersions",
+                  "function reportVersionBtn", 'data-act="report-versions"',
+                  "if (act === 'report-versions')", "reportVersionBtn(m)",
+                  "versions/${v}/revert", "api/meetings/${st.currentId}/versions",
+                  "data-rv-revert", "data-rv-mode", "report_source = 'ai_edit'",
+                  "report_note"):
+            self.assertIn(x, js, x)
+        # 桌面端与手机端纪要头部都有「版本记录」按钮
+        self.assertGreaterEqual(js.count("reportVersionBtn(m)"), 2)
+        # 版本正文对比复用现有行级 diff 渲染
+        self.assertIn("diffHtml(d.report, curText)", js)
+        self.assertIn("mdRender(d.report)", js)
+        css = (self.web / "app.css").read_text(encoding="utf-8")
+        for sel in (".rv-mask", ".rv-dialog", ".rv-list", ".rv-item", ".rv-pane",
+                    ".rv-revert", ".rv-diff", ".rv-content"):
+            self.assertIn(sel, css, sel)
+        # 后端：版本记录模块、表、接口路由与三个写入点接入
+        rv_mod = (ROOT / "app" / "bin" / "fnmeeting" / "report_versions.py").read_text(
+            encoding="utf-8")
+        for x in ("def record_report_version", "def list_report_versions",
+                  "def get_report_version", "def backfill_report_versions",
+                  "def report_version_meta"):
+            self.assertIn(x, rv_mod, x)
+        db_src = (ROOT / "app" / "bin" / "fnmeeting" / "db.py").read_text(encoding="utf-8")
+        self.assertIn("CREATE TABLE IF NOT EXISTS report_versions", db_src)
+        self.assertIn("backfill_report_versions(conn)", db_src)
+        api_src = (ROOT / "app" / "bin" / "fnmeeting" / "api_meeting.py").read_text(
+            encoding="utf-8")
+        for x in ("def _report_versions", "def _report_version_get",
+                  "def _report_version_revert", "record_report_version(meeting_id, report_saved",
+                  'record_report_version(meeting_id, report, "resummarize"'):
+            self.assertIn(x, api_src, x)
+        for mod in ("processing.py", "voiceprint.py", "tmeet.py"):
+            src = (ROOT / "app" / "bin" / "fnmeeting" / mod).read_text(encoding="utf-8")
+            self.assertIn("record_report_version", src, mod)
+        dispatch = (ROOT / "app" / "bin" / "fnmeeting" / "api_dispatch.py").read_text(
+            encoding="utf-8")
+        self.assertIn("VERSIONS_RE", dispatch)
+        self.assertIn("_report_version_revert(", dispatch)
 
     def test_admin_external_readonly_ui_and_guard(self):
         """1.20.3：参数配置与账号管理仅飞牛 NAS 入口可编辑；外部入口管理员只读。"""

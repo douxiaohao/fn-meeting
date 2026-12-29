@@ -9,7 +9,7 @@
 
 [![License](https://img.shields.io/badge/License-Non--Commercial-orange.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-fnOS%20FPK-1f6feb.svg)](https://www.fnnas.com/)
-[![Version](https://img.shields.io/badge/Version-1.20.4-2ea043.svg)](manifest)
+[![Version](https://img.shields.io/badge/Version-1.22.0-2ea043.svg)](manifest)
 [![Backend](https://img.shields.io/badge/Backend-Python%20stdlib-3776AB?logo=python&logoColor=white)](app/bin/server.py)
 [![Frontend](https://img.shields.io/badge/Frontend-Vanilla%20JS-F7DF1E?logo=javascript&logoColor=black)](app/web)
 [![PRs](https://img.shields.io/badge/PRs-Welcome-brightgreen.svg)](#贡献与反馈)
@@ -20,6 +20,29 @@
 > 本项目以 **非商业开源许可** 发布：个人 / 学习 / 研究 / 非营利使用免费，**禁止商业用途**；
 > 二次开发或分发必须保留版权声明并注明原始仓库地址
 > <https://github.com/douxiaohao/fn-meeting>。详见 [开源许可](#开源许可与二次开发)。
+
+---
+
+## 1.22.0 更新亮点（2026-12-29）
+
+> 会议纪要多了一份**版本记录**：每次修改都自动生成一个版本号（v1、v2…），可查看每次改动、与当前版本逐行对比，并一键回退到任意历史版本。
+
+- **什么时候会生成新版本**：首次生成纪要（v1，老库升级时已有纪要先补一个「历史版本」v1）、人工编辑保存、应用 AI 修改后保存（连同 AI 指令一起记录）、重新生成纪要、按说话人重写（说话人改名 / 合并 / 重排编号 / 重新识别声纹）、腾讯会议同步、以及回退操作本身。正文一字未改的保存（如重复点保存）不会产生空版本。
+- **版本记录弹层**：会议纪要右上角新增「版本记录 (N)」按钮（桌面端与手机端都有）。弹层左侧按版本号倒序列出每个版本的时间（精确到秒）、修改方式、修改人、字数与内容预览，「当前」标签标出正在使用的版本；右侧可切换「与当前对比」（行级 diff，红删绿增、片面高亮改动字）与「版本内容」（Markdown 渲染全文）。
+- **回退**：选中任意历史版本点「回退到此版本」，确认后当前纪要恢复为该版本内容；回退不会删掉历史，原内容保留在版本记录里，回退本身记为一个新版本（如「回退到 v3」），可随时再退回去。回退后「已人工修改」标签会按目标版本是否为人工改动自动恢复/清零。
+- **实现**：`db.py` 新增 `report_versions` 表（`meeting_id + version` 唯一，存正文、预览、字数、来源、备注、操作者、是否人工修改、时间）并在启动时为老库已有纪要回填 v1；新模块 `report_versions.py` 统一负责记录（正文与最新版本相同则跳过）、列表、读取与版本摘要；`processing.py`（首次生成）、`api_meeting.py`（人工/AI 编辑保存、重新生成、文本导入）、`voiceprint.py`（按说话人重写）、`tmeet.py`（腾讯会议同步）各写入点均已接入；接口为 `GET /api/meetings/{id}/versions`、`GET /api/meetings/{id}/versions/{n}`、`POST /api/meetings/{id}/versions/{n}/revert`（走与会议一致的登录与归属校验，识别/生成中的会议禁止回退 409）。
+- **测试**：新增 `tests/test_report_versions.py`（8 项：模块单元测试 + 接口集成测试，覆盖版本号递增/去重/标签、老库回填幂等、保存与 AI 来源、回退内容与人工修改标记恢复、越权/未登录/处理中拦截）。
+
+---
+
+## 1.21.0 更新亮点（2026-12-29）
+
+> 逐字稿支持**逐行回放**：每段旁边多了一个小播放按钮，点击就从这句的开始时间播到结束时间，再点一次暂停。
+
+- **怎么用**：打开会议详情 → 右侧「逐字稿」 → 点击任意一段姓名/时间下方的小圆形播放按钮即可试听这一句；播放时该按钮变成暂停图标、整行淡蓝高亮，播到这句结束自动停下。
+- **覆盖范围**：桌面端（web.html 详情弹层顶部的自绘回放条）与手机端（原生音频控件）都支持；没有录音的记录（文本导入 / 腾讯会议）不显示按钮。
+- **实现**：`app.js` 新增 `segPlayBtn()` / `playSegLine()` / `bindSegPlayback()` / `clearSegPlay()`，复用详情页现有的 `<audio id="detailAudio">` 做 `currentTime` 跳转，监听 `timeupdate` 到 `end` 自动暂停；点主回放条的进度条或关闭详情时解除逐行模式。后端无需改动（`/media/<file>` 原本就支持 Range 请求）。
+- **样式**：`app.css` 新增 `.seg-play`（18px 圆形按钮，与顶栏按钮同款蓝色系）、`.seg.playing` 行高亮。
 
 ---
 
@@ -130,6 +153,8 @@
 
 ## 目录
 
+- [1.22.0 更新亮点（2026-12-29）](#1220-更新亮点2026-12-29)
+- [1.21.0 更新亮点（2026-12-29）](#1210-更新亮点2026-12-29)
 - [1.20.4 修复（2026-12-29）](#1204-修复2026-12-29)
 - [1.20.3 安全加固（2026-12-29）](#1203-安全加固2026-12-29)
 - [1.20.2 修复（2026-12-29）](#1202-修复2026-12-29)
@@ -183,7 +208,7 @@ fn-meeting 是一个运行在 **飞牛 fnOS** 上的原生 FPK 应用：通过�
 - **可观测**：每一次 ASR / 声纹 / 大模型调用都写入 `ai_calls` 流水，能看调用量、耗时、估算费用与失败原因。
 
 > 项目从 1.0.0 迭代到 1.19.0，经历了「腾讯云单引擎 → 本地模型 → Qwen → WorkBuddy 中继 → 管理后台改版 → 安全加固 → 界面焕新（手机 H5 + 电脑 Web 双端）→ 内置化（内置 WorkBuddy CLI + 内置声纹模型）」
-> 多轮演进。这份 README 描述的是 **1.20.4 的完整形态与技术路线**，历史细节见 [更新日志](#更新日志) 与 `manifest`。
+> 多轮演进。这份 README 描述的是 **1.22.0 的完整形态与技术路线**，历史细节见 [更新日志](#更新日志) 与 `manifest`。
 
 ---
 
@@ -350,9 +375,9 @@ cd fn-meeting
 在飞牛应用中心上传 fpk 安装；或使用 `fnos-cli`：
 
 ```bash
-fnos-cli file upload '/vol2/1000/04_软件与工具' ./dist/fn-meeting-1.20.4.fpk --overwrite replace --yes
+fnos-cli file upload '/vol2/1000/04_软件与工具' ./dist/fn-meeting-1.22.0.fpk --overwrite replace --yes
 
-fnos-cli app install-fpk --remote-path '/vol2/1000/04_软件与工具/fn-meeting-1.20.4.fpk' \
+fnos-cli app install-fpk --remote-path '/vol2/1000/04_软件与工具/fn-meeting-1.22.0.fpk' \
   --volume-id 2 --data-volume-id 2 \
   --custom-parameters '[{"key":"APP_PORT","value":"12770"}]' --yes
 ```
@@ -1028,6 +1053,9 @@ curl -X POST 'https://你的域名/api/import/audio' \
 | GET / POST | `/api/meetings/{id}` / `…/update` | 详情 / 改标题、说话人、纪要、逐字稿 |
 | POST | `/api/meetings/{id}/merge-speakers` | 合并说话人 / 整理编号 |
 | POST | `/api/meetings/{id}/ai-edit` | 纪要 AI 编辑：只按指令改写传入的纪要文本，返回 diff 用新文本（不写库） |
+| GET | `/api/meetings/{id}/versions` | 纪要版本记录列表（版本号、来源、修改人、时间、字数、预览） |
+| GET | `/api/meetings/{id}/versions/{n}` | 某个历史版本的纪要正文 |
+| POST | `/api/meetings/{id}/versions/{n}/revert` | 回退纪要到指定版本（追加新版本，可再回退） |
 | POST | `/api/meetings/{id}/vp-retry` | 重新识别声纹 |
 | POST | `/api/meetings/{id}/regenerate` | 重新生成纪要 |
 | GET | `/api/asr/ticket` | 签发实时识别票据 / 会话（按来源） |
