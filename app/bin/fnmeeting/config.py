@@ -6,7 +6,7 @@ import json
 import os
 from pathlib import Path
 
-VERSION = "1.20.3"
+VERSION = "1.20.4"
 # 后端目录（app/bin），tmeet 可执行文件等相对它定位
 BIN_DIR = Path(__file__).resolve().parent.parent
 

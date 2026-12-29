@@ -636,6 +636,21 @@ class VoiceprintHintTests(unittest.TestCase):
         with mock.patch.object(vp, "vp_known_names", return_value=[]):
             self.assertEqual(vp.with_vp_name_hint("SYS", ""), "SYS")
 
+    def test_fix_report_speaker_names_corrects_typo_surname(self):
+        """1.20.4：模型把生僻姓氏写错（窦晓浩 → 邓晓浩）时按名单兜底改回。"""
+        from fnmeeting import voiceprint as vp
+        rep = "# 会议纪要\n- 邓晓浩提到“腾讯网”，邓晓浩表示同意。\n- 由邓晓浩负责。"
+        with mock.patch.object(vp, "vp_known_names", return_value=["窦晓浩", "王小明"]):
+            out = vp.fix_report_speaker_names(rep, {"0": "窦晓浩"}, "1000")
+        self.assertEqual(out, "# 会议纪要\n- 窦晓浩提到“腾讯网”，窦晓浩表示同意。\n- 由窦晓浩负责。")
+        # 已正确、占位称呼、差两个字以上、非发言人语境、声纹库已知姓名都不应被误改
+        same = "# 纪要\n- 窦晓浩提到腾讯网；说话人1提到；包一文提到；把邓晓浩的简历发我；王小明提到。"
+        with mock.patch.object(vp, "vp_known_names",
+                               return_value=["窦晓浩", "王小明", "包忆雯"]):
+            out2 = vp.fix_report_speaker_names(
+                same, {"0": "窦晓浩", "1": "说话人1", "2": "包忆雯"}, "1000")
+        self.assertEqual(out2, same)
+
     def test_known_names_include_more_than_old_120_cap(self):
         from fnmeeting import voiceprint as vp
         fake_rows = [{"name": "人%d" % i, "u": 200 - i} for i in range(130)]
@@ -706,6 +721,17 @@ class ResummarizePromptTests(unittest.TestCase):
         wb.summarize_transcript("[0:0.000,0:3.000,spk:张三] 你好", {},
                                 action="重新生成纪要", owner_uid="")
         self.assertTrue(self.calls[-1]["sys"].startswith(wb.SUMMARY_PROMPT))
+
+    def test_report_speaker_name_typo_is_fixed_after_summarize(self):
+        """1.20.4：模型输出里的生僻姓氏错字在 summarize_transcript 返回前被纠正。"""
+        from fnmeeting import wb
+        with mock.patch("fnmeeting.voiceprint.vp_known_names",
+                        return_value=["窦晓浩", "王小明"]), \
+                mock.patch("fnmeeting.wb.llm_complete",
+                           return_value="# 会议纪要\n- 邓晓浩提到腾讯网。"):
+            out = wb.summarize_transcript(self.RAW, {"0": "窦晓浩"}, owner_uid="1000")
+        self.assertIn("窦晓浩提到腾讯网", out)
+        self.assertNotIn("邓晓浩", out)
 
     def test_text_import_source_keeps_text_prompt_with_hint(self):
         from fnmeeting import wb
@@ -790,7 +816,7 @@ class ConfigUiLayoutTests(unittest.TestCase):
         self.assertIn("https://github.com/douxiaohao/fn-meeting", desc)
         self.assertNotIn("录音与导入", desc, "旧版长介绍应已替换")
         ver = next(line for line in self.manifest.splitlines() if line.startswith("version="))
-        self.assertEqual(ver.strip(), "version=1.20.3")
+        self.assertEqual(ver.strip(), "version=1.20.4")
         cl = next(line for line in self.manifest.splitlines() if line.startswith("changelog="))
         self.assertIn("声纹", cl)
         self.assertIn("乱码", cl)
@@ -798,6 +824,8 @@ class ConfigUiLayoutTests(unittest.TestCase):
         self.assertIn("说话人", cl)
         self.assertIn("外部入口", cl)
         self.assertIn("只能查看", cl)
+        self.assertIn("窦晓浩", cl)
+        self.assertIn("邓晓浩", cl)
         self.assertLess(len(cl), 900, "商店更新说明只保留重点")
 
 

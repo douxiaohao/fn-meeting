@@ -490,7 +490,9 @@ def with_vp_name_hint(sys_prompt: str, owner_uid: str) -> str:
         "这些是本次参会人姓名的权威写法，请严格按以下规则纠正逐字稿里的人名转写错误：\n"
         "1. 逐字稿正文、spk:xxx 发言人称呼中出现的人名，只要与上面某个姓名读音相同或相近、"
         "字形相近（包括被识别成同音字、近音字、错别字或写成别的字），一律改写为名单里的写法；"
-        "例如名单里是「李晓明」、逐字稿写成「李小明」，纪要里一律写「李晓明」。\n"
+        "例如名单里是「李晓明」、逐字稿写成「李小明」，纪要里一律写「李晓明」。"
+        "生僻姓氏必须逐字照抄名单，不要改写成更常见的姓氏（例如名单是「窦晓浩」，"
+        "不要写成「邓晓浩」「豆晓浩」），只出现在 spk:姓名 标签里的发言人姓名同样适用。\n"
         "2. 同一个人的姓名在「讨论要点」「达成的结论」「待办事项负责人」等全文所有位置"
         "必须写法完全一致，不能有的地方写对、有的地方还留着错字。\n"
         "3. 直接写纠正后的姓名，不要保留错别字，也不要加「（原文称“某某”）」「（转写为“某某”）」"
@@ -498,6 +500,73 @@ def with_vp_name_hint(sys_prompt: str, owner_uid: str) -> str:
         "4. 但只有原文确实提到该人、或上下文明确指向该人时才使用，"
         "不要把原文没有出现、指向不明的姓名写进纪要，也不要臆测某句话是谁说的。"
     )
+
+# 1.20.4：模型偶尔会把生僻姓氏写错（把「窦晓浩」写成「邓晓浩」），逐字稿里没念出姓名、
+# 只在 spk: 标签里出现时更容易发生——提示词只是软约束，这里在纪要生成后做一次确定性的
+# 字形纠错：参会说话人的姓名里，与名单只差一个字、且处于「发言人」语境（后接发言动词
+# 或前面是引导字/行首）的写法，一律改回名单写法；本身就在声纹库名单里的姓名不动。
+_REPORT_SPEAKER_VERBS = (
+    "提到", "表示", "指出", "认为", "说", "介绍", "说明", "补充", "询问", "回答",
+    "强调", "同意", "提议", "建议", "负责", "确认", "解释", "称", "问", "答",
+    "主持", "演示", "汇报", "跟进", "牵头", "反馈", "提出", "讲到", "分享",
+    "提醒", "安排", "要求", "通知", "总结", "回复", "记录", "展示", "整理",
+    "继续", "明确", "同步", "计划", "希望", "透露", "追问", "反问", "回应",
+    "声称", "重申", "承认", "否认", "质疑", "告知",
+)
+_REPORT_NAME_LEADS = set("由向给让跟和与请叫同及对为、：:，,。（(「『“\" \t\n-*•")
+
+
+def _is_cjk_name(s: str) -> bool:
+    return bool(s) and all("\u4e00" <= ch <= "\u9fff" for ch in s)
+
+
+def fix_report_speaker_names(report: str, speaker_map: dict | None,
+                             owner_uid: str = "") -> str:
+    """纪要生成后的确定性人名纠错（1.20.4）。
+
+    只处理本场会议 speaker_map 里登记的说话人姓名：如果纪要里出现「和该姓名等长、
+    只差一个字」且不在声纹库名单里的写法（典型是姓氏被写成常见的同形近音字，
+    如 窦晓浩 → 邓晓浩），并且它处在发言人语境，就改回名单写法。
+    不认识的姓名、只差两字以上的写法、占位称呼（说话人1）一律不动。
+    """
+    text = report or ""
+    names: list[str] = []
+    for v in (speaker_map or {}).values():
+        n = str(v or "").strip()
+        if len(n) >= 2 and _is_cjk_name(n) and n not in names:
+            names.append(n)
+    if not text or not names:
+        return text
+    try:
+        known = {str(x).strip() for x in vp_known_names(owner_uid) if str(x).strip()}
+    except Exception:  # noqa: BLE001
+        known = set()
+    known.update(names)
+    out: list[str] = []
+    i, total = 0, len(text)
+    while i < total:
+        hit = False
+        for name in names:
+            size = len(name)
+            if i + size > total:
+                continue
+            cand = text[i:i + size]
+            if cand == name or not _is_cjk_name(cand) or cand in known:
+                continue
+            if sum(1 for a, b in zip(cand, name) if a == b) < size - 1:
+                continue
+            before = text[i - 1] if i > 0 else "\n"
+            after = text[i + size:i + size + 6]
+            if after.startswith(_REPORT_SPEAKER_VERBS) or before in _REPORT_NAME_LEADS:
+                out.append(name)
+                i += size
+                hit = True
+                break
+        if not hit:
+            out.append(text[i])
+            i += 1
+    return "".join(out)
+
 
 def record_vp_matches(meeting_id: str, owner_uid: str, found: dict) -> int:
     """把这次自动认人的结果落成流水：哪场会、哪个说话人、命中哪份模版、多少分。

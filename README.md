@@ -9,7 +9,7 @@
 
 [![License](https://img.shields.io/badge/License-Non--Commercial-orange.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-fnOS%20FPK-1f6feb.svg)](https://www.fnnas.com/)
-[![Version](https://img.shields.io/badge/Version-1.20.3-2ea043.svg)](manifest)
+[![Version](https://img.shields.io/badge/Version-1.20.4-2ea043.svg)](manifest)
 [![Backend](https://img.shields.io/badge/Backend-Python%20stdlib-3776AB?logo=python&logoColor=white)](app/bin/server.py)
 [![Frontend](https://img.shields.io/badge/Frontend-Vanilla%20JS-F7DF1E?logo=javascript&logoColor=black)](app/web)
 [![PRs](https://img.shields.io/badge/PRs-Welcome-brightgreen.svg)](#贡献与反馈)
@@ -20,6 +20,18 @@
 > 本项目以 **非商业开源许可** 发布：个人 / 学习 / 研究 / 非营利使用免费，**禁止商业用途**；
 > 二次开发或分发必须保留版权声明并注明原始仓库地址
 > <https://github.com/douxiaohao/fn-meeting>。详见 [开源许可](#开源许可与二次开发)。
+
+---
+
+## 1.20.4 修复（2026-12-29）
+
+> 会议纪要里的说话人姓名被模型写错——例如说话人登记为「窦晓浩」，纪要却写成「邓晓浩」。
+
+- **原因**：纪要由大模型生成；当姓名只出现在逐字稿的 `spk:姓名` 标签里、正文没有念出姓名时，模型会把生僻姓氏改写成常见姓氏（窦 → 邓）。提示词里的「声纹库姓名参考」只是软约束，不能保证模型 100% 遵守。
+- **提示词加固**：`with_vp_name_hint()` 明确要求生僻姓氏逐字照抄名单（「窦晓浩」不能写成「邓晓浩」「豆晓浩」），`spk:姓名` 标签同样适用。
+- **确定性兜底纠错**：新增 `voiceprint.fix_report_speaker_names(report, speaker_map, owner_uid)`，在 `wb.summarize_transcript()` 返回前执行。本场会议 `speaker_map` 登记的姓名，若纪要里出现「等长、只差一个字、且不在声纹库名单里」的写法，并处于发言人语境（后接「提到 / 表示 / 指出 / 认为 / 负责…」等发言动词，或前面是「由 / 向 / 给 / 让」等引导字与行首 / 项目符号），一律改回名单写法。已正确的姓名、占位称呼「说话人1」、差两个字以上、非发言人语境、声纹库已登记的其他姓名都不改动。
+- **覆盖范围**：录音/导入/Apple Watch 上传的首次纪要，以及「重新生成纪要」「重写纪要」都经过 `summarize_transcript`；升级后对旧会议点「按说话人重新生成纪要」即可纠正。
+- **测试**：`tests/test_builtin.py` 新增 2 项（正向纠错 + 5 类不误改反例；`summarize_transcript` 端到端）。
 
 ---
 
@@ -118,6 +130,7 @@
 
 ## 目录
 
+- [1.20.4 修复（2026-12-29）](#1204-修复2026-12-29)
 - [1.20.3 安全加固（2026-12-29）](#1203-安全加固2026-12-29)
 - [1.20.2 修复（2026-12-29）](#1202-修复2026-12-29)
 - [1.20.1 修复（2026-12-29）](#1201-修复2026-12-29)
@@ -170,7 +183,7 @@ fn-meeting 是一个运行在 **飞牛 fnOS** 上的原生 FPK 应用：通过�
 - **可观测**：每一次 ASR / 声纹 / 大模型调用都写入 `ai_calls` 流水，能看调用量、耗时、估算费用与失败原因。
 
 > 项目从 1.0.0 迭代到 1.19.0，经历了「腾讯云单引擎 → 本地模型 → Qwen → WorkBuddy 中继 → 管理后台改版 → 安全加固 → 界面焕新（手机 H5 + 电脑 Web 双端）→ 内置化（内置 WorkBuddy CLI + 内置声纹模型）」
-> 多轮演进。这份 README 描述的是 **1.20.3 的完整形态与技术路线**，历史细节见 [更新日志](#更新日志) 与 `manifest`。
+> 多轮演进。这份 README 描述的是 **1.20.4 的完整形态与技术路线**，历史细节见 [更新日志](#更新日志) 与 `manifest`。
 
 ---
 
@@ -337,9 +350,9 @@ cd fn-meeting
 在飞牛应用中心上传 fpk 安装；或使用 `fnos-cli`：
 
 ```bash
-fnos-cli file upload '/vol2/1000/04_软件与工具' ./dist/fn-meeting-1.20.3.fpk --overwrite replace --yes
+fnos-cli file upload '/vol2/1000/04_软件与工具' ./dist/fn-meeting-1.20.4.fpk --overwrite replace --yes
 
-fnos-cli app install-fpk --remote-path '/vol2/1000/04_软件与工具/fn-meeting-1.20.3.fpk' \
+fnos-cli app install-fpk --remote-path '/vol2/1000/04_软件与工具/fn-meeting-1.20.4.fpk' \
   --volume-id 2 --data-volume-id 2 \
   --custom-parameters '[{"key":"APP_PORT","value":"12770"}]' --yes
 ```

@@ -28,7 +28,7 @@ from .cloud import (
 from .config import CFG, SUMMARY_PROMPT, TEXT_PROMPT, UPLOAD_DIR, norm_source, wb_mode
 from .db import kv_get, kv_set
 from .media import _decode_to_pcm
-from .voiceprint import apply_speaker_names, with_vp_name_hint
+from .voiceprint import apply_speaker_names, fix_report_speaker_names, with_vp_name_hint
 
 WB_ASR_MODEL = "cloud-asr-3"
 
@@ -505,6 +505,14 @@ def summarize_transcript(transcript: str, speaker_map: dict | None = None,
     """逐字稿 → 纪要：有 [开始,结束,spk:...] 分段时走默认提示词；纯文本走 PLAIN_TRANSCRIPT_PROMPT。"""
     text = apply_speaker_names(transcript, speaker_map or {})
     if _has_spk_segments(transcript):
-        return summarize(text, action=action, owner_uid=owner_uid)
-    return summarize(text, action=action, prompt=PLAIN_TRANSCRIPT_PROMPT,
-                     label="会议逐字稿（纯文本，无说话人分离）", owner_uid=owner_uid)
+        out = summarize(text, action=action, owner_uid=owner_uid)
+    else:
+        out = summarize(text, action=action, prompt=PLAIN_TRANSCRIPT_PROMPT,
+                        label="会议逐字稿（纯文本，无说话人分离）", owner_uid=owner_uid)
+    # 1.20.4：模型把生僻姓氏写成常见姓氏（窦晓浩 → 邓晓浩）时兜底改回名单写法
+    if speaker_map:
+        try:
+            out = fix_report_speaker_names(out, speaker_map, owner_uid)
+        except Exception:  # noqa: BLE001
+            pass
+    return out
