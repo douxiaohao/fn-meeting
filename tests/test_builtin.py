@@ -855,6 +855,42 @@ class AccountUiLayoutTests(unittest.TestCase):
         self.assertIn('self._zone() == "external"', base)
         self.assertIn("LOCAL_DEBUG_ADMIN", base)
 
+    def test_topbar_actions_order_and_colors_unified(self):
+        """右上角三个操作统一为：用户名 → 管理后台（返回应用）→ 退出登录，三色区分、样式同款。"""
+        web = (self.web / "web.html").read_text(encoding="utf-8")
+        idx = (self.web / "index.html").read_text(encoding="utf-8")
+        adm = self.admin_html
+        # 顺序：web.html（用户名 → 管理后台 → 退出登录）、admin.html（用户名 → 返回应用 → 退出登录）
+        for h, anchor, who, nav, out in (
+            (web, 'class="wtop-right"', 'id="whoami"', 'id="adminLink"', 'id="logoutBtn"'),
+            (adm, 'class="atop-right"', 'id="hdUser"', "返回应用", 'id="hdLogout"'),
+        ):
+            top = h[h.index(anchor):]
+            top = top[:top.index("</header>")]
+            self.assertLess(top.index(who), top.index(nav), anchor)
+            self.assertLess(top.index(nav), top.index(out), anchor)
+        # 配色与样式类：用户名 tb-chip（中性蓝灰）、管理后台/返回应用 tb-btn（蓝）、退出登录 tb-btn tb-danger（红）
+        self.assertIn('<span class="tb-chip">', web)
+        self.assertIn('class="tb-btn hidden" id="adminLink"', web)
+        self.assertIn('class="tb-btn tb-danger hidden" id="logoutBtn"', web)
+        self.assertIn('<div class="tb-chip">', adm)
+        self.assertIn('class="tb-btn" href="./"', adm)
+        self.assertIn('class="tb-btn tb-danger hidden" id="hdLogout"', adm)
+        # 手机端两枚按钮同款类名
+        self.assertIn('class="tb-btn hidden" id="adminLink"', idx)
+        self.assertIn('class="tb-btn tb-danger hidden" id="logoutBtn"', idx)
+        self.assertNotIn("ghost-btn", web + idx + adm)
+        # 桌面首页（app.css）与后台（内联样式）保持同一套定义
+        css = (self.web / "app.css").read_text(encoding="utf-8")
+        for sel in (".tb-chip", ".tb-btn", ".tb-btn.tb-danger"):
+            self.assertIn(sel, css)
+            adm_sel = sel.replace(".tb-btn", "header .tb-btn")
+            self.assertIn(adm_sel, adm)
+        # 后台顶部三个按钮使用同一套色值
+        for color in ("#eef3fb", "#e9f1ff", "#fff0f0", "#1f5fe0", "#d13a44"):
+            self.assertIn(color, css)
+            self.assertIn(color, adm)
+
     def test_frontend_writes_go_through_api_with_csrf(self):
         """1.19.1 回归：前端所有写请求都必须走统一 api()，才能带上 X-CSRF-Token。
 

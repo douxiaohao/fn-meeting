@@ -32,23 +32,7 @@
     @keyframes wpulse { 50% { box-shadow: 0 0 0 6px rgba(240,69,79,0); } }
     .wsub { font-size: 12.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .wsub b { color: #45536b; font-weight: 600; }
-    .wtop-right { display: flex; align-items: center; gap: 10px; flex: none; }
-    body.web #adminLink { display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 13px;
-      border-radius: 999px; border: 1px solid var(--line); background: #fff; color: var(--primary);
-      font-size: 12.5px; font-weight: 600; text-decoration: none; box-shadow: none; }
-    body.web #adminLink:hover { background: #f7faff; border-color: #c9d8f5; }
-    body.web #adminLink.hidden { display: none !important; }
-    body.web .user { display: flex; align-items: center; gap: 7px; margin: 0; font-size: 12.5px;
-      font-weight: 550; opacity: 1; color: #45536b; background: #f6f8fc; border-radius: 999px;
-      padding: 4px 12px 4px 5px; }
-    body.web .user .ava { width: 24px; height: 24px; background: #e8f0fe; color: var(--primary); }
-    body.web .user .ava svg { width: 13px; height: 13px; }
-    body.web .user:has(#whoami:empty) { display: none; }
-    body.web #logoutBtn { display: inline-flex; align-items: center; height: 34px; padding: 0 13px;
-      border-radius: 999px; border: 1px solid var(--line); background: #fff; color: #55657d;
-      font-size: 12.5px; font-weight: 600; cursor: pointer; font-family: inherit; box-shadow: none; }
-    body.web #logoutBtn:hover { background: #f7faff; border-color: #c9d8f5; }
-    body.web #logoutBtn.hidden { display: none !important; }
+    .wtop-right { display: flex; align-items: center; gap: 8px; flex: none; }
 
     /* 主体：左右对半 */
     .wwrap { max-width: 1320px; margin: 0 auto; padding: 20px 24px 44px; }
@@ -605,17 +589,17 @@
       <div class="wsub">当前会议：<b id="topTitle">未命名会议</b></div>
     </div>
     <div class="wtop-right">
-      <a class="ghost-btn hidden" id="adminLink" href="admin">
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
-        管理后台
-      </a>
-      <span class="user">
+      <span class="tb-chip">
         <span class="ava">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M8.5 13.5c.9 1.3 2.1 2 3.5 2s2.6-.7 3.5-2"/><circle cx="9" cy="9.5" r=".8" fill="currentColor" stroke="none"/><circle cx="15" cy="9.5" r=".8" fill="currentColor" stroke="none"/></svg>
         </span>
         <span id="whoami"></span>
       </span>
-      <button class="ghost-btn hidden" id="logoutBtn" type="button">退出登录</button>
+      <a class="tb-btn hidden" id="adminLink" href="admin">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+        管理后台
+      </a>
+      <button class="tb-btn tb-danger hidden" id="logoutBtn" type="button">退出登录</button>
     </div>
   </div>
 </header>

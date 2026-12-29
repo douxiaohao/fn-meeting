@@ -505,16 +505,23 @@
     header .asub { font-size: 12.5px; color: var(--muted); opacity: 1; white-space: nowrap;
       overflow: hidden; text-overflow: ellipsis; }
     header .asub b { color: #45536b; font-weight: 600; }
-    .atop-right { display: flex; align-items: center; gap: 10px; flex: none; }
-    .auser { display: inline-flex; align-items: center; gap: 7px; height: 34px; padding: 0 12px 0 5px;
-      border-radius: 999px; background: #f6f8fc; font-size: 12.5px; font-weight: 550; color: #45536b; }
-    .auser:has(#hdUser:empty) { display: none; }
-    .auser .ava { width: 24px; height: 24px; border-radius: 50%; background: #e8f0fe;
-      color: var(--primary); display: grid; place-items: center; flex: none; }
-    header a.aback { display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 13px;
-      border-radius: 999px; border: 1px solid var(--line); background: #fff; color: var(--primary);
-      font-size: 12.5px; font-weight: 600; text-decoration: none; }
-    header a.aback:hover { background: #f7faff; border-color: #c9d8f5; }
+    .atop-right { display: flex; align-items: center; gap: 8px; flex: none; }
+    /* 右上角操作区：用户名 / 返回应用 / 退出登录 —— 与首页 app.css 的 .tb-chip/.tb-btn 完全同款（三色区分） */
+    .tb-chip { display: inline-flex; align-items: center; gap: 7px; height: 34px; padding: 0 12px 0 5px;
+      border-radius: 999px; border: 1px solid #d9e4f7; background: #eef3fb; color: #3d5170;
+      font-size: 12.5px; font-weight: 600; white-space: nowrap; flex: none; }
+    .tb-chip .ava { width: 24px; height: 24px; border-radius: 50%; background: #fff; color: #3b7df6;
+      display: grid; place-items: center; flex: none; }
+    .tb-chip .ava svg { width: 13px; height: 13px; }
+    .tb-chip:has(#hdUser:empty) { display: none; }
+    header .tb-btn { display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 13px;
+      border-radius: 999px; border: 1px solid #c3d7fb; background: #e9f1ff; color: #1f5fe0;
+      font-size: 12.5px; font-weight: 600; line-height: 1; text-decoration: none; white-space: nowrap;
+      cursor: pointer; font-family: inherit; flex: none; transition: background .15s, border-color .15s; }
+    header .tb-btn:hover { background: #dce9ff; border-color: #a9c6f8; }
+    header .tb-btn.tb-danger { border-color: #f6cfd2; background: #fff0f0; color: #d13a44; }
+    header .tb-btn.tb-danger:hover { background: #ffe3e4; border-color: #f0b3b8; }
+    header .tb-btn.hidden { display: none !important; }
 
     /* 一级菜单：胶囊分段导航 */
     .anav { position: sticky; top: 58px; z-index: 25; background: rgba(245,247,252,.92);
@@ -776,15 +783,15 @@
         <div class="asub">AI 会议助手 · <b id="hdVersion"></b></div>
       </div>
       <div class="atop-right">
-        <div class="auser">
+        <div class="tb-chip">
           <span class="ava"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0116 0"/></svg></span>
           <span id="hdUser"></span>
         </div>
-        <button class="aback hidden" id="hdLogout" type="button" style="font-family:inherit;cursor:pointer;border:1px solid var(--line);background:#fff">退出登录</button>
-        <a class="aback" href="./">
+        <a class="tb-btn" href="./">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M12 19l-7-7 7-7"/></svg>
           返回应用
         </a>
+        <button class="tb-btn tb-danger hidden" id="hdLogout" type="button">退出登录</button>
       </div>
     </div>
   </header>
