@@ -53,6 +53,7 @@ NAS_ONLY_WRITE_PATHS = frozenset({
     "/api/admin/accounts/unlock",
     "/api/admin/tokens/create",
     "/api/admin/tokens/revoke",
+    "/api/admin/sources",
     "/api/wb/login/start",
     "/api/wb/login/desktop-restart",
     "/api/wb/logout",
@@ -422,6 +423,7 @@ class DispatchMixin:
         "/api/admin/ai-calls/titles": "_admin_ai_call_titles",
         "/api/admin/logs": "_admin_logs",
         "/api/tmeet/status": "_tmeet_status",
+        "/api/sources": "_sources_list",
         "/api/tmeet/login-status": "_tmeet_login_status",
         "/api/tmeet/items": "_tmeet_items",
         "/api/meetings": "_list_meetings",
@@ -443,6 +445,7 @@ class DispatchMixin:
         "/api/admin/accounts/unlock": "_admin_accounts_unlock",  # admin
         "/api/admin/tokens/create": "_admin_tokens_create",       # admin
         "/api/admin/tokens/revoke": "_admin_tokens_revoke",       # admin
+        "/api/admin/sources": "_admin_sources_save",              # admin
         "/api/meetings": "_create_meeting",
         "/api/import/text": "_import_text",
         "/api/import/audio": "_create_meeting",

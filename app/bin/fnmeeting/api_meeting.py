@@ -779,7 +779,12 @@ class MeetingMixin:
             or "未命名会议"
         project = (fields.get("project") or "").strip()
         level = (fields.get("level") or "").strip()
-        source = norm_source(fields.get("source") or "audio")
+        raw_source = (fields.get("source") or "").strip()
+        if not raw_source:
+            # 设备令牌上传未带 source 时，沿用令牌上配置的来源
+            bctx = self._bearer_ctx()
+            raw_source = str((bctx or {}).get("source") or "")
+        source = norm_source(raw_source or "audio")
         origin = (fields.get("origin") or "").strip()[:40]
         duration = fields.get("duration") or "0"
         dur = int(duration) if str(duration).isdigit() else 0

@@ -769,6 +769,53 @@
     .acc-audit-item .ok { color: #0f8a5f; }
     .acc-audit-item .bad { color: #b42b36; }
     .acc-audit-item .tm { color: #9aa1ab; min-width: 118px; }
+    /* 来源配置弹窗（1.23.0） */
+    .src-rows { display: flex; flex-direction: column; gap: 8px; }
+    .src-row { display: flex; align-items: center; gap: 8px; }
+    .src-row .src-prev { flex: 0 0 28px; height: 28px; display: inline-flex; align-items: center;
+      justify-content: center; border: 1px solid var(--border); border-radius: 8px; background: #f7faff;
+      color: #3f5f92; }
+    .src-row input { flex: 1 1 0; min-width: 0; padding: 7px 9px; border: 1px solid var(--border);
+      border-radius: 8px; font-size: 12.5px; font-family: inherit; }
+    .src-row input[readonly] { background: #f4f5f7; color: var(--muted); }
+    .src-row .src-icon-btn { flex: 0 0 136px; display: inline-flex; align-items: center; gap: 6px;
+      padding: 5px 8px; border: 1px solid var(--border); border-radius: 8px; background: #fff;
+      cursor: pointer; font-family: inherit; font-size: 12.5px; color: #2b3a52; }
+    .src-row .src-icon-btn:hover { border-color: #9db8e8; background: #f5f9ff; }
+    .src-row .src-icon-btn .src-prev { flex: none; width: 24px; height: 24px; border: none;
+      background: transparent; }
+    .src-row .src-icon-btn .src-prev svg { margin-right: 0 !important; vertical-align: middle !important; }
+    .src-icon-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .src-row.preset input { background: #f4f5f7; color: var(--muted); }
+    .src-tag { flex: 0 0 auto; font-size: 11.5px; color: #6b7a90; background: #eef2f8;
+      border-radius: 999px; padding: 3px 9px; white-space: nowrap; }
+    /* 图标库弹窗 */
+    .icon-lib-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .icon-tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+    .icon-tab { border: 1px solid var(--border); background: #fff; border-radius: 999px;
+      padding: 5px 12px; font-size: 12.5px; cursor: pointer; color: #41546e; font-family: inherit; }
+    .icon-tab.on { background: #1a73e8; border-color: #1a73e8; color: #fff; }
+    .icon-search { flex: 1 1 160px; min-width: 120px; padding: 7px 10px; border: 1px solid var(--border);
+      border-radius: 8px; font-size: 12.5px; font-family: inherit; }
+    .icon-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(88px, 1fr)); gap: 8px;
+      margin-top: 12px; max-height: 52vh; overflow: auto; padding: 2px; }
+    .icon-cell { display: flex; flex-direction: column; align-items: center; gap: 6px;
+      padding: 10px 4px 8px; border: 1px solid #e6ecf5; border-radius: 10px; background: #fff;
+      cursor: pointer; font-family: inherit; color: #41546e; }
+    .icon-cell:hover { border-color: #9db8e8; background: #f5f9ff; }
+    .icon-cell.on { border-color: #1a73e8; background: #eef5ff; box-shadow: 0 0 0 2px rgba(26,115,232,.12); }
+    .icon-cell-svg { display: inline-flex; align-items: center; justify-content: center;
+      width: 34px; height: 34px; color: #2b4a7a; }
+    .icon-cell-svg svg, .icon-cell-svg img { width: 26px !important; height: 26px !important;
+      margin: 0 !important; vertical-align: middle !important; }
+    .icon-cell-name { font-size: 11.5px; line-height: 1.25; text-align: center; word-break: break-all; }
+    .icon-empty { grid-column: 1 / -1; text-align: center; color: #9aa1ab; padding: 24px 0;
+      font-size: 12.5px; }
+    @media (max-width: 620px) {
+      .src-row { flex-wrap: wrap; }
+      .src-row .src-icon-btn { flex: 1 1 120px; }
+      .src-row input { flex: 1 1 120px; }
+    }
   </style>
 </head>
 <body>
@@ -871,7 +918,8 @@
             <option value="record">本系统</option>
             <option value="tmeet">腾讯会议</option>
             <option value="audio">语音导入</option>
-            <option value="watch">Apple Watch</option>
+            <option value="Apple Watch">Apple Watch</option>
+            <option value="iPhone">iPhone</option>
             <option value="text">文本导入</option>
           </select>
           <select id="fStatus">
@@ -1802,34 +1850,35 @@
         </div>
       </div>
 
-      <!-- 1.20.0 设备令牌：Apple Watch 快捷指令 / 脚本 -->
+      <!-- 1.20.0 设备令牌；1.23.0 支持来源配置与来源下拉 -->
       <div class="card">
         <div class="card-head">
           <div class="cico"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="3"/><path d="M9 6l-.6-3.5h7.2L15 6M9 18l-.6 3.5h7.2L15 18"/><path d="M12 10.5v3"/></svg></div>
-          <div><h2>设备令牌 · Apple Watch 快捷指令</h2>
-            <div class="cdesc">给快捷指令 / 脚本等非浏览器客户端生成 API 令牌：在手表上录完音后经 HTTPS 域名自动上传，走现有转写 → 声纹 → 纪要流程。令牌只显示一次，权限仅限「上传音频」与「读自己的会议」，不能调用任何管理接口。</div></div>
-          <div class="cright"><button class="btn primary" id="tokAdd" style="padding:8px 14px;font-size:12.5px">生成令牌</button></div>
+          <div><h2>设备令牌</h2>
+            <div class="cdesc">给快捷指令 / 脚本等非浏览器客户端生成 API 令牌：上传音频后自动走转写 → 声纹 → 纪要流程。令牌只显示一次，权限仅限「上传音频」与「读自己的会议」。</div></div>
+          <div class="cright" style="display:flex;gap:8px;align-items:center">
+            <button class="btn" id="srcCfgBtn" type="button" style="padding:8px 14px;font-size:12.5px">来源配置</button>
+            <button class="btn primary" id="tokAdd" style="padding:8px 14px;font-size:12.5px">生成令牌</button>
+          </div>
         </div>
         <div id="tokMsg" class="acc-msg hidden"></div>
         <div class="acc-table-wrap">
           <table class="acc-table">
             <thead>
-              <tr><th>名称</th><th>所属账号</th><th>权限</th><th>最近使用</th><th>有效期</th><th>状态</th><th>操作</th></tr>
+              <tr><th>名称</th><th>所属账号</th><th>来源</th><th>权限</th><th>最近使用</th><th>有效期</th><th>状态</th><th>操作</th></tr>
             </thead>
-            <tbody id="tokBody"><tr><td colspan="7" style="color:#8a9099">加载中…</td></tr></tbody>
+            <tbody id="tokBody"><tr><td colspan="8" style="color:#8a9099">加载中…</td></tr></tbody>
           </table>
         </div>
         <div class="ag-help">
-          <b>Apple Watch 快捷指令配置步骤（零签名、不用装 Xcode）：</b>
+          <b>配置步骤：</b>
           <ol>
-            <li>点右上角「生成令牌」，选择归属账号，复制以 <code>fnm_</code> 开头的令牌（只显示一次）；</li>
-            <li>iPhone「快捷指令」新建：<b>录制音频</b> → <b>获取 URL 内容</b>：方法 <code>POST</code>，URL 填 <code>https://你的域名/api/import/audio</code>；请求体选「表单」，加文本字段 <code>source</code> = <code>watch</code>，加文件字段 <code>file</code> = 上一步录制音频；请求头加 <code>Authorization</code> 值为 <code>Bearer fnm_…</code>；</li>
-            <li>在 iPhone 或 Apple Watch 的「快捷指令」App 里运行，或把它放到表盘复杂功能；</li>
-            <li>验收关键：在手表上实际跑一次，回到会议列表看来源标签。来源显示 <b>Apple Watch</b> 且时长正常说明录音来自手表麦克风；若录音时长/内容来自 iPhone，则方案 B 不达标需改原生 App；</li>
-            <li>令牌可随时吊销；账号停用、删除或管理员重置密码后该账号的设备令牌会自动失效。</li>
+            <li>点右上角「生成令牌」，选择归属账号与来源描述，复制以 <code>fnm_</code> 开头的令牌（只显示一次）；</li>
+            <li>快捷指令里用「获取 URL 内容」POST 到 <code>https://你的域名/api/import/audio</code>：表单字段 <code>source</code> = 令牌所选来源值，文件字段 <code>file</code> = 录音，请求头 <code>Authorization</code> = <code>Bearer fnm_…</code>；</li>
+            <li>令牌可随时吊销；账号停用、删除或管理员重置密码后自动失效。来源值、显示名和图标可在「来源配置」里维护，首页与历史记录的来源筛选会同步更新。</li>
           </ol>
           <div class="ag-copy-row">
-            <code id="tokExample">POST https://你的域名/api/import/audio · Header: Authorization: Bearer fnm_… · 表单字段 source=watch, file=音频</code>
+            <code id="tokExample">POST https://你的域名/api/import/audio · Header: Authorization: Bearer fnm_… · 表单字段 source=Apple Watch, file=音频</code>
             <button class="btn" id="tokCopyExample" type="button" style="padding:5px 12px;font-size:12px">复制说明</button>
           </div>
         </div>
@@ -1969,6 +2018,8 @@
       <div class="modal-body">
         <div class="cfg-field"><label>所属账号（上传的会议记到该账号名下）</label>
           <select id="tokFAcc"></select></div>
+        <div class="cfg-field" style="margin-top:10px"><label>来源描述（上传后的会议来源）</label>
+          <select id="tokFSource"></select></div>
         <div class="cfg-field" style="margin-top:10px"><label>设备名称（便于识别）</label>
           <input id="tokFName" type="text" maxlength="64" placeholder="例如：Apple Watch 快捷指令" value="Apple Watch 快捷指令"></div>
         <div class="cfg-field" style="margin-top:10px"><label>有效期</label>
@@ -1983,6 +2034,47 @@
         <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px">
           <button class="btn" id="tokModalCancel">取消</button>
           <button class="btn primary" id="tokModalSave">生成</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 来源配置弹窗（1.23.0） -->
+  <div class="modal hidden" id="srcModal">
+    <div class="modal-box" style="width:min(820px,100%)">
+      <div class="modal-head">
+        <h3>来源配置</h3>
+        <button class="btn" id="srcModalClose">关闭</button>
+      </div>
+      <div class="modal-body">
+        <div class="note" style="margin:0 0 12px">系统预设的 6 个来源固定不可修改或删除；可新增自定义来源，点击图标按钮从图标库选择图标。保存后首页历史会议、历史记录筛选下拉框与来源列同步生效。</div>
+        <div class="src-rows" id="srcRows"></div>
+        <div class="acc-msg err hidden" id="srcErr" style="margin-top:10px"></div>
+        <div style="display:flex;align-items:center;gap:8px;margin-top:12px">
+          <button class="btn" id="srcAddRow" type="button">新增来源</button>
+          <span style="flex:1"></span>
+          <button class="btn" id="srcModalCancel" type="button">取消</button>
+          <button class="btn primary" id="srcSave" type="button">保存</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 图标库弹窗（1.23.0） -->
+  <div class="modal hidden" id="iconModal">
+    <div class="modal-box" style="width:min(780px,100%)">
+      <div class="modal-head">
+        <h3>选择图标</h3>
+        <button class="btn" id="iconModalClose" type="button">关闭</button>
+      </div>
+      <div class="modal-body">
+        <div class="icon-lib-head">
+          <div class="icon-tabs" id="iconTabs"></div>
+          <input class="icon-search" id="iconSearch" placeholder="搜索图标名称，如 手表 / 电脑" autocomplete="off">
+        </div>
+        <div class="icon-grid" id="iconGrid"></div>
+        <div style="display:flex;justify-content:flex-end;margin-top:12px">
+          <button class="btn" id="iconModalCancel" type="button">取消</button>
         </div>
       </div>
     </div>

@@ -295,6 +295,25 @@ def init_db() -> None:
         """)
         conn.execute("CREATE INDEX IF NOT EXISTS idx_api_tokens_acct"
                      " ON api_tokens(account_id)")
+        # 1.23.0：设备令牌增加来源字段（来源字典由后台维护，默认 Apple Watch / iPhone）
+        tok_cols = {r[1] for r in conn.execute("PRAGMA table_info(api_tokens)")}
+        if "source" not in tok_cols:
+            conn.execute("ALTER TABLE api_tokens ADD COLUMN source TEXT NOT NULL DEFAULT ''")
+        # 来源值统一：旧版 watch / iphone 归一为 Apple Watch / iPhone
+        try:
+            conn.execute("UPDATE meetings SET source='Apple Watch'"
+                         " WHERE lower(source)='watch'")
+            conn.execute("UPDATE meetings SET source='iPhone'"
+                         " WHERE lower(source)='iphone'")
+            for tid, nm in conn.execute(
+                    "SELECT id, name FROM api_tokens WHERE source=''").fetchall():
+                low = str(nm or "").lower()
+                if "apple watch" in low or "watch" in low:
+                    conn.execute("UPDATE api_tokens SET source='Apple Watch' WHERE id=?", (tid,))
+                elif "iphone" in low:
+                    conn.execute("UPDATE api_tokens SET source='iPhone' WHERE id=?", (tid,))
+        except Exception:  # noqa: BLE001
+            pass
         # 1.20.1：旧版 multipart 解析把中文文件名按 latin-1 解码，导致手表/中文名
         # 上传的会议标题乱码（如「å½•éŸ³ 2026-…」）；启动时自愈修正一次
         try:

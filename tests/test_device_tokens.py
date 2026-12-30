@@ -54,10 +54,12 @@ def _multipart(fields: dict, filename: str = "watch.m4a",
 
 
 def create_token(srv, account_id: int, name: str = "手表快捷指令",
-                 scopes=None, expires_days: int = 0) -> tuple[str, dict]:
+                 scopes=None, expires_days: int = 0, source: str = "") -> tuple[str, dict]:
     body: dict = {"account_id": account_id, "name": name, "expires_days": expires_days}
     if scopes is not None:
         body["scopes"] = scopes
+    if source:
+        body["source"] = source
     code, d, _ = srv.post("/api/admin/tokens/create", ADMIN, body, via="socket")
     assert code == 200, (code, d)
     return d["token"], d["info"]
@@ -183,7 +185,7 @@ class DeviceTokenApiTests(unittest.TestCase):
         # 用同一个 Bearer 读状态与列表
         code, m, _, _ = self._req("GET", self.ext_port, f"/api/meetings/{mid}", bearer(tok))
         self.assertEqual(code, 200, m)
-        self.assertEqual(m.get("source"), "watch")
+        self.assertEqual(m.get("source"), "Apple Watch")
         self.assertEqual(m.get("source_label"), "Apple Watch")
         self.assertEqual(m.get("owner_uid"), "1002")
         code, items, _, _ = self._req("GET", self.ext_port, "/api/meetings", bearer(tok))

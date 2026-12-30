@@ -498,6 +498,7 @@ class ExternalSecurityTests(unittest.TestCase):
                 ("/api/admin/accounts/unlock", {"id": self.worker["id"]}),
                 ("/api/admin/tokens/create", {"account_id": self.worker["id"], "name": "x"}),
                 ("/api/admin/tokens/revoke", {"id": 1}),
+                ("/api/admin/sources", {"items": []}),
                 ("/api/admin/auth-gateway", {"enabled": False, "port": self.ext_port}),
                 ("/api/config", {"RT_ENABLED": "0"}),
                 ("/api/wb/login/start", {}),
@@ -515,7 +516,7 @@ class ExternalSecurityTests(unittest.TestCase):
         self.assertEqual(next(x for x in data2["items"] if x["username"] == "worker")["enabled"], 1)
         # 只读视图仍可读取：配置 / 令牌 / 外部入口设置
         for path in ("/api/config", "/api/admin/tokens", "/api/admin/auth-gateway",
-                     "/api/admin/accounts/sessions"):
+                     "/api/admin/accounts/sessions", "/api/sources"):
             code, d, _, _ = c.req("GET", path)
             self.assertEqual(code, 200, (path, d))
         # 通过飞牛 NAS 入口（gateway）管理员仍可管理账号：创建（留空密码自动生成）

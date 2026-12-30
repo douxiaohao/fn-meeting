@@ -945,7 +945,7 @@ def normalize_device_scopes(scopes) -> list[str]:
 
 def create_device_token(account_id: int, name: str = "", scopes=None,
                         expires_days: int = 0, actor: str = "", ip: str = "",
-                        ua: str = "") -> dict:
+                        ua: str = "", source: str = "") -> dict:
     """为账号生成设备令牌；返回含明文令牌的字典（仅此一次返回明文）。"""
     aid = int(account_id)
     acc = get_account(aid)
@@ -955,6 +955,13 @@ def create_device_token(account_id: int, name: str = "", scopes=None,
         raise AuthError("账号已停用，无法生成设备令牌", 400, "account_disabled")
     sc = normalize_device_scopes(scopes)
     nm = str(name or "").strip()[:64] or DEVICE_TOKEN_DEFAULT_NAME
+    src = str(source or "").strip()
+    if src:
+        from . import sources as sources_mod
+        found = sources_mod.find_source(src)
+        if not found:
+            raise AuthError("来源不在来源字典中，请先在「来源配置」里添加", 400, "bad_source")
+        src = found["value"]
     try:
         days = int(expires_days or 0)
     except (TypeError, ValueError) as e:
@@ -968,17 +975,17 @@ def create_device_token(account_id: int, name: str = "", scopes=None,
     with db_connect() as conn:
         cur = conn.execute(
             "INSERT INTO api_tokens"
-            " (account_id, name, token_hash, token_prefix, scopes, created_at,"
+            " (account_id, name, token_hash, token_prefix, scopes, source, created_at,"
             "  last_used_at, last_used_ip, expires_at, revoked, created_by)"
-            " VALUES (?,?,?,?,?,?,0,'',?,0,?)",
-            (aid, nm, th, token[:12], ",".join(sc), now, expires_at,
+            " VALUES (?,?,?,?,?,?,?,0,'',?,0,?)",
+            (aid, nm, th, token[:12], ",".join(sc), src, now, expires_at,
              str(actor or "")[:64]))
         tid = int(cur.lastrowid)
     audit("token_create", True, aid, acc["username"], ip, ua,
-          f"id={tid} name={nm} scopes={','.join(sc)} days={days}")
+          f"id={tid} name={nm} scopes={','.join(sc)} source={src} days={days}")
     meta = {
         "id": tid, "account_id": aid, "account_name": acc["username"],
-        "name": nm, "token_prefix": token[:12], "scopes": sc,
+        "name": nm, "token_prefix": token[:12], "scopes": sc, "source": src,
         "created_at": now, "last_used_at": 0, "expires_at": expires_at,
         "revoked": False,
     }
@@ -996,7 +1003,7 @@ def resolve_device_token(token: str, touch: bool = True, now: int | None = None,
     try:
         with db_connect() as conn:
             row = conn.execute(
-                "SELECT t.id, t.account_id, t.name, t.scopes, t.last_used_at,"
+                "SELECT t.id, t.account_id, t.name, t.scopes, t.source, t.last_used_at,"
                 " t.expires_at, t.revoked, a.username, a.display_name, a.is_admin,"
                 " a.linked_uid, a.enabled, a.must_change_password"
                 " FROM api_tokens t JOIN auth_accounts a ON a.id=t.account_id"
@@ -1031,6 +1038,7 @@ def resolve_device_token(token: str, touch: bool = True, now: int | None = None,
                 "token_id": int(row["id"]),
                 "name": row["name"] or DEVICE_TOKEN_DEFAULT_NAME,
                 "scopes": scopes,
+                "source": row["source"] or "",
                 "expires_at": int(row["expires_at"] or 0),
                 "account": account,
             }
@@ -1042,7 +1050,7 @@ def resolve_device_token(token: str, touch: bool = True, now: int | None = None,
 def list_device_tokens(account_id: int | None = None) -> list[dict]:
     now = int(time.time())
     sql = ("SELECT t.id, t.account_id, a.username AS account_name, a.display_name,"
-           " t.name, t.token_prefix, t.scopes, t.created_at, t.last_used_at,"
+           " t.name, t.token_prefix, t.scopes, t.source, t.created_at, t.last_used_at,"
            " t.last_used_ip, t.expires_at, t.revoked"
            " FROM api_tokens t LEFT JOIN auth_accounts a ON a.id=t.account_id")
     args: list = []
@@ -1062,6 +1070,13 @@ def list_device_tokens(account_id: int | None = None) -> list[dict]:
         d["revoked"] = bool(d.get("revoked"))
         d["expired"] = bool(d.get("expires_at") and int(d["expires_at"]) <= now)
         d["active"] = (not d["revoked"]) and (not d["expired"])
+        try:
+            from . import sources as sources_mod
+            d["source_label"] = sources_mod.source_label(d.get("source")) if d.get("source") else ""
+            d["source_icon"] = sources_mod.source_icon(d.get("source")) if d.get("source") else ""
+        except Exception:  # noqa: BLE001
+            d["source_label"] = d.get("source") or ""
+            d["source_icon"] = ""
         out.append(d)
     return out
 

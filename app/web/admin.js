@@ -171,27 +171,141 @@ function levelBadge(level) {
   return `<span class="badge" style="color:${color};background:#f5f7fa">${esc(level)}</span>`;
 }
 
-const SRC = { record: '本系统', tmeet: '腾讯会议', audio: '语音导入', text: '文本导入', watch: 'Apple Watch' };
+const SRC_DEFAULT = { record: '本系统', tmeet: '腾讯会议', audio: '语音导入', text: '文本导入', 'Apple Watch': 'Apple Watch', iPhone: 'iPhone' };
+let SRC = Object.assign({}, SRC_DEFAULT);
 
 const TM_LOGO = 'data:image/png;base64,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';
 const SVG_ATTR = 'viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" '
   + 'stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" '
   + 'style="vertical-align:-2px;margin-right:4px"';
+const SVG24_ATTR = 'viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" '
+  + 'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" '
+  + 'style="vertical-align:-2px;margin-right:4px"';
 
-const SRC_ICON = {
-  tmeet: `<img src="${TM_LOGO}" width="12" height="12" alt="" style="vertical-align:-2px;margin-right:4px">`,
-  record: `<svg ${SVG_ATTR}><rect x="6.2" y="2.6" width="3.6" height="5.8" rx="1.8"/>`
+const ICON_SVGS = {
+  mic: `<svg ${SVG_ATTR}><rect x="6.2" y="2.6" width="3.6" height="5.8" rx="1.8"/>`
     + '<path d="M4.4 7.6a3.6 3.6 0 0 0 7.2 0M8 11.2v2"/></svg>',
-  audio: `<svg ${SVG_ATTR}><path d="M3.4 8h.02M5.4 5.4v5.2M8 3.2v9.6M10.6 5.4v5.2M12.6 8h.02"/></svg>`,
-  text: `<svg ${SVG_ATTR}><rect x="3.2" y="2.4" width="9.6" height="11.2" rx="1.4"/>`
+  tmeet: `<img src="${TM_LOGO}" width="12" height="12" alt="" style="vertical-align:-2px;margin-right:4px">`,
+  wave: `<svg ${SVG_ATTR}><path d="M3.4 8h.02M5.4 5.4v5.2M8 3.2v9.6M10.6 5.4v5.2M12.6 8h.02"/></svg>`,
+  doc: `<svg ${SVG_ATTR}><rect x="3.2" y="2.4" width="9.6" height="11.2" rx="1.4"/>`
     + '<path d="M5.6 5.8h4.8M5.6 8h4.8M5.6 10.2h2.8"/></svg>',
+  watch: `<svg ${SVG_ATTR}><rect x="4.4" y="4.4" width="7.2" height="7.2" rx="2"/>`
+    + '<path d="M6.2 4.4 6 2.2h4l-.2 2.2M6.2 11.6 6 13.8h4l-.2-2.2"/></svg>',
+  phone: `<svg ${SVG_ATTR}><rect x="4.6" y="1.8" width="6.8" height="12.4" rx="1.6"/>`
+    + '<path d="M7 12.6h2"/></svg>',
+  shortcut: `<svg ${SVG_ATTR}><rect x="2.4" y="2.4" width="4.8" height="4.8" rx="1.2"/>`
+    + '<rect x="8.8" y="8.8" width="4.8" height="4.8" rx="1.2"/>'
+    + '<path d="M7.2 4.8h3.4a1.8 1.8 0 0 1 1.8 1.8v2.2"/></svg>',
+  desktop: `<svg ${SVG_ATTR}><rect x="2.2" y="2.8" width="11.6" height="7.6" rx="1.4"/>`
+    + '<path d="M5.8 13.2h4.4M8 10.4v2.8"/></svg>',
+  robot: `<svg ${SVG_ATTR}><rect x="3.2" y="5" width="9.6" height="7.4" rx="1.8"/>`
+    + '<path d="M8 2.6V5M5.6 8.4h.02M10.4 8.4h.02M6 11h4"/></svg>',
+  cloud: `<svg ${SVG_ATTR}><path d="M4.6 12.2a2.8 2.8 0 0 1-.3-5.6 4 4 0 0 1 7.7-1'
+    + 'a2.9 2.9 0 0 1 .4 5.7z"/></svg>`,
+  note: `<svg ${SVG_ATTR}><path d="M4 2.6h5.6l2.4 2.4v8.4H4z"/><path d="M9.6 2.6V5H12M6 8h4M6 10.2h3"/></svg>`,
+  link: `<svg ${SVG_ATTR}><path d="M6.8 9.2a2.6 2.6 0 0 0 3.7 0l2-2a2.6 2.6 0 0 0-3.7-3.7l-.9.9"/>`
+    + '<path d="M9.2 6.8a2.6 2.6 0 0 0-3.7 0l-2 2a2.6 2.6 0 0 0 3.7 3.7l.9-.9"/></svg>',
+  star: `<svg ${SVG_ATTR}><path d="M8 2.2l1.8 3.6 4 .6-2.9 2.8.7 4L8 11.3 4.4 13.2l.7-4L2.2 6.4l4-.6z"/></svg>`,
+  user: `<svg ${SVG_ATTR}><circle cx="8" cy="5.6" r="2.6"/><path d="M3.4 13.4a4.6 4.6 0 0 1 9.2 0"/></svg>`,
+  laptop: `<svg ${SVG24_ATTR}><path d="M20 16V7a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9m16 0H4m16 0 1.28 2.55a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45L4 16" /></svg>`,
+  tablet: `<svg ${SVG24_ATTR}><rect width="16" height="20" x="4" y="2" rx="2" ry="2" /><line x1="12" x2="12.01" y1="18" y2="18" /></svg>`,
+  headset: `<svg ${SVG24_ATTR}><path d="M3 11h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-5Zm0 0a9 9 0 1 1 18 0m0 0v5a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3Z" /><path d="M21 16v2a4 4 0 0 1-4 4h-5" /></svg>`,
+  headphones: `<svg ${SVG24_ATTR}><path d="M3 14h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a9 9 0 0 1 18 0v7a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3" /></svg>`,
+  mic_vocal: `<svg ${SVG24_ATTR}><path d="m11 7.601-5.994 8.19a1 1 0 0 0 .1 1.298l.817.818a1 1 0 0 0 1.314.087L15.09 12" /><path d="M16.5 21.174C15.5 20.5 14.372 20 13 20c-2.058 0-3.928 2.356-6 2-2.072-.356-2.775-3.369-1.5-4.5" /><circle cx="16" cy="7" r="5" /></svg>`,
+  audio_waveform: `<svg ${SVG24_ATTR}><path d="M2 13a2 2 0 0 0 2-2V7a2 2 0 0 1 4 0v13a2 2 0 0 0 4 0V4a2 2 0 0 1 4 0v13a2 2 0 0 0 4 0v-4a2 2 0 0 1 2-2" /></svg>`,
+  cassette: `<svg ${SVG24_ATTR}><rect width="20" height="16" x="2" y="4" rx="2" /><circle cx="8" cy="10" r="2" /><path d="M8 12h8" /><circle cx="16" cy="10" r="2" /><path d="m6 20 .7-2.9A1.4 1.4 0 0 1 8.1 16h7.8a1.4 1.4 0 0 1 1.4 1l.7 3" /></svg>`,
+  voicemail: `<svg ${SVG24_ATTR}><circle cx="6" cy="12" r="4" /><circle cx="18" cy="12" r="4" /><line x1="6" x2="18" y1="16" y2="16" /></svg>`,
+  video: `<svg ${SVG24_ATTR}><path d="m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5" /><rect x="2" y="6" width="14" height="12" rx="2" /></svg>`,
+  camera: `<svg ${SVG24_ATTR}><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z" /><circle cx="12" cy="13" r="3" /></svg>`,
+  webcam: `<svg ${SVG24_ATTR}><circle cx="12" cy="10" r="8" /><circle cx="12" cy="10" r="3" /><path d="M7 22h10" /><path d="M12 22v-4" /></svg>`,
+  speaker: `<svg ${SVG24_ATTR}><rect width="16" height="20" x="4" y="2" rx="2" /><path d="M12 6h.01" /><circle cx="12" cy="14" r="4" /><path d="M12 14h.01" /></svg>`,
+  tv: `<svg ${SVG24_ATTR}><rect width="20" height="15" x="2" y="7" rx="2" ry="2" /><polyline points="17 2 12 7 7 2" /></svg>`,
+  radio: `<svg ${SVG24_ATTR}><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9" /><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5" /><circle cx="12" cy="12" r="2" /><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5" /><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19" /></svg>`,
+  radio_tower: `<svg ${SVG24_ATTR}><path d="M4.9 16.1C1 12.2 1 5.8 4.9 1.9" /><path d="M7.8 4.7a6.14 6.14 0 0 0-.8 7.5" /><circle cx="12" cy="9" r="2" /><path d="M16.2 4.8c2 2 2.26 5.11.8 7.47" /><path d="M19.1 1.9a9.96 9.96 0 0 1 0 14.1" /><path d="M9.5 18h5" /><path d="m8 22 4-11 4 11" /></svg>`,
+  podcast: `<svg ${SVG24_ATTR}><path d="M16.85 18.58a9 9 0 1 0-9.7 0" /><path d="M8 14a5 5 0 1 1 8 0" /><circle cx="12" cy="11" r="1" /><path d="M13 17a1 1 0 1 0-2 0l.5 4.5a.5.5 0 1 0 1 0Z" /></svg>`,
+  disc: `<svg ${SVG24_ATTR}><circle cx="12" cy="12" r="10" /><path d="M6 12c0-1.7.7-3.2 1.8-4.2" /><circle cx="12" cy="12" r="2" /><path d="M18 12c0 1.7-.7 3.2-1.8 4.2" /></svg>`,
+  smartphone: `<svg ${SVG24_ATTR}><rect width="14" height="20" x="5" y="2" rx="2" ry="2" /><path d="M12 18h.01" /></svg>`,
+  dual_phone: `<svg ${SVG24_ATTR}><rect width="10" height="14" x="3" y="8" rx="2" /><path d="M5 4a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2h-2.4" /><path d="M8 18h.01" /></svg>`,
+  monitor: `<svg ${SVG24_ATTR}><rect width="20" height="14" x="2" y="3" rx="2" /><line x1="8" x2="16" y1="21" y2="21" /><line x1="12" x2="12" y1="17" y2="21" /></svg>`,
+  printer: `<svg ${SVG24_ATTR}><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" /><path d="M6 9V3a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v6" /><rect x="6" y="14" width="12" height="8" rx="1" /></svg>`,
+  projector: `<svg ${SVG24_ATTR}><path d="M5 7 3 5" /><path d="M9 6V3" /><path d="m13 7 2-2" /><circle cx="9" cy="13" r="3" /><path d="M11.83 12H20a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2h2.17" /><path d="M16 16h2" /></svg>`,
+  presentation: `<svg ${SVG24_ATTR}><path d="M2 3h20" /><path d="M21 3v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V3" /><path d="m7 21 5-5 5 5" /></svg>`,
+  server: `<svg ${SVG24_ATTR}><rect width="20" height="8" x="2" y="2" rx="2" ry="2" /><rect width="20" height="8" x="2" y="14" rx="2" ry="2" /><line x1="6" x2="6.01" y1="6" y2="6" /><line x1="6" x2="6.01" y1="18" y2="18" /></svg>`,
+  hard_drive: `<svg ${SVG24_ATTR}><line x1="22" x2="2" y1="12" y2="12" /><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" /><line x1="6" x2="6.01" y1="16" y2="16" /><line x1="10" x2="10.01" y1="16" y2="16" /></svg>`,
+  usb: `<svg ${SVG24_ATTR}><circle cx="10" cy="7" r="1" /><circle cx="4" cy="20" r="1" /><path d="M4.7 19.3 19 5" /><path d="m21 3-3 1 2 2Z" /><path d="M9.26 7.68 5 12l2 5" /><path d="m10 14 5 2 3.5-3.5" /><path d="m18 12 1-1 1 1-1 1Z" /></svg>`,
+  bluetooth: `<svg ${SVG24_ATTR}><path d="m7 7 10 10-5 5V2l5 5L7 17" /></svg>`,
+  wifi: `<svg ${SVG24_ATTR}><path d="M12 20h.01" /><path d="M2 8.82a15 15 0 0 1 20 0" /><path d="M5 12.859a10 10 0 0 1 14 0" /><path d="M8.5 16.429a5 5 0 0 1 7 0" /></svg>`,
+  router: `<svg ${SVG24_ATTR}><rect width="20" height="8" x="2" y="14" rx="2" /><path d="M6.01 18H6" /><path d="M10.01 18H10" /><path d="M15 10v4" /><path d="M17.84 7.17a4 4 0 0 0-5.66 0" /><path d="M20.66 4.34a8 8 0 0 0-11.31 0" /></svg>`,
+  antenna: `<svg ${SVG24_ATTR}><path d="M2 12 7 2" /><path d="m7 12 5-10" /><path d="m12 12 5-10" /><path d="m17 12 5-10" /><path d="M4.5 7h15" /><path d="M12 16v6" /></svg>`,
+  cast: `<svg ${SVG24_ATTR}><path d="M2 8V6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6" /><path d="M2 12a9 9 0 0 1 8 8" /><path d="M2 16a5 5 0 0 1 4 4" /><line x1="2" x2="2.01" y1="20" y2="20" /></svg>`,
+  airplay: `<svg ${SVG24_ATTR}><path d="M5 17H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-1" /><path d="m12 15 5 6H7Z" /></svg>`,
+  screenshare: `<svg ${SVG24_ATTR}><path d="M13 3H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-3" /><path d="M8 21h8" /><path d="M12 17v4" /><path d="m17 8 5-5" /><path d="M17 3h5v5" /></svg>`,
+  gamepad: `<svg ${SVG24_ATTR}><line x1="6" x2="10" y1="11" y2="11" /><line x1="8" x2="8" y1="9" y2="13" /><line x1="15" x2="15.01" y1="12" y2="12" /><line x1="18" x2="18.01" y1="10" y2="10" /><path d="M17.32 5H6.68a4 4 0 0 0-3.978 3.59c-.006.052-.01.101-.017.152C2.604 9.416 2 14.456 2 16a3 3 0 0 0 3 3c1 0 1.5-.5 2-1l1.414-1.414A2 2 0 0 1 9.828 16h4.344a2 2 0 0 1 1.414.586L17 18c.5.5 1 1 2 1a3 3 0 0 0 3-3c0-1.545-.604-6.584-.685-7.258-.007-.05-.011-.1-.017-.151A4 4 0 0 0 17.32 5z" /></svg>`,
+  keyboard: `<svg ${SVG24_ATTR}><path d="M10 8h.01" /><path d="M12 12h.01" /><path d="M14 8h.01" /><path d="M16 12h.01" /><path d="M18 8h.01" /><path d="M6 8h.01" /><path d="M7 16h10" /><path d="M8 12h.01" /><rect width="20" height="16" x="2" y="4" rx="2" /></svg>`,
+  mouse: `<svg ${SVG24_ATTR}><rect x="5" y="2" width="14" height="20" rx="7" /><path d="M12 6v4" /></svg>`,
 };
+
+let SRC_ICON = {
+  record: ICON_SVGS.mic, tmeet: ICON_SVGS.tmeet, audio: ICON_SVGS.wave,
+  text: ICON_SVGS.doc, 'Apple Watch': ICON_SVGS.watch, iPhone: ICON_SVGS.phone,
+  watch: ICON_SVGS.watch, iphone: ICON_SVGS.phone,
+};
+let SOURCE_ITEMS = [];
+let SOURCE_ICONS = [];
+
+function iconSvg(key) {
+  return ICON_SVGS[key] || ICON_SVGS.link;
+}
+
+function populateSourceFilter() {
+  const sel = $('fSource');
+  if (!sel) return;
+  const cur = sel.value;
+  const list = SOURCE_ITEMS.length
+    ? SOURCE_ITEMS
+    : Object.keys(SRC_DEFAULT).map((v) => ({ value: v, label: SRC_DEFAULT[v] }));
+  let html = '<option value="">全部来源</option>';
+  list.forEach((it) => {
+    if (!it || !it.value) return;
+    html += `<option value="${esc(it.value)}">${esc(it.label || it.value)}</option>`;
+  });
+  sel.innerHTML = html;
+  if (cur && Array.from(sel.options).some((o) => o.value === cur)) sel.value = cur;
+}
+
+function applySourceDict(items, icons) {
+  if (Array.isArray(icons) && icons.length) SOURCE_ICONS = icons;
+  if (!Array.isArray(items) || !items.length) { populateSourceFilter(); return; }
+  SOURCE_ITEMS = items;
+  const labels = {};
+  const ics = {};
+  items.forEach((it) => {
+    if (!it || !it.value) return;
+    labels[it.value] = it.label || it.value;
+    ics[it.value] = iconSvg(it.icon);
+  });
+  SRC = labels;
+  SRC_ICON = ics;
+  if (SRC['Apple Watch']) { SRC.watch = SRC['Apple Watch']; SRC_ICON.watch = SRC_ICON['Apple Watch']; }
+  if (SRC.iPhone) { SRC.iphone = SRC.iPhone; SRC_ICON.iphone = SRC_ICON.iPhone; }
+  populateSourceFilter();
+  if ($('rows')) loadList();
+}
+
+async function loadSourceDict() {
+  try {
+    const d = await api('api/sources');
+    applySourceDict(d && d.items, d && d.icons);
+  } catch (e) {
+    populateSourceFilter();
+  }
+}
 
 function srcBadge(m) {
   const s = (m && (m.source || 'record')) || 'record';
   const label = (m && m.source_label) || SRC[s] || s;
   const tip = m && m.source_ref ? ` title="来源：${esc(m.source_ref)}"` : '';
-  return `<span class="badge src" style="background:#eef2f8;color:#41546e"${tip}>${SRC_ICON[s] || ''}${esc(label)}</span>`;
+  return `<span class="badge src" style="background:#eef2f8;color:#41546e"${tip}>${SRC_ICON[s] || ICON_SVGS.link}${esc(label)}</span>`;
 }
 
 function currentQuery() {
@@ -399,6 +513,10 @@ document.addEventListener('keydown', (ev) => {
     tr.classList.add('hidden');
     return;
   }
+  const im = $('iconModal');
+  if (im && !im.classList.contains('hidden')) { closeIconPicker(); return; }
+  const sm = $('srcModal');
+  if (sm && !sm.classList.contains('hidden')) { closeSourceModal(); return; }
   $('modal').classList.add('hidden');
 });
 
@@ -2662,16 +2780,18 @@ function accCountsText(c) {
 async function loadAccounts() {
   if (!st.admin) return;
   try {
-    const [gw, acc, nas, tok] = await Promise.all([
+    const [gw, acc, nas, tok, src] = await Promise.all([
       api('api/admin/auth-gateway'),
       api('api/admin/accounts'),
       api('api/admin/accounts/nas-users'),
       api('api/admin/tokens'),
+      api('api/sources'),
     ]);
     accSt.gateway = gw;
     accSt.items = (acc && acc.items) || [];
     accSt.nasUsers = (nas && nas.items) || [];
     accSt.tokens = (tok && tok.items) || [];
+    if (src) applySourceDict(src.items, src.icons);
     setAccMsg('accMsg', '');
     renderGateway();
     renderAccounts();
@@ -2798,13 +2918,28 @@ function renderAccounts() {
 
 const TOK_SCOPE_LABEL = { upload: '上传音频', read: '读取会议' };
 
+function tokSourceLabel(v) {
+  if (!v) return '—';
+  const it = (SOURCE_ITEMS || []).find((x) => x.value === v);
+  return it ? (it.label || it.value) : (SRC[v] || v);
+}
+
+function updateTokExample() {
+  const el = $('tokExample');
+  if (!el) return;
+  const sv = ($('tokFSource') && $('tokFSource').value)
+    || (SOURCE_ITEMS[0] && SOURCE_ITEMS[0].value) || 'record';
+  el.textContent = 'POST https://你的域名/api/import/audio · Header: Authorization: Bearer fnm_…'
+    + ' · 表单字段 source=' + sv + ', file=音频';
+}
+
 function renderTokens() {
   const body = $('tokBody');
   if (!body) return;
   const items = accSt.tokens || [];
   if (!items.length) {
-    body.innerHTML = '<tr><td colspan="7" style="color:#8a9099">还没有设备令牌。点击右上角「生成令牌」，'
-      + '按下方步骤配置 Apple Watch 快捷指令即可在手表上录音并自动上传。</td></tr>';
+    body.innerHTML = '<tr><td colspan="8" style="color:#8a9099">还没有设备令牌。点击右上角「生成令牌」，'
+      + '选择来源描述后即可为快捷指令 / 脚本生成上传令牌。</td></tr>';
     return;
   }
   body.innerHTML = items.map((t) => {
@@ -2819,9 +2954,13 @@ function renderTokens() {
     const ops = st.canEdit && t.active
       ? `<button type="button" class="btn-xs danger" data-act="tok-revoke" data-id="${t.id}">吊销</button>`
       : '';
+    const src = t.source
+      ? `${SRC_ICON[t.source] || iconSvg(t.source_icon || 'link')}${esc(t.source_label || tokSourceLabel(t.source))}`
+      : '<span style="color:#9aa1ab">未指定</span>';
     return `<tr>
       <td><b>${esc(t.name || '')}</b><div class="acc-sub">${esc(t.token_prefix || '')}…（仅存哈希）</div></td>
       <td>${esc(t.account_name || '')}</td>
+      <td>${src}</td>
       <td>${esc(scopes)}</td>
       <td>${last}</td>
       <td>${exp}<div class="acc-sub">创建：${esc(fmtTime(t.created_at))}</div></td>
@@ -2829,6 +2968,16 @@ function renderTokens() {
       <td><div class="acc-ops">${ops}</div></td>
     </tr>`;
   }).join('');
+}
+
+function syncTokNameFromSource() {
+  const sel = $('tokFSource');
+  const nameEl = $('tokFName');
+  if (!sel || !nameEl) return;
+  if (nameEl.dataset.auto === '1' || !nameEl.value.trim()) {
+    nameEl.value = tokSourceLabel(sel.value) + ' 快捷指令';
+  }
+  updateTokExample();
 }
 
 function openTokModal() {
@@ -2840,7 +2989,15 @@ function openTokModal() {
     return;
   }
   sel.innerHTML = enabled.map((a) => `<option value="${a.id}">${esc(a.username)}（${esc(a.display_name || a.username)}）</option>`).join('');
-  $('tokFName').value = 'Apple Watch 快捷指令';
+  const srcSel = $('tokFSource');
+  const list = (SOURCE_ITEMS && SOURCE_ITEMS.length)
+    ? SOURCE_ITEMS
+    : Object.keys(SRC_DEFAULT).map((v) => ({ value: v, label: SRC_DEFAULT[v] }));
+  srcSel.innerHTML = list.map((it) => `<option value="${esc(it.value)}">${esc(it.label || it.value)}</option>`).join('');
+  const prefer = list.find((it) => it.value === 'Apple Watch') || list[0];
+  if (prefer) srcSel.value = prefer.value;
+  $('tokFName').dataset.auto = '1';
+  syncTokNameFromSource();
   $('tokFExp').value = '0';
   $('tokModalErr').classList.add('hidden');
   $('tokModal').classList.remove('hidden');
@@ -2854,9 +3011,11 @@ async function tokSave() {
   if (!st.canEdit) return;
   const errEl = $('tokModalErr');
   errEl.classList.add('hidden');
+  const srcVal = $('tokFSource').value || '';
   const payload = {
     account_id: Number($('tokFAcc').value || 0),
-    name: $('tokFName').value.trim() || 'Apple Watch 快捷指令',
+    name: $('tokFName').value.trim() || (tokSourceLabel(srcVal) + ' 快捷指令'),
+    source: srcVal,
     expires_days: Number($('tokFExp').value || 0),
   };
   const btn = $('tokModalSave');
@@ -2895,6 +3054,166 @@ async function revokeToken(id) {
     await loadAccounts();
   } catch (e) {
     toast('操作失败：' + e.message);
+  }
+}
+
+/* ---------- 来源配置弹窗（1.23.0）：系统预设固定，自定义来源可维护来源值/显示名与图标 ---------- */
+
+const SRC_PRESET = ['record', 'tmeet', 'audio', 'text', 'Apple Watch', 'iPhone'];
+let srcDraft = [];
+let iconPickIdx = -1;
+let iconPickGroup = '全部';
+let iconPickQuery = '';
+
+function isPresetSource(value) {
+  return SRC_PRESET.indexOf(value) >= 0;
+}
+
+function sourceIconList() {
+  if (SOURCE_ICONS && SOURCE_ICONS.length) return SOURCE_ICONS;
+  return Object.keys(ICON_SVGS).map((k) => ({ key: k, name: k, group: '常用' }));
+}
+
+function iconMeta(key) {
+  const hit = sourceIconList().find((x) => x.key === key);
+  return hit || { key: key, name: key, group: '常用' };
+}
+
+function renderSourceRows() {
+  const box = $('srcRows');
+  if (!box) return;
+  box.innerHTML = srcDraft.map((it, idx) => {
+    const preset = isPresetSource(it.value);
+    const icon = it.icon || 'link';
+    const iconCell = preset
+      ? `<span class="src-prev" title="系统预设来源，显示名与图标不可修改">${iconSvg(icon)}</span>`
+      : `<button type="button" class="src-icon-btn" data-src-icon="${idx}" title="点击打开图标库选择图标">`
+        + `<span class="src-prev">${iconSvg(icon)}</span>`
+        + `<span class="src-icon-name">${esc(iconMeta(icon).name || icon)}</span></button>`;
+    const ops = preset
+      ? '<span class="src-tag" title="系统预设来源不可修改、不可删除">预设</span>'
+      : `<button type="button" class="btn-xs danger" data-src-del="${idx}">删除</button>`;
+    return `
+    <div class="src-row${preset ? ' preset' : ''}" data-idx="${idx}">
+      <input type="hidden" data-f="icon" value="${esc(icon)}">
+      ${iconCell}
+      <input data-f="value" value="${esc(it.value || '')}" maxlength="32" placeholder="来源值（如 会议室终端）"
+        ${preset ? 'readonly' : ''}>
+      <input data-f="label" value="${esc(it.label || '')}" maxlength="32" placeholder="显示名"
+        ${preset ? 'readonly' : ''}>
+      ${ops}
+    </div>`;
+  }).join('');
+}
+
+function renderIconGrid() {
+  const grid = $('iconGrid');
+  if (!grid) return;
+  const list = sourceIconList();
+  const groups = ['全部'];
+  list.forEach((ic) => {
+    const g = ic.group || '常用';
+    if (groups.indexOf(g) < 0) groups.push(g);
+  });
+  if (groups.indexOf(iconPickGroup) < 0) iconPickGroup = '全部';
+  const tabs = $('iconTabs');
+  if (tabs) {
+    tabs.innerHTML = groups.map((g) => `<button type="button" class="icon-tab${g === iconPickGroup ? ' on' : ''}"`
+      + ` data-icon-group="${esc(g)}">${esc(g)}</button>`).join('');
+  }
+  const q = iconPickQuery.trim().toLowerCase();
+  const cur = (srcDraft[iconPickIdx] && srcDraft[iconPickIdx].icon) || '';
+  const shown = list.filter((ic) => {
+    if (iconPickGroup !== '全部' && (ic.group || '常用') !== iconPickGroup) return false;
+    if (!q) return true;
+    return (ic.name || ic.key).toLowerCase().indexOf(q) >= 0 || ic.key.toLowerCase().indexOf(q) >= 0;
+  });
+  grid.innerHTML = shown.length
+    ? shown.map((ic) => `<button type="button" class="icon-cell${ic.key === cur ? ' on' : ''}"`
+      + ` data-icon-key="${esc(ic.key)}" title="${esc(ic.name || ic.key)}">`
+      + `<span class="icon-cell-svg">${iconSvg(ic.key)}</span>`
+      + `<span class="icon-cell-name">${esc(ic.name || ic.key)}</span></button>`).join('')
+    : '<div class="icon-empty">没有匹配的图标</div>';
+}
+
+function openIconPicker(idx) {
+  srcDraft = srcCollect();
+  iconPickIdx = idx;
+  iconPickGroup = '全部';
+  iconPickQuery = '';
+  if ($('iconSearch')) $('iconSearch').value = '';
+  renderIconGrid();
+  $('iconModal').classList.remove('hidden');
+}
+
+function closeIconPicker() {
+  $('iconModal').classList.add('hidden');
+  iconPickIdx = -1;
+}
+
+function pickIcon(key) {
+  const idx = iconPickIdx;
+  if (idx < 0 || !srcDraft[idx]) { closeIconPicker(); return; }
+  srcDraft[idx].icon = key;
+  const row = document.querySelector(`#srcRows .src-row[data-idx="${idx}"]`);
+  if (row) {
+    const hid = row.querySelector('[data-f="icon"]');
+    if (hid) hid.value = key;
+    const prev = row.querySelector('.src-prev');
+    if (prev) prev.innerHTML = iconSvg(key);
+    const nameEl = row.querySelector('.src-icon-name');
+    if (nameEl) nameEl.textContent = iconMeta(key).name || key;
+  }
+  closeIconPicker();
+}
+
+function openSourceModal() {
+  if (!st.canEdit) { toast('当前只读，请通过飞牛 NAS 访问后修改来源配置'); return; }
+  const list = (SOURCE_ITEMS && SOURCE_ITEMS.length)
+    ? SOURCE_ITEMS
+    : Object.keys(SRC_DEFAULT).map((v) => ({ value: v, label: SRC_DEFAULT[v], icon: 'link' }));
+  srcDraft = list.map((it) => Object.assign({}, it));
+  const err = $('srcErr');
+  if (err) { err.classList.add('hidden'); err.textContent = ''; }
+  renderSourceRows();
+  $('srcModal').classList.remove('hidden');
+}
+
+function closeSourceModal() {
+  closeIconPicker();
+  $('srcModal').classList.add('hidden');
+}
+
+function srcCollect() {
+  const rows = Array.from(document.querySelectorAll('#srcRows .src-row'));
+  return rows.map((row) => ({
+    value: (row.querySelector('[data-f="value"]').value || '').trim(),
+    label: (row.querySelector('[data-f="label"]').value || '').trim(),
+    icon: row.querySelector('[data-f="icon"]').value || 'link',
+  }));
+}
+
+async function srcSave() {
+  if (!st.canEdit) return;
+  const errEl = $('srcErr');
+  if (errEl) { errEl.classList.add('hidden'); errEl.textContent = ''; }
+  const items = srcCollect();
+  const btn = $('srcSave');
+  btn.disabled = true;
+  try {
+    const r = await api('api/admin/sources', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items: items }),
+    });
+    applySourceDict(r.items, r.icons);
+    closeSourceModal();
+    renderTokens();
+    loadList();
+    toast('来源配置已保存');
+  } catch (e) {
+    if (errEl) { errEl.textContent = e.message || '保存失败'; errEl.classList.remove('hidden'); }
+  } finally {
+    btn.disabled = false;
   }
 }
 
@@ -3074,7 +3393,7 @@ async function openSessModal(acc) {
       link_change: '关联变更', gateway_on: '开启外部入口', gateway_off: '关闭外部入口',
       session_revoke: '强制下线',
       token_create: '生成设备令牌', token_revoke: '吊销设备令牌',
-      token_fail: '设备令牌无效', token_denied: '设备令牌越权',
+      token_fail: '设备令牌无效', token_denied: '设备令牌越权', sources_update: '来源配置修改',
       nas_write_denied: '外部入口修改被拒',
     };
     let html = `<div class="note" style="margin-bottom:8px"><strong>活跃会话（${sessions.length}）</strong>`;
@@ -3285,6 +3604,47 @@ $('tokModalClose').onclick = closeTokModal;
 $('tokModalCancel').onclick = closeTokModal;
 $('tokModalSave').onclick = tokSave;
 $('tokModal').addEventListener('click', (e) => { if (e.target === $('tokModal')) closeTokModal(); });
+$('tokFSource').onchange = syncTokNameFromSource;
+$('tokFName').addEventListener('input', () => { $('tokFName').dataset.auto = '0'; });
+$('srcCfgBtn').onclick = openSourceModal;
+$('srcModalClose').onclick = closeSourceModal;
+$('srcModalCancel').onclick = closeSourceModal;
+$('srcSave').onclick = srcSave;
+$('srcAddRow').onclick = () => {
+  srcDraft = srcCollect();
+  srcDraft.push({ value: '', label: '', icon: 'link' });
+  renderSourceRows();
+};
+$('srcModal').addEventListener('click', (e) => { if (e.target === $('srcModal')) closeSourceModal(); });
+$('srcRows').addEventListener('click', (e) => {
+  const iconBtn = e.target.closest('[data-src-icon]');
+  if (iconBtn) { openIconPicker(Number(iconBtn.dataset.srcIcon)); return; }
+  const btn = e.target.closest('[data-src-del]');
+  if (!btn) return;
+  const idx = Number(btn.dataset.srcDel);
+  srcDraft = srcCollect();
+  if (srcDraft[idx] && isPresetSource(srcDraft[idx].value)) return;
+  srcDraft.splice(idx, 1);
+  renderSourceRows();
+});
+$('iconModalClose').onclick = closeIconPicker;
+$('iconModalCancel').onclick = closeIconPicker;
+$('iconModal').addEventListener('click', (e) => { if (e.target === $('iconModal')) closeIconPicker(); });
+$('iconTabs').addEventListener('click', (e) => {
+  const tab = e.target.closest('[data-icon-group]');
+  if (!tab) return;
+  iconPickGroup = tab.dataset.iconGroup || '全部';
+  renderIconGrid();
+});
+$('iconGrid').addEventListener('click', (e) => {
+  const cell = e.target.closest('[data-icon-key]');
+  if (!cell) return;
+  pickIcon(cell.dataset.iconKey);
+});
+$('iconSearch').addEventListener('input', () => {
+  iconPickQuery = $('iconSearch').value || '';
+  renderIconGrid();
+});
 $('tokBody').addEventListener('click', (e) => {
   const btn = e.target.closest('button[data-act]');
   if (!btn) return;
@@ -3418,7 +3778,7 @@ function applyNasViewOnly() {
     const el = $(id);
     if (el) el.disabled = true;
   });
-  ['agSave', 'accAdd', 'tokAdd'].forEach((id) => { hide($(id)); });
+  ['agSave', 'accAdd', 'tokAdd', 'srcCfgBtn'].forEach((id) => { hide($(id)); });
   const accNote = $('accReadonlyNote');
   if (accNote) accNote.classList.remove('hidden');
 }
@@ -3453,6 +3813,7 @@ function applyNasViewOnly() {
     if (h && h.version) $('hdVersion').textContent = 'v' + h.version;
   }).catch(() => {});
   loadOverview();
+  loadSourceDict();
   loadList();
   const hash = (location.hash || '').replace('#', '');
   const early = st.admin ? ['history', 'config', 'speakers', 'ai', 'tmeet', 'accounts', 'logs']

@@ -447,7 +447,8 @@ class AccountsMixin:
             res = auth.create_device_token(
                 account_id=aid, name=str(p.get("name") or ""),
                 scopes=p.get("scopes"), expires_days=days,
-                actor=actor, ip=ip, ua=ua)
+                actor=actor, ip=ip, ua=ua,
+                source=str(p.get("source") or ""))
         except auth.AuthError as e:
             return self._auth_fail(e)
         return self._send_json({
@@ -469,3 +470,41 @@ class AccountsMixin:
                 tid, actor=actor, ip=ip, ua=ua))
         except auth.AuthError as e:
             return self._auth_fail(e)
+
+    # ---------- 来源字典（1.23.0） ----------
+
+    def _sources_list(self):
+        """来源字典：登录用户可读，供首页/历史记录筛选与来源标签展示。"""
+        ident = self._require_login()
+        if not ident:
+            return None
+        from . import sources as sources_mod
+        return self._send_json({
+            "items": sources_mod.list_sources(),
+            "icons": sources_mod.icon_keys(),
+        })
+
+    def _admin_sources_save(self):
+        """管理员维护来源字典（仅 NAS 入口可写）；保存后首页/历史记录同步生效。"""
+        if not self._require_admin():
+            return None
+        ip, ua, actor = self._client_ip(), self._ua(), self._actor_label()
+        try:
+            p = self._json_body(32768)
+        except ValueError as e:
+            return self._send_json({"detail": str(e)}, 400)
+        from . import sources as sources_mod
+        try:
+            items = sources_mod.save_sources(p.get("items"))
+        except ValueError as e:
+            return self._send_json({"detail": str(e)}, 400)
+        ident = self._identity()
+        uname = str(ident[1] or "")
+        try:
+            auth.audit("sources_update", True, 0, uname, ip, ua,
+                       f"by={actor} count={len(items)}")
+        except Exception:  # noqa: BLE001
+            pass
+        return self._send_json({
+            "ok": True, "items": items, "icons": sources_mod.icon_keys(),
+        })

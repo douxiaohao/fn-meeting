@@ -6,7 +6,7 @@ import json
 import os
 from pathlib import Path
 
-VERSION = "1.22.0"
+VERSION = "1.23.0"
 # 后端目录（app/bin），tmeet 可执行文件等相对它定位
 BIN_DIR = Path(__file__).resolve().parent.parent
 
@@ -65,18 +65,28 @@ SOURCE_LABELS = {
     "tmeet": "腾讯会议",
     "audio": "语音导入",
     "text": "文本导入",
-    "watch": "Apple Watch",
+    "Apple Watch": "Apple Watch",
+    "iPhone": "iPhone",
 }
 
+
 def norm_source(value) -> str:
-    s = str(value or "").strip()
-    if not s:
-        return "record"
-    return s if s in SOURCE_LABELS else s
+    """来源值归一（实际字典由 sources.py 从 kv 读取，后台可维护）。"""
+    try:
+        from .sources import norm_source as _norm
+        return _norm(value)
+    except Exception:  # noqa: BLE001
+        s = str(value or "").strip()
+        return s or "record"
+
 
 def source_label(value) -> str:
-    s = norm_source(value)
-    return SOURCE_LABELS.get(s, s)
+    try:
+        from .sources import source_label as _label
+        return _label(value)
+    except Exception:  # noqa: BLE001
+        s = norm_source(value)
+        return SOURCE_LABELS.get(s, s)
 
 # 费用估算用的默认单价（元）。管理后台可改，仅用于折算展示，不是账单口径。
 AI_PRICE_DEFAULTS = {

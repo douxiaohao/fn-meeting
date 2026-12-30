@@ -1,6 +1,18 @@
 # 更新日志（完整历史）
 
-本文件保留 fn-meeting 1.0.0 → 1.22.0 的逐版本更新说明；应用商店里只展示最近几个版本，完整历史归档于此。
+本文件保留 fn-meeting 1.0.0 → 1.23.0 的逐版本更新说明；应用商店里只展示最近几个版本，完整历史归档于此。
+
+## 1.23.0
+
+新增：**来源字典可维护 + 设备令牌来源描述**。
+
+- **来源字典**：新模块 `app/bin/fnmeeting/sources.py`，默认来源 `record/本系统`、`tmeet/腾讯会议`、`audio/语音导入`、`text/文本导入`、`Apple Watch/Apple Watch`、`iPhone/iPhone`；这 6 项为系统预设，固定排在列表最前，不可修改显示名/图标、不可删除（接口层强制：删除返回 400，改动保存时以预设为准）。自定义来源保存在 `kv.source_dict`，可维护来源值、显示名与图标。图标库共 50 种：原 14 种内置线性图标（mic/tmeet/wave/doc/watch/phone/shortcut/desktop/robot/cloud/note/link/star/user）+ 36 种取自 Lucide（ISC 协议）的设备类图标（笔记本、平板、耳麦、耳机、领夹麦、音频波形、录音带、语音留言、摄像机、相机、摄像头、音箱、电视、收音机、电台、播客、唱片、智能手机、双设备、显示器、打印机、投影仪、演示屏、服务器、硬盘、USB、蓝牙、无线网络、路由器、天线、投屏、隔空播放、屏幕共享、游戏手柄、键盘、鼠标），分「常用 / 设备」两组。
+- **接口**：`GET /api/sources` 返回来源列表与图标列表（登录可读）；`POST /api/admin/sources` 校验并保存（仅管理员，且仅飞牛 NAS 入口可写，外部入口 403 `nas_only`，审计 `sources_update`）。校验：来源值/显示名非空且 ≤32 字、不可重复、必须保留全部 6 个系统预设来源、图标必须存在。
+- **设备令牌**：`api_tokens` 新增 `source` 字段（`init_db` 自动 ALTER）；创建令牌支持 `source`（必须存在于来源字典，否则 400 `bad_source`）；列表返回 `source/source_label/source_icon`；令牌上传音频未带 `source` 时沿用令牌来源。后台生成令牌弹窗新增「来源描述」下拉框、令牌表新增「来源」列，示例说明中的 `source` 动态显示所选来源值。
+- **来源配置界面**：设备令牌卡片右上角「生成令牌」左侧新增「来源配置」按钮，弹窗内系统预设行只读并带「预设」标记，可新增/删除/编辑自定义来源行（值、显示名）；图标改为点击图标按钮打开「图标库」弹窗，按「全部 / 常用 / 设备」分组、支持名称搜索，网格大图点选后回填。保存后 `admin.js` / `app.js` 通过 `applySourceDict` 同步来源下拉框（`#filterSource` / `#fSource`）与来源列图标。外部入口只读时隐藏按钮。
+- **数据归一**：`init_db` 将 `meetings.source` 的 `watch` / `iphone` 归一为 `Apple Watch` / `iPhone`，并按令牌名把旧令牌的 `source` 回填为 `Apple Watch` / `iPhone`；`norm_source` 兼容旧小写写法。
+- **文案**：设备令牌卡片标题改为「设备令牌」，底部说明精简，不再写死 `source=watch`。
+- **测试**：新增 `tests/test_sources.py`（8 项，含预设锁定与图标库分组断言）；`tests/test_device_tokens.py` 来源断言改为 `Apple Watch`；`tests/test_external_zone.py` 外部只读列表加入 `/api/admin/sources`；`tests/test_builtin.py` 更新版本与界面结构断言。
 
 ## 1.22.0
 

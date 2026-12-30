@@ -816,7 +816,7 @@ class ConfigUiLayoutTests(unittest.TestCase):
         self.assertIn("https://github.com/douxiaohao/fn-meeting", desc)
         self.assertNotIn("录音与导入", desc, "旧版长介绍应已替换")
         ver = next(line for line in self.manifest.splitlines() if line.startswith("version="))
-        self.assertEqual(ver.strip(), "version=1.22.0")
+        self.assertEqual(ver.strip(), "version=1.23.0")
         cl = next(line for line in self.manifest.splitlines() if line.startswith("changelog="))
         self.assertIn("声纹", cl)
         self.assertIn("乱码", cl)
@@ -829,6 +829,8 @@ class ConfigUiLayoutTests(unittest.TestCase):
         self.assertIn("逐行", cl)
         self.assertIn("版本记录", cl)
         self.assertIn("回退", cl)
+        self.assertIn("来源配置", cl)
+        self.assertIn("设备令牌", cl)
         self.assertLess(len(cl), 900, "商店更新说明只保留重点")
 
 
@@ -866,12 +868,26 @@ class AccountUiLayoutTests(unittest.TestCase):
         self.assertIn("hide(document.querySelector('.tab[data-tab=\"accounts\"]'));", self.admin_js)
         # 1.20.0 设备令牌区块与弹窗
         for x in ('id="tokAdd"', 'id="tokBody"', 'id="tokModal"', 'id="tokFAcc"',
-                  'id="tokFName"', 'id="tokFExp"', 'id="tokExample"', 'id="tokMsg"'):
+                  'id="tokFName"', 'id="tokFExp"', 'id="tokFSource"', 'id="tokExample"',
+                  'id="tokMsg"', 'id="srcCfgBtn"', 'id="srcModal"', 'id="srcRows"',
+                  'id="srcAddRow"', 'id="srcSave"', 'id="srcErr"', 'id="iconModal"',
+                  'id="iconGrid"', 'id="iconTabs"', 'id="iconSearch"'):
             self.assertIn(x, self.admin_html, x)
+        self.assertIn("设备令牌", self.admin_html)
+        self.assertNotIn("设备令牌 · Apple Watch 快捷指令", self.admin_html)
+        self.assertNotIn("source</code> = <code>watch</code>", self.admin_html)
         self.assertIn("Authorization: Bearer", self.admin_html)
         for x in ("function renderTokens", "function openTokModal", "function tokSave",
-                  "api/admin/tokens", "api/admin/tokens/create", "api/admin/tokens/revoke"):
+                  "api/admin/tokens", "api/admin/tokens/create", "api/admin/tokens/revoke",
+                  "function openSourceModal", "function srcSave", "api/admin/sources",
+                  "applySourceDict", "ICON_SVGS", "tokFSource", "syncTokNameFromSource",
+                  "function openIconPicker", "function renderIconGrid", "function pickIcon",
+                  "src-icon-btn", "SRC_PRESET", "系统预设"):
             self.assertIn(x, self.admin_js, x)
+        # app.js 同步来源字典：动态筛选下拉框与图标
+        for x in ("function applySourceDict", "function loadSourceDict", "api('api/sources')",
+                  "ICON_SVGS", "populateSourceFilter", "Apple Watch", "iPhone"):
+            self.assertIn(x, self.app_js, x)
 
     def test_external_login_page_and_logout_buttons(self):
         for x in ('id="loginForm"', 'id="chgForm"', 'id="lgUser"', 'id="lgPass"',

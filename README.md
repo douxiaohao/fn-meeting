@@ -9,7 +9,7 @@
 
 [![License](https://img.shields.io/badge/License-Non--Commercial-orange.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-fnOS%20FPK-1f6feb.svg)](https://www.fnnas.com/)
-[![Version](https://img.shields.io/badge/Version-1.22.0-2ea043.svg)](manifest)
+[![Version](https://img.shields.io/badge/Version-1.23.0-2ea043.svg)](manifest)
 [![Backend](https://img.shields.io/badge/Backend-Python%20stdlib-3776AB?logo=python&logoColor=white)](app/bin/server.py)
 [![Frontend](https://img.shields.io/badge/Frontend-Vanilla%20JS-F7DF1E?logo=javascript&logoColor=black)](app/web)
 [![PRs](https://img.shields.io/badge/PRs-Welcome-brightgreen.svg)](#贡献与反馈)
@@ -20,6 +20,18 @@
 > 本项目以 **非商业开源许可** 发布：个人 / 学习 / 研究 / 非营利使用免费，**禁止商业用途**；
 > 二次开发或分发必须保留版权声明并注明原始仓库地址
 > <https://github.com/douxiaohao/fn-meeting>。详见 [开源许可](#开源许可与二次开发)。
+
+---
+
+## 1.23.0 更新亮点（2026-12-30）
+
+> 来源可配置了：设备令牌可选择来源描述，后台新增「来源配置」维护来源值与专属图标，首页与历史记录同步展示。
+
+- **设备令牌 · 来源描述**：生成令牌弹窗新增「来源描述」下拉框（选项来自来源字典），令牌记录所选来源；令牌列表新增「来源」列；快捷指令上传时表单字段 `source` 填令牌所选来源值即可，未带 `source` 时后端自动沿用令牌来源。
+- **来源配置**：设备令牌卡片右上角「生成令牌」左侧新增「来源配置」按钮。系统预设的 6 个来源（本系统 / 腾讯会议 / 语音导入 / 文本导入 / Apple Watch / iPhone）固定只读、不可修改或删除；可新增 / 编辑 / 删除自定义来源（来源值、显示名）。图标点击后打开「图标库」大弹窗，按「全部 / 常用 / 设备」分组并支持搜索，点选即回填；图标库共 50 种（原 14 种 + 36 种取自 Lucide 的设备类图标：笔记本、平板、耳麦、耳机、录音带、摄像机、相机、音箱、电视、服务器、路由器、投影仪、键盘、鼠标等）。保存后首页历史会议、历史记录菜单的来源筛选下拉框与来源列图标同步更新。仅通过飞牛 NAS 入口的管理员可修改，外部入口只读。
+- **内置来源**：新增 `Apple Watch`（手表图标）与 `iPhone`（手机图标）；旧数据里的 `watch` / `iphone` 启动时自动归一为 `Apple Watch` / `iPhone`，旧令牌按名称回填来源。
+- **接口**：`GET /api/sources`（登录可读）、`POST /api/admin/sources`（管理员 + NAS 入口可写，写审计 `sources_update`）；新增模块 `app/bin/fnmeeting/sources.py`，来源字典存 `kv.source_dict`。
+- **测试**：新增 `tests/test_sources.py`（8 项：默认字典/保存同步/校验/预设锁定/外部只读/令牌来源/上传沿用/老数据迁移）。
 
 ---
 
@@ -153,6 +165,7 @@
 
 ## 目录
 
+- [1.23.0 更新亮点（2026-12-30）](#1230-更新亮点2026-12-30)
 - [1.22.0 更新亮点（2026-12-29）](#1220-更新亮点2026-12-29)
 - [1.21.0 更新亮点（2026-12-29）](#1210-更新亮点2026-12-29)
 - [1.20.4 修复（2026-12-29）](#1204-修复2026-12-29)
@@ -208,7 +221,7 @@ fn-meeting 是一个运行在 **飞牛 fnOS** 上的原生 FPK 应用：通过�
 - **可观测**：每一次 ASR / 声纹 / 大模型调用都写入 `ai_calls` 流水，能看调用量、耗时、估算费用与失败原因。
 
 > 项目从 1.0.0 迭代到 1.19.0，经历了「腾讯云单引擎 → 本地模型 → Qwen → WorkBuddy 中继 → 管理后台改版 → 安全加固 → 界面焕新（手机 H5 + 电脑 Web 双端）→ 内置化（内置 WorkBuddy CLI + 内置声纹模型）」
-> 多轮演进。这份 README 描述的是 **1.22.0 的完整形态与技术路线**，历史细节见 [更新日志](#更新日志) 与 `manifest`。
+> 多轮演进。这份 README 描述的是 **1.23.0 的完整形态与技术路线**，历史细节见 [更新日志](#更新日志) 与 `manifest`。
 
 ---
 
@@ -375,9 +388,9 @@ cd fn-meeting
 在飞牛应用中心上传 fpk 安装；或使用 `fnos-cli`：
 
 ```bash
-fnos-cli file upload '/vol2/1000/04_软件与工具' ./dist/fn-meeting-1.22.0.fpk --overwrite replace --yes
+fnos-cli file upload '/vol2/1000/04_软件与工具' ./dist/fn-meeting-1.23.0.fpk --overwrite replace --yes
 
-fnos-cli app install-fpk --remote-path '/vol2/1000/04_软件与工具/fn-meeting-1.22.0.fpk' \
+fnos-cli app install-fpk --remote-path '/vol2/1000/04_软件与工具/fn-meeting-1.23.0.fpk' \
   --volume-id 2 --data-volume-id 2 \
   --custom-parameters '[{"key":"APP_PORT","value":"12770"}]' --yes
 ```
@@ -1053,6 +1066,8 @@ curl -X POST 'https://你的域名/api/import/audio' \
 | GET / POST | `/api/meetings/{id}` / `…/update` | 详情 / 改标题、说话人、纪要、逐字稿 |
 | POST | `/api/meetings/{id}/merge-speakers` | 合并说话人 / 整理编号 |
 | POST | `/api/meetings/{id}/ai-edit` | 纪要 AI 编辑：只按指令改写传入的纪要文本，返回 diff 用新文本（不写库） |
+| GET | `/api/sources` | 来源字典（来源值、显示名、图标与可选图标列表） |
+| POST | `/api/admin/sources` | 管理员保存来源字典（仅 NAS 入口可写） |
 | GET | `/api/meetings/{id}/versions` | 纪要版本记录列表（版本号、来源、修改人、时间、字数、预览） |
 | GET | `/api/meetings/{id}/versions/{n}` | 某个历史版本的纪要正文 |
 | POST | `/api/meetings/{id}/versions/{n}/revert` | 回退纪要到指定版本（追加新版本，可再回退） |
