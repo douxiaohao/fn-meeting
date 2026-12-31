@@ -818,19 +818,9 @@ class ConfigUiLayoutTests(unittest.TestCase):
         ver = next(line for line in self.manifest.splitlines() if line.startswith("version="))
         self.assertEqual(ver.strip(), "version=1.23.0")
         cl = next(line for line in self.manifest.splitlines() if line.startswith("changelog="))
-        self.assertIn("声纹", cl)
-        self.assertIn("乱码", cl)
-        self.assertIn("Apple Watch", cl)
-        self.assertIn("说话人", cl)
-        self.assertIn("外部入口", cl)
-        self.assertIn("只能查看", cl)
-        self.assertIn("窦晓浩", cl)
-        self.assertIn("邓晓浩", cl)
-        self.assertIn("逐行", cl)
-        self.assertIn("版本记录", cl)
-        self.assertIn("回退", cl)
-        self.assertIn("来源配置", cl)
-        self.assertIn("设备令牌", cl)
+        for kw in ("账号管理", "外部登录", "设备令牌", "Apple Watch", "外部入口",
+                   "只能查看", "版本记录", "回退", "逐行"):
+            self.assertIn(kw, cl, kw)
         self.assertLess(len(cl), 900, "商店更新说明只保留重点")
 
 
